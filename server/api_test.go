@@ -189,6 +189,31 @@ func TestAPIWhatTheCLIDoes(t *testing.T) {
 	}
 }
 
+func TestEveryResponseCarriesTheBuildID(t *testing.T) {
+	saved := buildID
+	defer func() { buildID = saved }()
+	buildID = "abc123def456"
+	_, c := newTestServer(t, ServeConfig{Token: "secret"})
+	anon := client{t: t, base: c.base}
+	for _, path := range []string{"/api/health", "/api/projects"} {
+		res, err := http.Get(c.base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if got := res.Header.Get("X-Iwork-Build"); got != buildID {
+			t.Fatalf("%s (refused without a token, %d): X-Iwork-Build %q", path, res.StatusCode, got)
+		}
+	}
+	code, out := anon.do("GET", "/api/health", nil, nil)
+	var health struct {
+		Build string `json:"build"`
+	}
+	if err := json.Unmarshal([]byte(out), &health); code != 200 || err != nil || health.Build != buildID {
+		t.Fatalf("health reports the build: %d %s %v", code, out, err)
+	}
+}
+
 func TestAPIHandshakeAuthAndOrigin(t *testing.T) {
 	_, c := newTestServer(t, ServeConfig{Token: "secret"})
 	anon := client{t: t, base: c.base}

@@ -119,6 +119,73 @@ func TestMigrateUpgradesAndKeepsABackup(t *testing.T) {
 	}
 }
 
+// 0003 repairs data, not schema: sessions whose state_at fell behind their
+// latest start or resume get it back; the rest are left alone.
+func TestSessionStateAtRepairMigration(t *testing.T) {
+	ctx := context.Background()
+	all, err := loadMigrations(migrationFS)
+	if err != nil || len(all) < 3 || all[2].compatibleWith != 2 {
+		t.Fatalf("0003 must exist and be compatible with v2: %v", err)
+	}
+	s := newStore(t)
+	p, err := s.CreateProject(ctx, "p", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO sessions(id, role, project_id, started_at, state, state_at, ended_at) VALUES
+			('stale', 'master', '` + p.ID + `', '2026-01-01T00:00:00Z', 'idle', '2026-01-01T00:00:00Z', NULL),
+			('fresh', 'master', '` + p.ID + `', '2026-01-01T00:00:00Z', 'working', '2026-03-01T00:00:00Z', NULL),
+			('ended', 'master', '` + p.ID + `', '2026-01-01T00:00:00Z', 'idle', '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z'),
+			('quiet', 'master', '` + p.ID + `', '2026-01-01T00:00:00Z', 'idle', '2026-01-01T00:00:00Z', NULL)`,
+		`INSERT INTO session_events(session_id, event, at) VALUES
+			('stale', 'started', '2026-01-01T00:00:00Z'), ('stale', 'resumed', '2026-02-01T00:00:00Z'), ('stale', 'ended', '2026-04-01T00:00:00Z'),
+			('fresh', 'started', '2026-01-01T00:00:00Z'), ('fresh', 'resumed', '2026-02-01T00:00:00Z'),
+			('ended', 'resumed', '2026-02-01T00:00:00Z')`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	state := func() map[string]string {
+		rows, err := s.db.Query(`SELECT id, state_at FROM sessions`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		out := map[string]string{}
+		for rows.Next() {
+			var id, at string
+			if err := rows.Scan(&id, &at); err != nil {
+				t.Fatal(err)
+			}
+			out[id] = at
+		}
+		return out
+	}
+	if _, err := s.db.Exec(all[2].sql); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"stale": "2026-02-01T00:00:00Z",
+		"fresh": "2026-03-01T00:00:00Z",
+		"ended": "2026-01-01T00:00:00Z",
+		"quiet": "2026-01-01T00:00:00Z",
+	}
+	got := state()
+	for id, at := range want {
+		if got[id] != at {
+			t.Errorf("session %s: state_at %s, want %s", id, got[id], at)
+		}
+	}
+	if _, err := s.db.Exec(all[2].sql); err != nil {
+		t.Fatal(err)
+	}
+	if again := state(); fmt.Sprint(again) != fmt.Sprint(got) {
+		t.Errorf("running it twice changed something: %v then %v", got, again)
+	}
+}
+
 func TestFailedMigrationChangesNothing(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "x.db")
@@ -253,11 +320,24 @@ func TestUpgradeFromEverySchemaVersion(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := dumpTables(t, s.db, dumpColumns(string(want))); got != string(want) {
-				t.Errorf("rows a v%d database held changed in the upgrade:\n%s", v, firstDiff(string(want), got))
+			got, wantRows := withoutReaderFloor(dumpTables(t, s.db, dumpColumns(string(want)))), withoutReaderFloor(string(want))
+			if got != wantRows {
+				t.Errorf("rows a v%d database held changed in the upgrade:\n%s", v, firstDiff(wantRows, got))
 			}
 		})
 	}
+}
+
+// A migration that declares a higher compatible-with raises min_reader_schema
+// by design; it is derived from the migrations, not data an upgrade must keep.
+func withoutReaderFloor(dump string) string {
+	var keep []string
+	for _, line := range strings.Split(dump, "\n") {
+		if !strings.HasPrefix(line, "min_reader_schema | ") {
+			keep = append(keep, line)
+		}
+	}
+	return strings.Join(keep, "\n")
 }
 
 func TestAV1DatabaseComesUpWithEverythingActive(t *testing.T) {

@@ -118,8 +118,9 @@ iwork server install    # optional: start it at login (launchd on macOS, systemd
 ```
 
 Any command that needs the server starts it when it is down, so `install` is a
-convenience. A new install needs nothing else. Without a build, those commands
-stop and say so. Already using an older iwork that kept project memory in files?
+convenience. After a `git pull` the next command rebuilds and restarts it by
+itself (see [Updating](#every-other-update)). Without a build and without Go,
+commands that need the server stop and say so. Already using an older iwork that kept project memory in files?
 Run `iwork migrate` once after this: see
 [Moving over from an older iwork](#moving-over-from-an-older-iwork).
 
@@ -2004,13 +2005,14 @@ still registers your task folders. A new install has nothing to migrate: see
 
 ```bash
 git -C /path/to/iwork pull
-iwork server build      # when server/ changed
-iwork server restart
 ```
 
 The symlink points at the script in the repo, so a pull updates the CLI. The server
-is a binary built from the same checkout, so rebuild it when `server/` changed and
-restart it. A newer iworkd upgrades the database's schema itself the first time it
+is a binary built from the same checkout, and it keeps up by itself: after the pull,
+the next `iwork` command rebuilds it if `server/` changed (needs Go) and restarts
+the running server, with one line saying so. `iwork server build` does the
+rebuild by hand, `iwork server restart` the restart. Hooks, completions and
+`IWORK_SERVER_AUTOSTART=off` never trigger it. A newer iworkd upgrades the database's schema itself the first time it
 opens it, after copying the file to `iwork.db.bak-v<N>-<time>`; a CLI and a server
 too far apart each say which one to update. If the completion output changed, open
 a new shell (or re-`source` your rc) to reload the wrapper.

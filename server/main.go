@@ -17,6 +17,11 @@ import (
 
 var version = "dev"
 
+// buildID names the sources a binary was built from. 'iwork server build'
+// sets it with -ldflags; a running server that reports another one than the
+// binary on disk is older than it.
+var buildID = ""
+
 func usage() {
 	fmt.Fprint(os.Stderr, `iworkd — the iwork server and control panel, one per machine.
 

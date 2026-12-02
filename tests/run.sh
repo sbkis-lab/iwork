@@ -186,7 +186,7 @@ iw() {
     IWORK_SERVER_URL="$url"
     IWORK_SERVER_TOKEN="${WANT_SERVER_TOKEN:-}"
     IWORK_SERVER_DB="$SB/iwork.db"
-    IWORK_SERVER_BIN="${IWORKD_BIN:-$SB/no-iworkd}"
+    IWORK_SERVER_BIN="${WANT_SERVER_BIN-${IWORKD_BIN:-$SB/no-iworkd}}"
     IWORK_SERVER_AUTOSTART="${WANT_AUTOSTART:-off}"
     # A service manager only ever as a stub a test names: the real one would
     # load a service into this machine's login session.
@@ -210,7 +210,7 @@ iw() {
   [[ -n "${WANT_AGENT_ARGS_CODEX:-}" ]] && env_args+=(IWORK_AGENT_ARGS_CODEX="$WANT_AGENT_ARGS_CODEX")
   [[ -n "${WANT_MASTER_RC:-}" ]] && env_args+=(IWORK_MASTER_REMOTE_CONTROL="$WANT_MASTER_RC")
 
-  env -u TMUX "${env_args[@]}" "$IWORK_SRC" "$@"
+  env -u TMUX "${env_args[@]}" ${IW_GO_ENV[@]+"${IW_GO_ENV[@]}"} "${WANT_IWORK:-$IWORK_SRC}" "$@"
 }
 
 # The suite's own calls to a sandbox server skip ~/.curlrc and any proxy, as
@@ -5267,6 +5267,54 @@ start_iworkd() {
   SB_SERVER_URL="http://$(head -1 "$SB/iworkd.addr")"
 }
 
+# The iwork under test, installed the way a checkout is: its own server/ beside
+# it, with the binary 'iwork server build' put there. Built once per suite and
+# copied (mtimes kept, so the binary stays newer than the sources) into each
+# test that needs one. HOME is the sandbox's, so go keeps the real caches.
+IW_GO_ENV=()
+CO=""
+CO_URL=""
+CO_PORT=""
+
+need_checkout() {
+  local tpl="$IWORKD_DIR/checkout"
+
+  [[ -f "$tpl/server/iworkd.build" ]] && return 0
+  need_iworkd || return 1
+  IW_GO_ENV=(GOCACHE="$(go env GOCACHE)" GOMODCACHE="$(go env GOMODCACHE)" GOPATH="$(go env GOPATH)")
+  mkdir -p "$tpl/server" || return 1
+  cp -p "$IWORK_SRC" "$tpl/iwork" || return 1
+  tar -C "$TESTS_DIR/../server" --exclude testdata --exclude '*_test.go' --exclude 'iworkd*' -cf - . | tar -C "$tpl/server" -xf - || return 1
+  WANT_IWORK="$tpl/iwork" iw server build >"$IWORKD_DIR/checkout-build.log" 2>&1 || { cat "$IWORKD_DIR/checkout-build.log"; return 1; }
+}
+
+# A checkout of its own, and a server of its own on a port of its own, started
+# by that checkout's iwork.
+mk_checkout() {
+  CO_PORT="$(free_port)"
+  [[ -n "$CO_PORT" ]] || { printf '    skip (no python3 to pick a port)\n'; return 1; }
+  if [[ -n "$(command -v iworkd 2>/dev/null)" ]]; then
+    printf '    skip (an iworkd on PATH takes precedence over the checkout'"'"'s)\n'
+    return 1
+  fi
+  need_checkout || { printf '    skip (could not build a checkout)\n'; return 1; }
+  CO="$SB/co"
+  CO_URL="http://127.0.0.1:$CO_PORT"
+  cp -Rp "$IWORKD_DIR/checkout" "$CO" || return 1
+  co_iw server start >/dev/null 2>&1 || { bad "the checkout's server did not start"; return 1; }
+}
+
+co_iw() {
+  WANT_IWORK="$CO/iwork" WANT_SERVER_BIN="" WANT_SERVER_URL="$CO_URL" WANT_AUTOSTART="${CO_AUTOSTART:-on}" iw "$@"
+}
+
+co_pid() { cat "$SB_HOME/.local/state/iwork/iworkd.pid" 2>/dev/null; }
+
+co_touch_source() {
+  command sleep 1
+  printf '\n// changed by a test\n' >> "$CO/server/main.go"
+}
+
 # One a test had iwork start (autostart, 'server start'), whether or not the
 # test got as far as stopping it.
 stop_autostarted_iworkd() {
@@ -5827,6 +5875,125 @@ test_migrate_with_two_projects_leaves_project_less_tasks_alone() {
   assert_grep "a hand-written CLAUDE.md in a project folder stays" "my own notes for the master" "$SB_PROJECTS/alpha/CLAUDE.md"
   assert_grep "and gains the server's block" "<!-- iwork:context -->" "$SB_PROJECTS/alpha/CLAUDE.md"
 }
+
+test_a_source_change_rebuilds_and_restarts_the_server() {
+  mk_checkout || return 0
+  local id0 id1 pid0 pid1 out
+  id0="$(cat "$CO/server/iworkd.build")"
+  pid0="$(co_pid)"
+  assert_contains "the server reports the build it was built as" "$id0" "$(sbcurl -s "$CO_URL/api/health")"
+
+  co_touch_source
+  out="$(co_iw template list 2>&1)"
+  assert_contains "the next command rebuilds and restarts" "iwork: rebuilt and restarted the server for the new version" "$out"
+  assert_contains "and still does its work" "task-context" "$out"
+  assert_eq "saying so once" "1" "$(printf '%s\n' "$out" | grep -c 'for the new version')"
+  id1="$(cat "$CO/server/iworkd.build")"
+  pid1="$(co_pid)"
+  assert_ok "the build id follows the sources" test "$id1" != "$id0"
+  assert_ok "the server is a new process" test -n "$pid1" -a "$pid1" != "$pid0"
+  assert_contains "running the new build" "$id1" "$(sbcurl -s "$CO_URL/api/health")"
+  assert_eq "no binary or temp file is left in server/" "" "$(ls "$CO/server" | grep -E '^iworkd\.(new|build\.)' || true)"
+
+  out="$(co_iw template list 2>&1)"
+  assert_no_grep_str "a second command does nothing" "for the new version" "$out"
+  assert_eq "and leaves the server alone" "$pid1" "$(co_pid)"
+}
+
+test_a_server_older_than_its_binary_is_restarted() {
+  mk_checkout || return 0
+  local pid0 out
+  pid0="$(co_pid)"
+  co_touch_source
+  # What 'iwork server build' does by hand: the new binary, the old server.
+  co_iw server build >/dev/null 2>&1
+  assert_eq "the build alone does not restart" "$pid0" "$(co_pid)"
+
+  out="$(co_iw template list 2>&1)"
+  assert_contains "the next command restarts it" "iwork: restarted the server for the new version" "$out"
+  assert_no_grep_str "without a rebuild" "rebuilt" "$out"
+  assert_ok "as a new process" test "$(co_pid)" != "$pid0"
+  assert_contains "on the new build" "$(cat "$CO/server/iworkd.build")" "$(sbcurl -s "$CO_URL/api/health")"
+  assert_no_grep_str "and once only" "for the new version" "$(co_iw template list 2>&1)"
+}
+
+test_no_rebuild_when_autostart_is_off_or_in_a_hook() {
+  mk_checkout || return 0
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local pid0 id0 out
+  pid0="$(co_pid)"
+  id0="$(cat "$CO/server/iworkd.build")"
+  co_touch_source
+
+  out="$(CO_AUTOSTART=off co_iw template list 2>&1)"
+  assert_no_grep_str "autostart off: no rebuild" "for the new version" "$out"
+  out="$(printf '{"hook_event_name":"SessionStart"}' | ( cd "$SB_TASKS/feat-one" && WANT_SESSION_ID=hook-1 co_iw --hook 2>&1 ))"
+  assert_no_grep_str "a hook: no rebuild" "for the new version" "$out"
+  out="$(co_iw --complete-projects "" 2>&1)"
+  assert_no_grep_str "a completion: no rebuild" "for the new version" "$out"
+  out="$(co_iw server status 2>&1)"
+  assert_no_grep_str "iwork server: no rebuild" "for the new version" "$out"
+  assert_eq "the binary was not rebuilt" "$id0" "$(cat "$CO/server/iworkd.build")"
+  assert_eq "and the server not restarted" "$pid0" "$(co_pid)"
+  assert_ok "the source is still waiting for an ordinary command" test -n "$(find "$CO/server" -name main.go -newer "$CO/server/iworkd")"
+}
+
+test_without_go_the_stale_server_is_reported_once() {
+  mk_checkout || return 0
+  if [[ -n "$(PATH=/usr/bin:/bin command -v go 2>/dev/null)" ]]; then
+    printf '    skip (go is in /usr/bin or /bin)\n'
+    return 0
+  fi
+  local pid0 out
+  pid0="$(co_pid)"
+  co_touch_source
+  out="$(PATH=/usr/bin:/bin co_iw template list 2>&1)"
+  assert_contains "says the server is out of date" "the iwork server is out of date" "$out"
+  assert_contains "and how to build it" "iwork server build" "$out"
+  assert_contains "the command carries on with the old server" "task-context" "$out"
+  out="$(PATH=/usr/bin:/bin co_iw template list 2>&1)"
+  assert_no_grep_str "and says it once for that binary" "out of date" "$out"
+  assert_eq "nothing was restarted" "$pid0" "$(co_pid)"
+}
+
+test_a_held_upgrade_lock_is_skipped_until_it_goes_stale() {
+  mk_checkout || return 0
+  local lock="$SB_HOME/.local/state/iwork/upgrade.lock" pid0 out
+  pid0="$(co_pid)"
+  mkdir -p "$lock"
+  co_touch_source
+  out="$(co_iw template list 2>&1)"
+  assert_no_grep_str "a run that finds the lock held goes on without it" "for the new version" "$out"
+  assert_contains "and its command works" "task-context" "$out"
+  assert_dir "the lock is not its to remove" "$lock"
+  assert_eq "no restart" "$pid0" "$(co_pid)"
+
+  touch -t 200001010000 "$lock"
+  out="$(co_iw template list 2>&1)"
+  assert_contains "a lock left by a dead run is taken over" "rebuilt and restarted" "$out"
+  assert_no_file "and released" "$lock"
+}
+
+test_commands_racing_a_rebuild_leave_one_server() {
+  mk_checkout || return 0
+  local i n=0 lines=0 pids=()
+  co_touch_source
+  for i in 1 2 3 4 5 6; do
+    co_iw template list >"$SB/race.$i" 2>&1 &
+    pids+=($!)
+  done
+  wait "${pids[@]}"
+  for i in 1 2 3 4 5 6; do
+    lines=$((lines + $(grep -c 'for the new version' "$SB/race.$i")))
+  done
+  assert_eq "one of them rebuilt and restarted" "1" "$lines"
+  n="$(ps -axo command | grep -c "[i]workd serve .*--addr 127.0.0.1:$CO_PORT")"
+  assert_eq "and one server is running" "1" "$n"
+  assert_ok "which answers" sbcurl -sf "$CO_URL/api/health"
+  assert_contains "on the new build" "$(cat "$CO/server/iworkd.build")" "$(sbcurl -s "$CO_URL/api/health")"
+}
+
 
 # --- runner -------------------------------------------------------------------
 

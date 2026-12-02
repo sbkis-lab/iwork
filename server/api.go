@@ -45,6 +45,9 @@ func NewServer(store *Store, cfg ServeConfig) *Server {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Iwork-Api", strconv.Itoa(apiVersion))
+	if buildID != "" {
+		w.Header().Set("X-Iwork-Build", buildID)
+	}
 	if !s.sameOrigin(w, r) || !s.authorized(w, r) || !s.compatible(w, r) {
 		return
 	}
@@ -293,7 +296,7 @@ func (s *Server) requireScope(w http.ResponseWriter, r *http.Request) (Scope, *P
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	self, _ := s.store.Server(r.Context(), s.store.Self)
 	writeJSON(w, map[string]any{"ok": true, "api_version": apiVersion, "min_client_api": max(s.config.MinClientAPI, 1),
-		"schema_version": s.store.SchemaVersion(r.Context()), "version": version, "server": self})
+		"schema_version": s.store.SchemaVersion(r.Context()), "version": version, "build": buildID, "server": self})
 }
 
 func (s *Server) listServers(w http.ResponseWriter, r *http.Request) {

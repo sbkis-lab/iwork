@@ -8,7 +8,7 @@ panel showing all of it as it changes. The `iwork` CLI talks only to its own
 machine's server, over HTTP on localhost.
 
 ```bash
-iwork server build     # go build into server/iworkd, next to the iwork script
+iwork server build     # go build into server/iworkd; commands also do it when server/ changes
 iwork server start     # commands that need it start it anyway
 iwork server install   # start at login (launchd on macOS, systemd on Linux)
 iwork server url       # the panel
@@ -133,10 +133,42 @@ Two version numbers keep that safe.
   compatible. Otherwise the binary refuses with "upgrade iwork on this machine".
 - A running server checks this every minute. When another machine upgrades
   the database beyond what it can read, it exits with the same message.
+- A fix to data, not only to the schema, ships as a numbered migration too, so
+  it runs automatically and with the backup. Migration 0003, which repairs
+  `sessions.state_at`, is the model: it is idempotent and declares the
+  compatibility of the schema it leaves behind.
 - `iworkd verify` and `iworkd export` never upgrade a database. One that
   needs it is refused until the server has been started.
 - A database that is not iwork's is refused before anything is written into it.
-- `/api/health` reports `schema_version` and `min_client_api`.
+- `/api/health` reports `schema_version`, `min_client_api` and the binary's build id.
+
+**The binary (the checkout and its server).**
+
+After a `git pull`, nothing has to be rebuilt or restarted by hand:
+- **Stale binary.** An ordinary command that finds any file under `server/`
+  (not tests or `testdata/`) newer than `server/iworkd`, or no binary, rebuilds
+  it with Go before its first request. The build goes to a temporary file and
+  is moved into place. This applies only when the binary the CLI would run is the
+  checkout's own: not with `IWORK_SERVER_BIN` set to another file, nor an
+  `iworkd` found on `PATH`. Without Go, the command prints one line saying the
+  server is out of date and how to build it, once per binary, and carries on.
+- **Stale server.** `iwork server build` and the automatic build give the binary
+  a build id, a hash of its source files, and write it to `server/iworkd.build`.
+  iworkd returns it in an `X-Iwork-Build` header and in `/api/health`. After its
+  first successful response, a command compares the header with the file. If they
+  differ and the server is this machine's, it restarts it the way
+  `iwork server restart` does, through launchd or systemd once installed. A
+  rebuild restarts a running server too. One line on stderr says so:
+  `iwork: rebuilt and restarted the server for the new version`, or
+  `iwork: restarted the server for the new version`.
+- **Concurrency.** The rebuild and restart hold a lock
+  (`~/.local/state/iwork/upgrade.lock`, a directory that goes stale after two
+  minutes). A command that finds it held skips the work and goes on, so a request
+  of its may land in the restart window; the autostart rules never start a
+  second server.
+- **Never** in hooks, completions, `iwork server ...`, or with
+  `IWORK_SERVER_AUTOSTART=off`. A build that fails is reported once per source
+  state and the old binary stays.
 
 **API version (the CLI and its server).**
 - Every request from the CLI carries `X-Iwork-Api`.
@@ -171,7 +203,7 @@ Rules for changing either:
 | `IWORK_SERVER_URL` | `http://127.0.0.1:7420` | Where this machine's iworkd listens |
 | `IWORK_SERVER_DB` | `~/.local/share/iwork/iwork.db` | The database |
 | `IWORK_SERVER_BIN` | `iworkd` on PATH, else `server/iworkd` | The binary |
-| `IWORK_SERVER_AUTOSTART` | `on` | Commands that find the server down start it. Hooks never do |
+| `IWORK_SERVER_AUTOSTART` | `on` | Commands that find the server down start it, and rebuild and restart it when the checkout changed. Hooks never do |
 | `IWORK_SERVER_TOKEN` | empty | Bearer token; required to serve anything beyond localhost |
 
 ## Security

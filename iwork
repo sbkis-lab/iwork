@@ -6105,6 +6105,10 @@ PY
 PROJECT_FLAG=""
 BRANCH_FLAG=""
 
+server_src_dir() {
+  printf '%s\n' "$(dirname "$(resolve_symlinks "$SELF_PATH")")/server"
+}
+
 # iworkd is looked for where 'iwork server build' puts it, next to this script,
 # unless IWORK_SERVER_BIN or PATH says otherwise.
 server_bin() {
@@ -6119,7 +6123,7 @@ server_bin() {
     command -v iworkd
     return 0
   fi
-  candidate="$(dirname "$(resolve_symlinks "$SELF_PATH")")/server/iworkd"
+  candidate="$(server_src_dir)/iworkd"
   [[ -x "$candidate" ]] || return 1
   printf '%s\n' "$candidate"
 }
@@ -6185,6 +6189,9 @@ SERVER_FAIL_FAST=""
 SERVER_WAS_DOWN=""
 SERVER_AUTOSTARTED=""
 SERVER_CURL_RC=""
+# The X-Iwork-Build of the last response, when SERVER_BUILD_WATCH asked for it.
+SERVER_BUILD=""
+SERVER_BUILD_WATCH=1
 # Documents can be large; everything else should answer at once.
 SERVER_DOC_TIMEOUT=120
 
@@ -6198,10 +6205,15 @@ SERVER_DOC_TIMEOUT=120
 # Only a refused connection (curl exit 7) starts the server and tries again: the
 # request cannot have been delivered, so a POST is never sent twice.
 server_request() {
-  server_request_once "$@" && return 0
+  server_upgrade_rebuild
+  if server_request_once "$@"; then
+    server_upgrade_check
+    return 0
+  fi
   [[ "$SERVER_CURL_RC" == "7" ]] && server_autostart || return 1
   SERVER_WAS_DOWN=""
-  server_request_once "$@"
+  server_request_once "$@" || return 1
+  server_upgrade_check
 }
 
 server_request_once() {
@@ -6214,6 +6226,7 @@ server_request_once() {
   SERVER_STATUS="000"
   SERVER_BODY=""
   SERVER_CURL_RC=""
+  SERVER_BUILD=""
 
   if ! command -v curl >/dev/null 2>&1; then
     SERVER_BODY="curl is required: iwork talks to its server over HTTP"
@@ -6227,7 +6240,7 @@ server_request_once() {
   tmp="$(mktemp "${TMPDIR:-/tmp}/iwork-req.XXXXXX")" || { SERVER_BODY="could not create a temporary file"; return 1; }
 
   SERVER_STATUS="$(server_curl -sS -o "$tmp" -w '%{http_code}' --connect-timeout 2 --max-time "$SERVER_TIMEOUT" \
-    -X "$method" -H "X-Iwork-Api: $IWORK_API_VERSION" -H "X-Iwork-Session: ${CLAUDE_CODE_SESSION_ID:-}" \
+    -D "$tmp.hdr" -X "$method" -H "X-Iwork-Api: $IWORK_API_VERSION" -H "X-Iwork-Session: ${CLAUDE_CODE_SESSION_ID:-}" \
     "$@" "$IWORK_SERVER_URL$path" 2>"$tmp.err")" || rc=$?
   SERVER_CURL_RC="$rc"
   [[ "$SERVER_STATUS" =~ ^[0-9]{3}$ ]] || SERVER_STATUS="000"
@@ -6239,16 +6252,18 @@ server_request_once() {
     server_bin >/dev/null 2>&1 ||
       SERVER_BODY="this iwork keeps its memory in the iwork server, which is not built on this machine yet. Build it with 'iwork server build' (needs Go), then move older projects in with 'iwork migrate' (docs/migrate.md)."
   elif [[ "$SERVER_STATUS" == 2* && -n "${SERVER_OUT:-}" ]]; then
+    server_note_build "$tmp.hdr"
     if [[ "$SERVER_OUT" == "/dev/stdout" ]]; then
       cat "$tmp" || rc=1
     else
       mv -f "$tmp" "$SERVER_OUT" || rc=1
     fi
   else
+    server_note_build "$tmp.hdr"
     SERVER_BODY="$(cat "$tmp")"
   fi
 
-  rm -f "$tmp" "$tmp.err"
+  rm -f "$tmp" "$tmp.err" "$tmp.hdr"
   [[ "$SERVER_STATUS" == 2* ]] && (( rc == 0 ))
 }
 
@@ -6256,9 +6271,7 @@ server_request_once() {
 # machine's to start. Never in a hook: those run on every prompt.
 server_autostart() {
   [[ -z "$SERVER_FAIL_FAST" && -z "$SERVER_AUTOSTARTED" ]] || return 1
-  case "$IWORK_SERVER_AUTOSTART" in
-    off|0|no|false) return 1 ;;
-  esac
+  server_autostart_enabled || return 1
   server_listen_addr >/dev/null || return 1
   server_bin >/dev/null 2>&1 || return 1
   SERVER_AUTOSTARTED=1
@@ -6268,6 +6281,223 @@ server_autostart() {
     echo "iwork: starting this machine's server ('iwork server stop' stops it)" >&2
   fi
   server_start >&2
+}
+
+server_autostart_enabled() {
+  case "$IWORK_SERVER_AUTOSTART" in
+    off|0|no|false) return 1 ;;
+  esac
+}
+
+# The server follows the checkout: a command that finds server/ newer than its
+# binary rebuilds it, and one that finds the running server older than the
+# binary restarts it (docs/server.md, Upgrades). Never in a hook or a
+# completion, and not where the server is not this iwork's to manage.
+SERVER_UPGRADE_OFF=""
+SERVER_UPGRADE_TRIED=""
+SERVER_UPGRADE_CHECKED=""
+
+server_upgrade_off() {
+  SERVER_UPGRADE_OFF=1
+  SERVER_BUILD_WATCH=""
+}
+
+server_upgrade_enabled() {
+  [[ -z "$SERVER_UPGRADE_OFF" ]] && server_autostart_enabled
+}
+
+server_note_build() {
+  [[ -n "$SERVER_BUILD_WATCH" ]] || return 0
+  SERVER_BUILD="$(tr -d '\r' <"$1" 2>/dev/null | awk -F': *' 'tolower($1) == "x-iwork-build" { v = $2 } END { print v }' || true)"
+}
+
+# The checkout's own server/iworkd, when that is the binary server_bin runs:
+# a binary from PATH or IWORK_SERVER_BIN is not this checkout's to rebuild.
+server_own_bin() {
+  local src=""
+  local own=""
+  local pick=""
+
+  src="$(server_src_dir)"
+  own="$src/iworkd"
+  [[ -f "$src/go.mod" ]] || return 1
+  if [[ -n "$IWORK_SERVER_BIN" ]]; then
+    pick="$IWORK_SERVER_BIN"
+  else
+    pick="$(command -v iworkd 2>/dev/null || true)"
+  fi
+  [[ -z "$pick" || "$pick" == "$own" ]] || return 1
+  printf '%s\n' "$own"
+}
+
+# What goes into iworkd: server/ without the build's own files, tests and
+# fixtures. Arguments are more find primaries.
+server_source_find() {
+  local src="$1"
+
+  shift
+  find "$src" \( -name testdata -o -name 'iworkd' -o -name 'iworkd.*' -o -name '.*' \) -prune -o -type f ! -name '*_test.go' "$@"
+}
+
+server_source_newer() {
+  local bin="$1"
+
+  [[ -x "$bin" ]] || return 0
+  [[ -n "$(server_source_find "$(dirname "$bin")" -newer "$bin" -print -quit)" ]]
+}
+
+# Same sources, same id, wherever they are checked out.
+server_source_id() {
+  server_source_find "$1" -print | LC_ALL=C sort | tr '\n' '\0' | xargs -0 cat | {
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum
+    elif command -v shasum >/dev/null 2>&1; then
+      shasum -a 256
+    else
+      cksum
+    fi
+  } | awk '{ print substr($1, 1, 12) }'
+}
+
+# The binary and the id file arrive by rename, so nothing reads half of either.
+server_build() {
+  local src="$1"
+  local id=""
+  local tmp="$src/iworkd.new.$$"
+
+  id="$(server_source_id "$src")"
+  rm -f "$tmp"
+  if ! ( cd "$src" && go build -ldflags "-X main.buildID=$id" -o "$tmp" . ); then
+    rm -f "$tmp"
+    return 1
+  fi
+  chmod 755 "$tmp" && mv -f "$tmp" "$src/iworkd" || return 1
+  printf '%s\n' "$id" > "$src/iworkd.build.$$" && mv -f "$src/iworkd.build.$$" "$src/iworkd.build"
+}
+
+# Many commands start at once after a pull; one rebuilds and restarts, the rest
+# go on with the server they find. A lock left by a run that died ages out.
+server_upgrade_lock() {
+  local lock="$(server_state_dir)/upgrade.lock"
+
+  mkdir -p "$(dirname "$lock")" 2>/dev/null || return 1
+  mkdir "$lock" 2>/dev/null && return 0
+  [[ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ]] || return 1
+  rmdir "$lock" 2>/dev/null && mkdir "$lock" 2>/dev/null
+}
+
+server_upgrade_unlock() {
+  rmdir "$(server_state_dir)/upgrade.lock" 2>/dev/null || true
+}
+
+# A standing condition is told once per key, not on every command.
+server_notice_seen() {
+  [[ "$(cat "$(server_state_dir)/notice.$1" 2>/dev/null || true)" == "$2" ]]
+}
+
+server_notice_once() {
+  local name="$1"
+  local key="$2"
+
+  shift 2
+  server_notice_seen "$name" "$key" && return 0
+  echo "iwork: $*" >&2
+  { mkdir -p "$(server_state_dir)" && printf '%s\n' "$key" > "$(server_state_dir)/notice.$name"; } 2>/dev/null || true
+}
+
+server_probe_build() {
+  SERVER_BUILD_WATCH=1 SERVER_TIMEOUT=2 server_request_once GET /api/health
+}
+
+# Restarts the server that answers and checks it came back as the build in $2.
+# $1 is the first word of the line it prints once it has.
+server_upgrade_restart() {
+  local verb="$1"
+  local want="$2"
+  local out=""
+
+  if ! out="$(server_restart 2>&1)"; then
+    server_notice_once restart "$want" "could not restart the server for the new version ($(printf '%s' "$out" | tail -n 1)); run 'iwork server restart'"
+    return 1
+  fi
+  server_probe_build || true
+  if [[ "$SERVER_BUILD" != "$want" ]]; then
+    server_notice_once restart "$want" "the server still reports another build after a restart; run 'iwork server restart'"
+    return 1
+  fi
+  echo "iwork: $verb the server for the new version" >&2
+}
+
+# Before the first request of a run: a binary older than the source is rebuilt.
+server_upgrade_rebuild() {
+  local own=""
+  local src=""
+  local id=""
+  local out=""
+  local mtime=""
+  local SERVER_OUT=""
+
+  [[ -z "$SERVER_UPGRADE_TRIED" ]] || return 0
+  SERVER_UPGRADE_TRIED=1
+  server_upgrade_enabled || return 0
+  own="$(server_own_bin)" || return 0
+  server_source_newer "$own" || return 0
+  src="$(dirname "$own")"
+  if ! command -v go >/dev/null 2>&1; then
+    mtime="$(stat -c %Y "$own" 2>/dev/null || stat -f %m "$own" 2>/dev/null || echo missing)"
+    server_notice_once no-go "$mtime" "the iwork server is out of date (server/ changed since it was built); 'iwork server build' rebuilds it (needs Go)"
+    return 0
+  fi
+  server_upgrade_lock || return 0
+  if server_source_newer "$own"; then
+    id="$(server_source_id "$src")"
+    if server_notice_seen build-failed "$id"; then
+      :
+    elif out="$(server_build "$src" 2>&1)"; then
+      rm -f "$(server_state_dir)/notice.build-failed"
+      # The restart below is the run's check of the server's build.
+      SERVER_UPGRADE_CHECKED=1
+      SERVER_BUILD_WATCH=""
+      if server_listen_addr >/dev/null && server_probe_build; then
+        server_upgrade_restart "rebuilt and restarted" "$id" || true
+      else
+        echo "iwork: rebuilt the server for the new version" >&2
+      fi
+    else
+      server_notice_once build-failed "$id" "could not rebuild the server, so the old one stays ($(printf '%s' "$out" | tail -n 1)); 'iwork server build' shows the error"
+    fi
+  fi
+  server_upgrade_unlock
+}
+
+# After the first answer of a run: a server older than its binary is restarted.
+# The response the caller is about to read is untouched.
+server_upgrade_check() {
+  local status="$SERVER_STATUS"
+  local body="$SERVER_BODY"
+  local rc="$SERVER_CURL_RC"
+  local down="$SERVER_WAS_DOWN"
+  local own=""
+  local want=""
+  local SERVER_OUT=""
+
+  [[ -z "$SERVER_UPGRADE_CHECKED" ]] || return 0
+  SERVER_UPGRADE_CHECKED=1
+  server_upgrade_enabled || return 0
+  own="$(server_own_bin)" || return 0
+  want="$(head -n 1 "$own.build" 2>/dev/null || true)"
+  if [[ -n "$want" && ! "$own" -nt "$own.build" && "$SERVER_BUILD" != "$want" ]] &&
+    server_listen_addr >/dev/null && ! server_notice_seen restart "$want" && server_upgrade_lock; then
+    if ! { server_probe_build && [[ "$SERVER_BUILD" == "$want" ]]; }; then
+      server_upgrade_restart "restarted" "$want" || true
+    fi
+    server_upgrade_unlock
+  fi
+  SERVER_BUILD_WATCH=""
+  SERVER_STATUS="$status"
+  SERVER_BODY="$body"
+  SERVER_CURL_RC="$rc"
+  SERVER_WAS_DOWN="$down"
 }
 
 # A form POST: each argument is one key=value, URL-encoded by curl.
@@ -8274,6 +8504,18 @@ $(tail -n 5 "$state/iworkd.log" 2>/dev/null)"
   echo "iworkd is running at $IWORK_SERVER_URL (log: $state/iworkd.log)"
 }
 
+server_restart() {
+  local service=""
+
+  if service="$(server_service)"; then
+    server_service_start "$service" restart
+  else
+    server_stop
+    SERVER_AUTOSTARTED=1
+    server_start
+  fi
+}
+
 server_stop() {
   local service=""
   local out=""
@@ -8503,7 +8745,8 @@ server_usage() {
 iwork server — iworkd, this machine's iwork server: it keeps every project's
 and task's memory and serves the panel. Commands that need it start it.
 
-  iwork server build      build iworkd from this checkout (needs Go)
+  iwork server build      build iworkd from this checkout (needs Go); a command does
+                          it by itself, and restarts the server, once server/ changed
   iwork server start      start it on this machine, at IWORK_SERVER_URL
   iwork server stop       stop it (through launchd or systemd once installed)
   iwork server restart    stop, then start (after a build)
@@ -8527,10 +8770,10 @@ cmd_server() {
 
   case "$sub" in
     build)
-      src="$(dirname "$(resolve_symlinks "$SELF_PATH")")/server"
+      src="$(server_src_dir)"
       [[ -f "$src/go.mod" ]] || die "no server source next to this iwork ($src); build from a checkout of the repo"
       command -v go >/dev/null 2>&1 || die "Go is needed to build iworkd"
-      ( cd "$src" && go build -o iworkd . ) || die "the build failed"
+      server_build "$src" || die "the build failed"
       echo "Built $src/iworkd"
       ;;
     start)
@@ -8545,13 +8788,7 @@ cmd_server() {
     restart)
       require_config
       require_projects_dir
-      if service="$(server_service)"; then
-        server_service_start "$service" restart
-      else
-        server_stop
-        SERVER_AUTOSTARTED=1
-        server_start
-      fi
+      server_restart
       ;;
     status)
       echo "server:  $IWORK_SERVER_URL"
@@ -8775,6 +9012,12 @@ case "${1:-}" in
       warn "--brief applies only when creating a task; ignored for '$1'"
     fi
     ;;
+esac
+
+# Hooks, completions and the plumbing behind them never rebuild or restart the
+# server, and 'iwork server' manages it by hand.
+case "${1:-}" in
+  --*|server) server_upgrade_off ;;
 esac
 
 # A shell waits on completion with the prompt frozen: one quick try, and never
