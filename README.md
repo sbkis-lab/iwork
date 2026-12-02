@@ -67,8 +67,9 @@ The tool itself can live anywhere — it does **not** need to be under `IWORK_RE
   `server/go.mod`). SQLite is compiled in; there is nothing else to install.
 - `tmux` — optional; only needed for the window management. Everything works
   without it (see `--no-tmux`).
-- `python3` — needed for `iwork install-hooks`, and for the hooks that log PRs
-  and point out stray files. Everything else works without it.
+- `python3` — needed to install the hooks (`iwork setup`, `iwork install-hooks`), and
+  for the hooks that log PRs and point out stray files. Everything else works
+  without it.
 - `claude` / `codex` on your `PATH` — only for those subcommands.
 
 ## Setup
@@ -92,39 +93,17 @@ ln -s /path/to/iwork/iwork ~/.local/bin/iwork
 If `~/.local/bin` is not on your `PATH`, add `export PATH="$HOME/.local/bin:$PATH"`
 to your shell rc.
 
-### 3. Configure
+### 3. Run `iwork setup`
 
 ```bash
-iwork init
+iwork setup
 ```
 
-This asks for your repo directory (and optionally a tasks directory) and writes
-`~/.config/iwork/config`. The file is plain shell, so you can also create or edit
-it by hand:
+One command gets the machine ready. Each step shows what it will change and asks
+once; `--yes` (or `IWORK_ASSUME_YES=1`) goes ahead without asking. It is safe to
+run again: on a machine that is already set up it only reports what is in place.
 
-```sh
-IWORK_REPO_DIR="$HOME/dev/projects"
-# IWORK_TASKS_DIR="$IWORK_REPO_DIR/tasks"
-```
-
-### 4. Build the server
-
-Project and task memory lives in **iworkd**, a small Go server with SQLite compiled
-in, so the one thing to install is a Go toolchain. Build it once:
-
-```bash
-iwork server build      # go build into server/iworkd, next to the iwork script
-iwork server install    # optional: start it at login (launchd on macOS, systemd on Linux)
-```
-
-Any command that needs the server starts it when it is down, so `install` is a
-convenience. After a `git pull` the next command rebuilds and restarts it by
-itself (see [Updating](#every-other-update)). Without a build and without Go,
-commands that need the server stop and say so. Already using an older iwork that kept project memory in files?
-Run `iwork migrate` once after this: see
-[Moving over from an older iwork](#moving-over-from-an-older-iwork).
-
-### 5. Enable shell integration (recommended)
+### 4. Enable shell integration (recommended)
 
 `iwork cd` needs to change your shell's directory, and `park`/`claude`/`codex` are
 nicer when the shell can `cd` for you — so `iwork` ships a wrapper function plus tab
@@ -151,20 +130,7 @@ binary. Without this step the tool
 still works, except `iwork cd` — which requires the wrapper — will tell you to set
 it up.
 
-### 6. Install Claude Code hooks (recommended)
-
-These keep the tmux window name in sync with the agent state
-(`*task` = busy, `!task` = waiting for you) and publish a session's state derived
-from the windows inside it. They also connect each agent session to the server: it is
-registered, given its task's context as it starts, and its PRs are logged. A
-project's master needs them. Idempotent; shows the change and asks before writing.
-
-```bash
-iwork install-hooks              # edits ~/.claude/settings.json
-iwork install-hooks path/to/settings.json   # or a specific settings file
-```
-
-### 7. Recommended tmux config (optional)
+### 5. Recommended tmux config (optional)
 
 iwork keeps its windows in sessions of its own — `tasks` for loose tasks, one
 `projects-<project>` per project, one `tasks-<task>` per `--big` task (see
@@ -202,6 +168,53 @@ session's agent state, and a `session-created` hook that repairs a split session
 All three read `@iwork_state` rather than the session's name — see
 [Session state without renaming](#session-state-without-renaming) for why that
 matters.
+
+## What `iwork setup` does, and the manual steps
+
+| Step | What it does | By hand |
+|---|---|---|
+| config | With no config file, asks for your repo directory (and optionally a tasks directory) and writes `~/.config/iwork/config`. With `--yes` it takes `IWORK_REPO_DIR` and `IWORK_TASKS_DIR` from the environment | `iwork init`, or write the file yourself |
+| server | Builds **iworkd** if it is not built (needs Go; it says so if Go is missing), starts it, and offers to start it at login (launchd on macOS, systemd on Linux) | `iwork server build`, `iwork server start`, `iwork server install` |
+| hooks | Finds the agent CLIs on this machine and offers each one's hooks: Claude Code (`~/.claude/settings.json`) and Codex (`~/.codex/hooks.json`) | `iwork install-hooks`, `iwork install-hooks --agent codex` |
+| migrate | When an older iwork's project files are still around, shows a dry run and offers to move them in | `iwork migrate --dry-run`, then `iwork migrate` |
+
+It ends with a summary: the config path, the server's address and panel link, which
+agent CLIs are hooked, and where the migration stands. `--skip <step>` leaves one out
+(`config`, `server`, `login`, `claude`, `codex`, `migrate`).
+
+Project and task memory lives in **iworkd**, a small Go server with SQLite compiled
+in, so the one thing to install is a Go toolchain. Any command that needs the server
+starts it when it is down, so starting it at login is a convenience. After a
+`git pull` the next command rebuilds and restarts it by itself (see
+[Updating](#every-other-update)). Without a build and without Go, commands that need
+the server stop and say so. Already using an older iwork that kept project memory in
+files? See [Moving over from an older iwork](#moving-over-from-an-older-iwork).
+
+### Hooks: Claude Code and Codex
+
+The hooks keep the tmux window name in sync with the agent state
+(`*task` = busy, `!task` = waiting for you) and publish a session's state derived
+from the windows inside it. They also connect each agent session to the server: it is
+registered, given its task's context as it starts, and its PRs are logged. A
+project's master needs them. Installing is idempotent, shows the change and asks
+before writing, keeps a copy of the file as it was before the first change
+(`<file>.iwork-backup`), and only ever adds hook entries: another tool's hooks, and
+every other setting in the file, stay as they are.
+
+```bash
+iwork install-hooks                          # Claude Code: ~/.claude/settings.json
+iwork install-hooks --agent codex            # Codex: ~/.codex/hooks.json
+iwork install-hooks path/to/settings.json    # or a specific file
+```
+
+Codex has fewer events than Claude Code, so it gets `SessionStart`, `UserPromptSubmit`,
+`Stop`, `PermissionRequest` and `PostToolUse` (for `Bash`). Its sessions are registered
+with agent `codex` and their rollout file as the transcript, get their context at
+start, show as working or waiting, and have their PRs logged. There is no
+session-end or pre-compaction event, so a Codex session leaves the list when its
+process does, and the compaction reminder is Claude only. Codex runs hooks only with
+`hooks = true` under `[features]` in `~/.codex/config.toml`; iwork does not edit that
+file, and setup says when the line is missing.
 
 ## Quick start
 
@@ -1849,7 +1862,7 @@ overrides.
 | `IWORK_NO_CONTEXT` | unset | Set to skip writing task context files (same as `--no-context`) |
 | `IWORK_DETACH` | unset | Set to never switch to the task window (same as `--detach`) |
 | `IWORK_BIG` | unset | Set to give every task its own session (same as `--big`) |
-| `IWORK_ASSUME_YES` | unset | Set to `1` to skip confirmation prompts (`install-hooks`, `rm`, creating a project) |
+| `IWORK_ASSUME_YES` | unset | Set to `1` to skip confirmation prompts (`setup`, `install-hooks`, `rm`, creating a project) |
 | `IWORK_SERVER_URL` | `http://127.0.0.1:7420` | Where this machine's iwork server listens. It must name this machine for `server start` and `migrate` |
 | `IWORK_SERVER_DB` | `~/.local/share/iwork/iwork.db` | The SQLite database. Never on a network drive or a synced folder |
 | `IWORK_SERVER_BIN` | `iworkd` on `PATH`, else `server/iworkd` | The server binary (see [The iwork server](#the-iwork-server-one-store-and-a-control-panel)) |

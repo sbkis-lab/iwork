@@ -135,8 +135,9 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork repos [-n] [-d]
        iwork config [list | get <setting> | set <setting> <value>
                     | unset <setting> | group ... | path | edit]
+       iwork setup [--yes] [--skip <step>]...
        iwork init
-       iwork install-hooks [settings-path]
+       iwork install-hooks [--agent claude|codex] [settings-path]
        iwork --completion <bash|zsh>
        iwork --tmux-config
 
@@ -320,6 +321,13 @@ Subcommands:
                  'config group set <name> <repo>...' names a repo combination
                  for -r @<name>; 'group' lists them, 'group rm' removes one.
                  'path' prints the file, 'edit' opens it in $EDITOR
+  setup          Get this machine ready in one command: the config file, the
+                 server (built, started, and started at login), the hooks of
+                 each agent CLI found here (Claude Code, Codex), and moving in
+                 projects an older iwork kept as files. Each step shows what
+                 it changes and asks once; what is in place is only reported,
+                 so it is safe to run again. --yes does not ask (see
+                 'iwork setup -h')
   init           Interactively create the config file
   add-repo       Add one or more repos to an existing task folder
   skills         Relink .claude/skills for every task, or just the named one;
@@ -389,12 +397,14 @@ Subcommands:
   repos          Open the repos session: one window per repo in the repo
                  directory, each split shell | shell. Creates what is missing
                  and never closes anything (see Repos below)
-  install-hooks  Add Claude Code hooks to ~/.claude/settings.json: keep tmux
+  install-hooks  Add Claude Code hooks to ~/.claude/settings.json (or, with
+                 --agent codex, Codex's to ~/.codex/hooks.json): keep tmux
                  window and session names in sync with agent status, register
                  each session with its task, give it its context at start, log
                  PRs, point out files written outside every worktree, and
-                 prompt for a flush before a compaction. Safe to re-run; it
-                 only adds what is missing
+                 prompt for a flush before a compaction (Claude only). Safe to
+                 re-run; it only adds what is missing, and keeps a copy of
+                 the file as it was before the first change
   project        Manage projects: the memory shared by the tasks of one
                  longer-horizon effort (see Projects below)
   context        What this task and its project know, for an agent to start from
@@ -587,6 +597,7 @@ Examples:
   iwork resurrect
   iwork resurrect --big feat-huge-thing
   iwork repos
+  iwork setup
   iwork install-hooks
 
 Options (all accepted before the branch name or after the repo list):
@@ -2208,7 +2219,20 @@ _iwork() {
     init)
       return 0
       ;;
+    setup)
+      if [[ "$prev" == "--skip" ]]; then
+        COMPREPLY=( $(compgen -W "config server login claude codex migrate" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "--yes --skip" -- "$cur") )
+      fi
+      return 0
+      ;;
     install-hooks)
+      if [[ "$prev" == "--agent" ]]; then
+        COMPREPLY=( $(compgen -W "claude codex" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "--agent" -- "$cur") )
+      fi
       return 0
       ;;
   esac
@@ -2260,7 +2284,7 @@ _iwork() {
   fi
 
   if [[ -z "$cmd" ]]; then
-    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo log decided revoke done drop queue unqueue context search doc task whoami guide handoff brief report server migrate export refresh-context template init install-hooks --no-tmux --no-context --detach -d --big --agent --from -b --branch --message -m -h --help --completion" -- "$cur") )
+    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo log decided revoke done drop queue unqueue context search doc task whoami guide handoff brief report server migrate export refresh-context template init setup install-hooks --no-tmux --no-context --detach -d --big --agent --from -b --branch --message -m -h --help --completion" -- "$cur") )
     return 0
   fi
 
@@ -2491,7 +2515,8 @@ _iwork() {
       'export[write everything out as plain files]' \
       'config[read and change the config file]' \
       'init[create the iwork config file]' \
-      'install-hooks[install Claude Code status hooks]' \
+      'setup[get this machine ready: config, server, agent hooks]' \
+      'install-hooks[install Claude Code or Codex hooks]' \
       '--no-tmux[skip tmux window handling]' \
       '--no-context[skip writing task context files]' \
       '--detach[create the task window without switching to it]' \
@@ -2607,7 +2632,12 @@ _iwork() {
     init)
       return 0
       ;;
+    setup)
+      compadd -- --yes --skip
+      return 0
+      ;;
     install-hooks)
+      compadd -- --agent
       return 0
       ;;
   esac
@@ -4175,6 +4205,8 @@ validate_todo_id() {
 # environment does not carry.
 HOOK_TRANSCRIPT=""
 HOOK_END_REASON=""
+HOOK_AGENT="claude"
+HOOK_SESSION_ID=""
 
 # Seconds since $1 was last written. GNU first: BSD stat rejects -c outright,
 # whereas GNU's -f means *filesystem* status and would answer '?' rather than
@@ -5847,6 +5879,11 @@ handle_claude_hook() {
   local input=""
   local event=""
 
+  if [[ "${1:-}" == "--agent" ]]; then
+    HOOK_AGENT="${2:-}"
+    [[ "$HOOK_AGENT" == "claude" || "$HOOK_AGENT" == "codex" ]] || exit 0
+  fi
+
   # A hook runs on every prompt; a server that is down must cost seconds at
   # most, never the session.
   SERVER_TIMEOUT=2
@@ -5857,6 +5894,14 @@ handle_claude_hook() {
     sed -n 's/.*"hook_event_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' |
     head -1 || true)"
   [[ -n "$event" ]] || exit 0
+
+  # Claude's session id is in its environment; Codex has no such variable.
+  HOOK_SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
+  if [[ "$HOOK_AGENT" == "codex" ]]; then
+    HOOK_SESSION_ID="$(printf '%s' "$input" |
+      sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' |
+      head -1 || true)"
+  fi
 
   # The one field the environment does not carry. Same sed as the event above,
   # so the hook still needs no JSON parser.
@@ -5885,8 +5930,16 @@ handle_claude_hook() {
       ;;
     PostToolUse)
       hook_post_tool_use "$input" || true
-      exit 0
+      [[ "$HOOK_AGENT" == "codex" ]] || exit 0
       ;;
+  esac
+
+  # Codex says "permission requested" where Claude says "notification", and has
+  # no prompt-submit for the turns that continue after an approval: a finished
+  # tool call is how it is seen to be working again.
+  case "$HOOK_AGENT:$event" in
+    codex:PermissionRequest) event="Notification" ;;
+    codex:PostToolUse) event="UserPromptSubmit" ;;
   esac
 
   # tmux first: it is local and instant, the server report is neither.
@@ -5895,31 +5948,42 @@ handle_claude_hook() {
   exit 0
 }
 
+# --from-env is for 'iwork setup --yes': the answers are IWORK_REPO_DIR and
+# IWORK_TASKS_DIR as already set, and nothing is asked.
 run_init() {
-  local repo_dir="" tasks_dir="" answer="" config_dir=""
+  local repo_dir="" tasks_dir="" answer="" config_dir="" from_env=""
 
-  if ! { : </dev/tty; } 2>/dev/null; then
-    die "iwork init needs an interactive terminal"
+  [[ "${1:-}" != "--from-env" ]] || from_env=1
+
+  if [[ -z "$from_env" ]]; then
+    if ! { : </dev/tty; } 2>/dev/null; then
+      die "iwork init needs an interactive terminal"
+    fi
+
+    if [[ -f "$IWORK_CONFIG_FILE" ]]; then
+      printf 'Config already exists: %s\nOverwrite? [y/N] ' "$IWORK_CONFIG_FILE"
+      IFS= read -r answer </dev/tty
+      case "$answer" in
+        y|Y) ;;
+        *) die "aborted" ;;
+      esac
+    fi
+
+    printf 'Directory that holds your repos (e.g. ~/dev/projects): '
+    IFS= read -r repo_dir </dev/tty
+  else
+    repo_dir="${IWORK_REPO_DIR:-}"
+    tasks_dir="${IWORK_TASKS_DIR:-}"
   fi
-
-  if [[ -f "$IWORK_CONFIG_FILE" ]]; then
-    printf 'Config already exists: %s\nOverwrite? [y/N] ' "$IWORK_CONFIG_FILE"
-    IFS= read -r answer </dev/tty
-    case "$answer" in
-      y|Y) ;;
-      *) die "aborted" ;;
-    esac
-  fi
-
-  printf 'Directory that holds your repos (e.g. ~/dev/projects): '
-  IFS= read -r repo_dir </dev/tty
   repo_dir="${repo_dir/#\~/$HOME}"
-  [[ -n "$repo_dir" ]] || die "a repo directory is required"
+  [[ -n "$repo_dir" ]] || die "a repo directory is required${from_env:+ (set IWORK_REPO_DIR, or run 'iwork setup' in a terminal)}"
   [[ -d "$repo_dir" ]] || die "not a directory: $repo_dir"
   repo_dir="$(cd "$repo_dir" && pwd)"
 
-  printf 'Directory for task folders [%s/tasks]: ' "$repo_dir"
-  IFS= read -r tasks_dir </dev/tty
+  if [[ -z "$from_env" ]]; then
+    printf 'Directory for task folders [%s/tasks]: ' "$repo_dir"
+    IFS= read -r tasks_dir </dev/tty
+  fi
   if [[ -n "$tasks_dir" ]]; then
     tasks_dir="${tasks_dir/#\~/$HOME}"
   fi
@@ -5956,7 +6020,7 @@ run_init() {
   echo "  tasks dir: ${tasks_dir:-$repo_dir/tasks}"
 }
 
-# Best effort, for a warning only: install_claude_hooks writes the iwork path
+# Best effort, for a warning only: install_agent_hooks writes the iwork path
 # verbatim into the settings file, so its presence is the cheapest tell that the
 # hooks are there. Never fatal — a false negative costs one line of noise.
 hooks_installed() {
@@ -6001,42 +6065,64 @@ start_master() {
   open_master_window "$project" claude ${rc_args[@]+"${rc_args[@]}"} ${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}
 }
 
-install_claude_hooks() {
-  local settings_path="$1"
+# install_agent_hooks <claude|codex> <settings-path> [check]
+# Merges iwork's hook entries into the harness's own file, and only those: every
+# other key and every other tool's entry stays as it was. With "check" it
+# changes nothing and exits 3 unless every entry is already there.
+install_agent_hooks() {
+  local agent="$1"
+  local settings_path="$2"
+  local mode="${3:-}"
   # Quoted, because the settings file stores a shell command line: an iwork
   # installed under a path containing a space produced a hook that failed with
   # 127 on every event.
   local hook_cmd=""
   printf -v hook_cmd '%q --hook' "$SELF_PATH"
+  # The payloads differ per harness, so the command says which one is calling.
+  [[ "$agent" == "claude" ]] || hook_cmd="$hook_cmd --agent $agent"
 
   command -v python3 >/dev/null 2>&1 || die "install-hooks requires python3"
 
-  python3 - "$settings_path" "$hook_cmd" <<'PY'
+  python3 - "$settings_path" "$hook_cmd" "$agent" "$mode" <<'PY'
 import json
 import os
+import shutil
 import sys
 
 settings_path = sys.argv[1]
 cmd = sys.argv[2]
+agent = sys.argv[3]
+check = sys.argv[4] == "check"
 
-# (event, matcher). The first three keep tmux window names in sync; the rest
-# feed project memory to the agent, record PRs without being asked, and keep the
-# project's list of live agents current at both ends of a session.
-events = [
-    ("UserPromptSubmit", None),
-    ("Stop", None),
-    ("Notification", None),
-    ("SessionStart", None),
-    ("SessionEnd", None),
-    ("PreCompact", None),
-    ("PostToolUse", "Bash"),
-    # A file written outside every worktree is pointed out as it happens.
-    ("PostToolUse", "Write|Edit|MultiEdit"),
-]
+# (event, matcher). Claude's first three keep tmux window names in sync; the
+# rest feed project memory to the agent, record PRs without being asked, and
+# keep the project's list of live agents current at both ends of a session.
+if agent == "codex":
+    # Codex has no Notification, SessionEnd or PreCompact: PermissionRequest is
+    # its "waiting for you", and a session is over when its process is gone.
+    events = [
+        ("UserPromptSubmit", None),
+        ("Stop", None),
+        ("PermissionRequest", None),
+        ("SessionStart", None),
+        ("PostToolUse", "Bash"),
+    ]
+else:
+    events = [
+        ("UserPromptSubmit", None),
+        ("Stop", None),
+        ("Notification", None),
+        ("SessionStart", None),
+        ("SessionEnd", None),
+        ("PreCompact", None),
+        ("PostToolUse", "Bash"),
+        # A file written outside every worktree is pointed out as it happens.
+        ("PostToolUse", "Write|Edit|MultiEdit"),
+    ]
 
 data = {}
 if os.path.exists(settings_path):
-    with open(settings_path) as f:
+    with open(settings_path, encoding="utf-8") as f:
         try:
             data = json.load(f)
         except ValueError as exc:
@@ -6060,6 +6146,9 @@ for ev, matcher in events:
     )
     if not present:
         to_add.append((ev, matcher))
+
+if check:
+    sys.exit(3 if to_add else 0)
 
 if not to_add:
     print(f"iwork hook already installed for all events in {settings_path}")
@@ -6089,9 +6178,15 @@ for ev, matcher in to_add:
 settings_dir = os.path.dirname(settings_path)
 if settings_dir:
     os.makedirs(settings_dir, exist_ok=True)
+# The first backup is the file as it was before iwork touched it; later runs
+# leave it alone.
+backup = settings_path + ".iwork-backup"
+if os.path.exists(settings_path) and not os.path.exists(backup):
+    shutil.copy2(settings_path, backup)
+    print(f"Kept a copy of the original as {backup}")
 tmp_path = settings_path + ".tmp"
-with open(tmp_path, "w") as f:
-    json.dump(data, f, indent=2)
+with open(tmp_path, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2, ensure_ascii=False)
     f.write("\n")
 if os.path.exists(settings_path):
     os.chmod(tmp_path, os.stat(settings_path).st_mode & 0o777)
@@ -6240,7 +6335,7 @@ server_request_once() {
   tmp="$(mktemp "${TMPDIR:-/tmp}/iwork-req.XXXXXX")" || { SERVER_BODY="could not create a temporary file"; return 1; }
 
   SERVER_STATUS="$(server_curl -sS -o "$tmp" -w '%{http_code}' --connect-timeout 2 --max-time "$SERVER_TIMEOUT" \
-    -D "$tmp.hdr" -X "$method" -H "X-Iwork-Api: $IWORK_API_VERSION" -H "X-Iwork-Session: ${CLAUDE_CODE_SESSION_ID:-}" \
+    -D "$tmp.hdr" -X "$method" -H "X-Iwork-Api: $IWORK_API_VERSION" -H "X-Iwork-Session: ${HOOK_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}}" \
     "$@" "$IWORK_SERVER_URL$path" 2>"$tmp.err")" || rc=$?
   SERVER_CURL_RC="$rc"
   [[ "$SERVER_STATUS" =~ ^[0-9]{3}$ ]] || SERVER_STATUS="000"
@@ -7266,8 +7361,9 @@ hook_session_start() {
 
   hook_identify || return 0
   [[ "$HOOK_ROLE" == "master" ]] && template="master-session"
+  [[ "$HOOK_AGENT" != "codex" || -n "$HOOK_TRANSCRIPT" ]] || HOOK_TRANSCRIPT="$(codex_rollout_path "$HOOK_SESSION_ID")"
 
-  if [[ -n "${CLAUDE_CODE_SESSION_ID:-}" ]]; then
+  if [[ -n "$HOOK_SESSION_ID" ]]; then
     if ! hook_register_session; then
       # A 404 is a marker from another server or a database since replaced.
       if [[ "$SERVER_STATUS" == "404" ]]; then
@@ -7301,8 +7397,8 @@ hook_session_start() {
 
 hook_session_end() {
   hook_identify || return 0
-  [[ -n "${CLAUDE_CODE_SESSION_ID:-}" ]] || return 0
-  server_post "/api/sessions/$(urlencode "$CLAUDE_CODE_SESSION_ID")/end" "reason=$HOOK_END_REASON" || true
+  [[ -n "$HOOK_SESSION_ID" ]] || return 0
+  server_post "/api/sessions/$(urlencode "$HOOK_SESSION_ID")/end" "reason=$HOOK_END_REASON" || true
 }
 
 # Fires exactly when the reasoning is about to be dropped, which is the one
@@ -7321,17 +7417,50 @@ hook_pre_compact() {
   echo "Nothing worth keeping? Then record nothing — a padded log is worse."
 }
 
+# Codex hands its hooks no pid, and a session with none is never noticed to have
+# ended (it has no SessionEnd either), so the hook looks for the codex process
+# it is running under.
+hook_agent_pid() {
+  local pid="$PPID"
+  local depth=0
+  local comm=""
+
+  if [[ "$HOOK_AGENT" == "claude" ]]; then
+    printf '%s' "${CLAUDE_PID:-}"
+    return 0
+  fi
+  while (( depth < 6 )) && [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 1 )); do
+    comm="$(ps -p "$pid" -o comm= 2>/dev/null || true)"
+    if [[ "$(basename "$comm")" == codex* ]]; then
+      printf '%s' "$pid"
+      return 0
+    fi
+    pid="$(ps -p "$pid" -o ppid= 2>/dev/null | tr -d ' ' || true)"
+    depth=$((depth + 1))
+  done
+  return 0
+}
+
+# The rollout file Codex writes a session to is named for the session, and it is
+# not in the hook payload on every version.
+codex_rollout_path() {
+  local id="$1"
+
+  [[ -n "$id" ]] || return 0
+  find "${CODEX_HOME:-$HOME/.codex}/sessions" -name "rollout-*$id.jsonl" -print 2>/dev/null | head -n 1 || true
+}
+
 # The working/waiting state iwork already shows on tmux windows, reported to the
 # server as well, so the panel shows it on every machine.
 hook_register_session() {
-  server_post /api/sessions "id=$CLAUDE_CODE_SESSION_ID" "agent=claude" "role=$HOOK_ROLE" \
-    "$(hook_scope_query)" "pid=${CLAUDE_PID:-}" "pane=${TMUX_PANE:-}" "transcript=$HOOK_TRANSCRIPT"
+  server_post /api/sessions "id=$HOOK_SESSION_ID" "agent=$HOOK_AGENT" "role=$HOOK_ROLE" \
+    "$(hook_scope_query)" "pid=$(hook_agent_pid)" "pane=${TMUX_PANE:-}" "transcript=$HOOK_TRANSCRIPT"
 }
 
 hook_agent_state() {
   local state=""
 
-  [[ -n "${CLAUDE_CODE_SESSION_ID:-}" ]] || return 0
+  [[ -n "$HOOK_SESSION_ID" ]] || return 0
   case "$1" in
     UserPromptSubmit) state="working" ;;
     Stop|Notification) state="waiting" ;;
@@ -7340,12 +7469,12 @@ hook_agent_state() {
   hook_identify || return 0
   # Fires on every prompt and every stop; a status light is not worth a wait.
   SERVER_TIMEOUT=1
-  server_post "/api/sessions/$(urlencode "$CLAUDE_CODE_SESSION_ID")/state" "state=$state" && return 0
+  server_post "/api/sessions/$(urlencode "$HOOK_SESSION_ID")/state" "state=$state" && return 0
   # A session that began before its task was registered (one running through
   # 'iwork migrate') has no row yet; its next prompt or stop makes one.
   [[ "$SERVER_STATUS" == "404" ]] || return 0
   hook_register_session &&
-    server_post "/api/sessions/$(urlencode "$CLAUDE_CODE_SESSION_ID")/state" "state=$state" || true
+    server_post "/api/sessions/$(urlencode "$HOOK_SESSION_ID")/state" "state=$state" || true
 }
 
 # Reads what PostToolUse needs from its payload: a PR URL when the command
@@ -7404,7 +7533,7 @@ hook_stray_write() {
 
   # Once per file and session: an agent told on every edit stops reading it.
   seen="$HOOK_DIR/.iwork/strays-seen"
-  key="${CLAUDE_CODE_SESSION_ID:-}"$'\t'"$rel"
+  key="$HOOK_SESSION_ID"$'\t'"$rel"
   grep -qxF -- "$key" "$seen" 2>/dev/null && return 0
   printf '%s\n' "$key" >> "$seen" 2>/dev/null || true
 
@@ -7433,7 +7562,7 @@ hook_post_tool_use() {
     "pr "*)
       url="${what#pr }"
       server_post /api/log "$(hook_scope_query)" "kind=shipped" "text=$url" "once=1" || return 0
-      if [[ "$SERVER_STATUS" == "201" ]]; then
+      if [[ "$SERVER_STATUS" == "201" && "$HOOK_AGENT" == "claude" ]]; then
         echo "iwork: recorded $url"
       fi
       ;;
@@ -8975,6 +9104,232 @@ cmd_migrate() {
   echo "The panel: $(cmd_server url)"
 }
 
+SETUP_SKIP=""
+SETUP_PENDING=""
+SETUP_PROBLEMS=0
+SETUP_HOOKED=""
+SETUP_MIGRATE=""
+
+setup_skipped() {
+  [[ " $SETUP_SKIP " == *" $1 "* ]]
+}
+
+setup_problem() {
+  warn "$*"
+  SETUP_PROBLEMS=$((SETUP_PROBLEMS + 1))
+}
+
+# One question per change. Without a terminal and without --yes nothing is
+# changed, and the run says it is unfinished.
+setup_ask() {
+  if [[ "${IWORK_ASSUME_YES:-}" != "1" ]] && ! { : </dev/tty; } 2>/dev/null; then
+    echo "  not asking: there is no terminal. 'iwork setup --yes' goes ahead without asking."
+    SETUP_PENDING=1
+    return 1
+  fi
+  confirm "$1" || { SETUP_PENDING=1; return 1; }
+}
+
+setup_config() {
+  setup_skipped config && return 0
+  if [[ -f "$IWORK_CONFIG_FILE" ]]; then
+    echo "config:   in place ($IWORK_CONFIG_FILE)"
+    return 0
+  fi
+  echo "config:   none yet. This writes $IWORK_CONFIG_FILE with the directory that holds your repos and the one for task folders."
+  if [[ "${IWORK_ASSUME_YES:-}" == "1" ]]; then
+    run_init --from-env
+  else
+    run_init
+  fi
+  # The rest of setup reads the settings this just wrote.
+  exec "$SELF_PATH" setup "$@"
+}
+
+setup_server() {
+  local src=""
+  local service=""
+
+  setup_skipped server && return 0
+  if ! server_listen_addr >/dev/null; then
+    echo "server:   $IWORK_SERVER_URL is another machine's; nothing to start here"
+    return 0
+  fi
+  SERVER_TIMEOUT=2
+  if server_request_once GET /api/health; then
+    echo "server:   running at $IWORK_SERVER_URL"
+  elif ! server_bin >/dev/null 2>&1; then
+    src="$(server_src_dir)"
+    if [[ ! -f "$src/go.mod" ]]; then
+      setup_problem "iworkd is not built and there is no server source next to this iwork ($src). Build from a checkout of the repo, or point IWORK_SERVER_BIN at an iworkd."
+      return 0
+    elif ! command -v go >/dev/null 2>&1; then
+      setup_problem "iworkd is not built, and building it needs Go, which is not installed. Install Go (https://go.dev/dl/, or 'brew install go'), then run 'iwork setup' again."
+      return 0
+    fi
+    echo "server:   iworkd is not built. This runs 'go build' in $src and writes $src/iworkd."
+    setup_ask "Build it?" || return 0
+    server_build "$src" || { setup_problem "the build failed"; return 0; }
+    echo "  built $src/iworkd"
+  fi
+
+  if server_service >/dev/null; then
+    echo "login:    iworkd starts at login ($(server_service) runs it)"
+  elif ! setup_skipped login; then
+    case "$(uname -s)" in
+      Darwin) service="a launchd agent ($(launchd_plist))" ;;
+      *) service="a systemd user unit ($(systemd_unit))" ;;
+    esac
+    echo "login:    iworkd does not start at login. This installs $service that starts it now and at every login, and restarts it if it stops."
+    if setup_ask "Install it?"; then
+      ( server_install ) || setup_problem "could not install the login service; 'iwork server start' still starts the server by hand"
+      server_wait up 100 || true
+    fi
+  fi
+
+  if ! server_request_once GET /api/health; then
+    echo "server:   not running. This starts iworkd in the background at $IWORK_SERVER_URL."
+    if setup_ask "Start it?"; then
+      ( server_start ) || setup_problem "the server did not start"
+    fi
+  fi
+}
+
+setup_harness() {
+  local agent="$1"
+  local path="$2"
+  local home="$3"
+
+  setup_skipped "$agent" && return 0
+  if [[ ! -d "$home" ]] && ! command -v "$agent" >/dev/null 2>&1; then
+    printf '%-10s%s\n' "$agent:" "not installed here, so no hooks"
+    return 0
+  fi
+  if install_agent_hooks "$agent" "$path" check; then
+    printf '%-10s%s\n' "$agent:" "hooks in place ($path)"
+    SETUP_HOOKED="$SETUP_HOOKED $agent"
+  else
+    printf '%-10s%s\n' "$agent:" "hooks are missing. They go into $path, and nothing else in it changes."
+    if install_agent_hooks "$agent" "$path"; then
+      SETUP_HOOKED="$SETUP_HOOKED $agent"
+    else
+      SETUP_PENDING=1
+    fi
+  fi
+  if [[ "$agent" == "codex" ]] &&
+     ! grep -Eq '^[[:space:]]*(codex_)?hooks[[:space:]]*=[[:space:]]*true' "$home/config.toml" 2>/dev/null; then
+    echo "  note: Codex runs hooks only with 'hooks = true' under [features] in $home/config.toml; iwork does not edit that file."
+  fi
+}
+
+setup_legacy_projects() {
+  local dir=""
+
+  [[ -n "$PROJECTS_DIR" ]] || return 0
+  for dir in "$PROJECTS_DIR"/*; do
+    [[ -f "$dir/LOG.md" && ! -f "$dir/.iwork/project" ]] && printf '%s\n' "$(basename "$dir")"
+  done
+  return 0
+}
+
+setup_migrate() {
+  local legacy=""
+
+  setup_skipped migrate && return 0
+  legacy="$(setup_legacy_projects | tr '\n' ' ')"
+  legacy="${legacy% }"
+  if [[ -z "$legacy" ]]; then
+    SETUP_MIGRATE="nothing to move in"
+    echo "migrate:  nothing to move in (no project is kept as files)"
+    return 0
+  fi
+  SETUP_MIGRATE="pending: $legacy"
+  echo "migrate:  projects still kept as files from before the server: $legacy"
+  if ! server_listen_addr >/dev/null || ! server_request_once GET /api/health || ! server_bin >/dev/null 2>&1; then
+    echo "  'iwork migrate' needs the server running on this machine; run 'iwork setup' again once it is."
+    SETUP_PENDING=1
+    return 0
+  fi
+  echo "  The dry run, which writes nothing:"
+  ( cmd_migrate --dry-run ) || { setup_problem "the dry run stopped at an error"; return 0; }
+  echo "  Moving them in imports them to the server and moves the old files aside; nothing is deleted."
+  if setup_ask "Run 'iwork migrate'?"; then
+    ( cmd_migrate ) || { setup_problem "migrate stopped; see above"; return 0; }
+    SETUP_MIGRATE="moved in: $legacy"
+  fi
+}
+
+# Safe to run again: whatever is in place is only reported.
+cmd_setup() {
+  local orig=("$@")
+  local step=""
+  local state="not running"
+  local hooked=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -y|--yes) export IWORK_ASSUME_YES=1; shift ;;
+      --skip)
+        [[ $# -ge 2 ]] || die "expected a step after --skip (config, server, login, claude, codex, migrate)"
+        case "$2" in
+          config|server|login|claude|codex|migrate) SETUP_SKIP="$SETUP_SKIP $2" ;;
+          *) die "unknown step '$2' (config, server, login, claude, codex, migrate)" ;;
+        esac
+        shift 2
+        ;;
+      -h|--help)
+        setup_usage
+        return 0
+        ;;
+      *) die "unknown argument '$1' (usage: iwork setup [--yes] [--skip <step>]...)" ;;
+    esac
+  done
+
+  setup_config ${orig[@]+"${orig[@]}"}
+  require_config
+  require_projects_dir
+  setup_server
+  setup_harness claude "$HOME/.claude/settings.json" "$HOME/.claude"
+  setup_harness codex "${CODEX_HOME:-$HOME/.codex}/hooks.json" "${CODEX_HOME:-$HOME/.codex}"
+  setup_migrate
+
+  server_request_once GET /api/health && state="running"
+  echo ""
+  echo "config:   $IWORK_CONFIG_FILE"
+  echo "server:   $IWORK_SERVER_URL ($state$(server_service >/dev/null && echo ", started at login"))"
+  echo "panel:    $(cmd_server url)"
+  hooked="${SETUP_HOOKED# }"
+  hooked="${hooked// /, }"
+  echo "hooks:    ${hooked:-none}"
+  echo "migrate:  ${SETUP_MIGRATE:-not checked}"
+  if (( SETUP_PROBLEMS > 0 )); then
+    echo ""
+    echo "Not everything is in place; see the warnings above."
+    return 1
+  elif [[ -n "$SETUP_PENDING" ]]; then
+    echo ""
+    echo "Some steps were left undone. 'iwork setup' picks them up again."
+  fi
+  return 0
+}
+
+setup_usage() {
+  cat <<'EOF'
+usage: iwork setup [--yes] [--skip <step>]...
+
+Gets this machine ready, one step at a time: the config file, the server (built
+if needed, started, and started at login), the hooks of each agent CLI found
+here (Claude Code, Codex), and moving in projects kept as files by an older
+iwork. Each step shows what it will change and asks once. What is already in
+place is only reported, so it is safe to run again.
+
+  -y, --yes       do not ask (IWORK_ASSUME_YES=1 does the same); the config step
+                  then takes IWORK_REPO_DIR and IWORK_TASKS_DIR from the
+                  environment
+  --skip <step>   leave a step out: config, server, login, claude, codex, migrate
+EOF
+}
+
 cmd_export() {
   local out="${1:-}"
   local bin=""
@@ -9001,14 +9356,14 @@ if [[ $# -eq 0 ]]; then
 fi
 
 case "${1:-}" in
-  rm|list|cd|init|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export)
+  rm|list|cd|init|setup|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export)
     warn_message_undelivered "'$1' does not start an agent"
     ;;
 esac
 case "${1:-}" in
   -*) ;;
   *)
-    if [[ -n "$BRIEF_FILE" && "${2:-}" != "-r" ]] && [[ "$1" =~ ^(rm|list|cd|init|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export|add-repo|park|cull|claude|codex|master|resurrect|repos|skills|update-agents|config)$ ]]; then
+    if [[ -n "$BRIEF_FILE" && "${2:-}" != "-r" ]] && [[ "$1" =~ ^(rm|list|cd|init|setup|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export|add-repo|park|cull|claude|codex|master|resurrect|repos|skills|update-agents|config)$ ]]; then
       warn "--brief applies only when creating a task; ignored for '$1'"
     fi
     ;;
@@ -9017,7 +9372,7 @@ esac
 # Hooks, completions and the plumbing behind them never rebuild or restart the
 # server, and 'iwork server' manages it by hand.
 case "${1:-}" in
-  --*|server) server_upgrade_off ;;
+  --*|server|setup) server_upgrade_off ;;
 esac
 
 # A shell waits on completion with the prompt frozen: one quick try, and never
@@ -9140,7 +9495,8 @@ case "${1:-}" in
     exit 0
     ;;
   --hook)
-    handle_claude_hook
+    shift
+    handle_claude_hook "$@"
     ;;
 esac
 
@@ -9148,7 +9504,7 @@ esac
 # next iwork command, whatever that command is. Silent, and a no-op unless the
 # session exists.
 case "${1:-}" in
-  -*|init|repos|resurrect) ;;
+  -*|init|setup|repos|resurrect) ;;
   *) refresh_repos_session ;;
 esac
 
@@ -9159,6 +9515,12 @@ if [[ "${1:-}" == "init" ]]; then
 
   run_init
   exit 0
+fi
+
+if [[ "${1:-}" == "setup" ]]; then
+  shift
+  cmd_setup "$@"
+  exit $?
 fi
 
 if [[ "${1:-}" == "config" ]]; then
@@ -9293,11 +9655,23 @@ if [[ "${1:-}" == "park" ]]; then
 fi
 
 if [[ "${1:-}" == "install-hooks" ]]; then
-  if [[ $# -gt 2 ]]; then
-    die "usage: iwork install-hooks [settings-path]"
+  shift
+  hooks_agent="claude"
+  if [[ "${1:-}" == "--agent" ]]; then
+    [[ $# -ge 2 ]] || die "expected claude or codex after --agent"
+    hooks_agent="$2"
+    shift 2
+  fi
+  case "$hooks_agent" in
+    claude) hooks_default="$HOME/.claude/settings.json" ;;
+    codex) hooks_default="${CODEX_HOME:-$HOME/.codex}/hooks.json" ;;
+    *) die "install-hooks knows claude and codex, not '$hooks_agent'" ;;
+  esac
+  if [[ $# -gt 1 ]]; then
+    die "usage: iwork install-hooks [--agent claude|codex] [settings-path]"
   fi
 
-  install_claude_hooks "${2:-$HOME/.claude/settings.json}"
+  install_agent_hooks "$hooks_agent" "${1:-$hooks_default}"
   exit 0
 fi
 
