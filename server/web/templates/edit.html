@@ -1,0 +1,12 @@
+{{define "content"}}
+{{$d := .Doc}}
+<p class="crumbs">{{if $d.ProjectID}}<a href="/p/{{$d.ProjectID}}">{{$d.ProjectName}}</a> / {{end}}{{if $d.TaskID}}<a href="/t/{{$d.TaskID}}">{{$d.TaskName}}</a> / {{end}}<a href="/doc?id={{$d.ID}}">{{$d.Path}}</a></p>
+<h1>Edit {{base $d.Path}}</h1>
+<p class="note">The previous version is kept. Agents may be reading this, so save once you are done rather than as you go.</p>
+<form method="post" action="/doc" class="editor">
+  <input type="hidden" name="id" value="{{$d.ID}}">
+  <input type="hidden" name="sha256" value="{{$d.SHA}}">
+  <textarea name="body" spellcheck="false">{{.Body}}</textarea>
+  <div><button>Save</button> <a href="/doc?id={{$d.ID}}">Cancel</a></div>
+</form>
+{{end}}

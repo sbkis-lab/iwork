@@ -1,0 +1,17 @@
+{{define "content"}}
+<h1>New task</h1>
+<p class="note">Runs <code>iwork --detach</code> on {{with .Me}}{{.Name}}{{end}}, as a master would: worktrees are created on this machine, the agent starts in a background window, and your tmux client stays where it is.</p>
+{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+{{if .Done}}<p class="ok">Started.</p>{{end}}
+{{if .Output}}<pre class="text">{{.Output}}</pre>{{end}}
+<form method="post" action="/new" class="stack">
+  <label>Project
+    <select name="project"><option value="">none</option>{{range .Projects}}<option{{if eq2 .Name $.Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select>
+  </label>
+  <label>Branch <input name="branch" required placeholder="feat/thing" value="{{with .Req}}{{.Branch}}{{end}}"></label>
+  <label>Repos <input name="repos" required placeholder="rent-api rent-frontend-v2 or @group" value="{{with .Req}}{{range .Repos}}{{.}} {{end}}{{end}}"></label>
+  <label>Stack on (optional) <input name="from" placeholder="task or branch" value="{{with .Req}}{{.From}}{{end}}"></label>
+  <label>First prompt (optional) <textarea name="message" rows="6" placeholder="What the agent should do first">{{with .Req}}{{.Message}}{{end}}</textarea></label>
+  <button>Start task</button>
+</form>
+{{end}}

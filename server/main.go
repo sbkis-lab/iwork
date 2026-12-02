@@ -1,0 +1,315 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+var version = "dev"
+
+func usage() {
+	fmt.Fprint(os.Stderr, `iworkd — the iwork server and control panel, one per machine.
+
+Usage:
+  iworkd serve  --db <file> [--addr 127.0.0.1:7420] [--state-dir <d>] [--token <t>]
+                [--projects-dir <d>] [--tasks-dir <d>] [--claude-dir <d>]
+                [--iwork <path>] [--allow-spawn] [--min-client-api N]
+  iworkd import --db <file> --projects-dir <d> [--tasks-dir <d>] [--project <p>]...
+                [--dry-run] [--write-markers]
+  iworkd verify --db <file> --projects-dir <d> [--tasks-dir <d>] [--project <p>]...
+  iworkd export --db <file> --out <dir> [--project <p>]...
+  iworkd version
+
+'iwork server' and 'iwork migrate' run these with the paths from the iwork
+config. The token can also come from IWORK_SERVER_TOKEN.
+`)
+}
+
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
+func expandHome(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}
+
+var allowNetworkFS = os.Getenv("IWORKD_ALLOW_NETWORK_FS") == "1"
+
+func defaultStateDir() string {
+	if d := os.Getenv("XDG_DATA_HOME"); d != "" {
+		return filepath.Join(d, "iwork")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".local", "share", "iwork")
+}
+
+// openRegistered opens the database and registers this machine in it, so
+// every row this process writes says which server wrote it.
+func openRegistered(path, stateDir, panelURL string) (*Store, error) {
+	s, err := openDB(path)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.Register(context.Background(), expandHome(stateDir), panelURL); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("registering this machine: %w", err)
+	}
+	return s, nil
+}
+
+func openDB(path string) (*Store, error) {
+	if path == "" {
+		return nil, errors.New("--db is required")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	// The file may be a link onto a mount; judge where it really lives.
+	real := filepath.Dir(path)
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		real = filepath.Dir(resolved)
+	}
+	if fsType, network := networkFilesystem(real); network && !allowNetworkFS {
+		return nil, fmt.Errorf("%s is on a network filesystem (%s). SQLite's locking does not work there, and several machines writing one file over it corrupts it. "+
+			"Run iworkd on the machine that has the disk and point IWORK_SERVER_URL at it instead (docs/server.md). IWORKD_ALLOW_NETWORK_FS=1 overrides this", path, fsType)
+	}
+	s, err := OpenStore(path, nil)
+	if err != nil {
+		return nil, err
+	}
+	if m := s.Migration; m.To != m.From {
+		if m.From == 0 {
+			fmt.Fprintf(os.Stderr, "iworkd: created %s at schema v%d\n", path, m.To)
+		} else {
+			fmt.Fprintf(os.Stderr, "iworkd: upgraded %s from schema v%d to v%d (the old file is kept at %s)\n", path, m.From, m.To, m.Backup)
+		}
+	}
+	return s, nil
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	var err error
+	switch os.Args[1] {
+	case "serve":
+		err = cmdServe(os.Args[2:])
+	case "import":
+		err = cmdImport(os.Args[2:])
+	case "verify":
+		err = cmdVerify(os.Args[2:])
+	case "export":
+		err = cmdExport(os.Args[2:])
+	case "version", "--version":
+		fmt.Println(version)
+	case "-h", "--help", "help":
+		usage()
+	default:
+		usage()
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "iworkd:", err)
+		os.Exit(1)
+	}
+}
+
+func cmdServe(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	db := fs.String("db", "", "SQLite database file")
+	addr := fs.String("addr", "127.0.0.1:7420", "listen address")
+	addrFile := fs.String("addr-file", "", "write the address actually bound to this file (for port 0)")
+	token := fs.String("token", os.Getenv("IWORK_SERVER_TOKEN"), "bearer token required by the API and UI")
+	projectsDir := fs.String("projects-dir", "", "local project workspaces, for Claude memory lookup")
+	tasksDir := fs.String("tasks-dir", "", "task folders, to tell live tasks from closed ones")
+	claudeDir := fs.String("claude-dir", "~/.claude/projects", "Claude Code's per-directory state")
+	iworkBin := fs.String("iwork", "", "the iwork CLI, used to start tasks from the UI")
+	allowSpawn := fs.Bool("allow-spawn", false, "let the UI start tasks by running iwork on this machine")
+	minClient := fs.Int("min-client-api", 1, "refuse iwork CLIs that speak an older API than this")
+	stateDir := fs.String("state-dir", defaultStateDir(), "where this machine's identity file lives")
+	_ = fs.Parse(args)
+
+	host := *addr
+	if h, _, err := net.SplitHostPort(*addr); err == nil {
+		host = h
+	}
+	if *token == "" && host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return errors.New("refusing to listen beyond localhost without a token (--token or IWORK_SERVER_TOKEN)")
+	}
+
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return err
+	}
+	store, err := openRegistered(expandHome(*db), *stateDir, "http://"+ln.Addr().String())
+	if err != nil {
+		ln.Close()
+		return err
+	}
+	defer store.Close()
+	if *addrFile != "" {
+		if err := os.WriteFile(*addrFile, []byte(ln.Addr().String()+"\n"), 0o600); err != nil {
+			return err
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	fatal := make(chan error, 1)
+	go func() {
+		if err := store.Background(ctx); err != nil {
+			fatal <- err
+			cancel()
+		}
+	}()
+	_, _ = store.Reap(ctx)
+	handler := NewServer(store, ServeConfig{
+		Token: *token, TasksDir: expandHome(*tasksDir), ProjectsDir: expandHome(*projectsDir),
+		ClaudeDir: expandHome(*claudeDir), IworkBin: *iworkBin, AllowSpawn: *allowSpawn, MinClientAPI: *minClient,
+	})
+	// Requests do not inherit ctx, so a signal lets in-flight writes finish.
+	// Open event streams would hold Shutdown until its timeout; they end as it starts.
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	srv.RegisterOnShutdown(handler.EndStreams)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdown)
+	}()
+	fmt.Fprintf(os.Stderr, "iworkd %s listening on http://%s (db %s, server %s)\n", version, ln.Addr(), *db, shortID(store.Self))
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	// The store closes only after in-flight writes have finished.
+	<-done
+	select {
+	case err := <-fatal:
+		return err
+	default:
+		return nil
+	}
+}
+
+func cmdImport(args []string) error {
+	fs := flag.NewFlagSet("import", flag.ExitOnError)
+	db := fs.String("db", "", "SQLite database file")
+	projectsDir := fs.String("projects-dir", "", "IWORK_PROJECTS_DIR to read")
+	tasksDir := fs.String("tasks-dir", "", "IWORK_TASKS_DIR: task folders to register, and files left in them")
+	dry := fs.Bool("dry-run", false, "report what would be imported and change nothing")
+	markers := fs.Bool("write-markers", false, "write .iwork/ markers into the project and task folders")
+	stateDir := fs.String("state-dir", defaultStateDir(), "where this machine's identity file lives")
+	var only multiFlag
+	fs.Var(&only, "project", "import only this project (repeatable)")
+	_ = fs.Parse(args)
+	store, err := openRegistered(expandHome(*db), *stateDir, "")
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	reports, err := Import(context.Background(), store, ImportOptions{
+		ProjectsDir: expandHome(*projectsDir), TasksDir: expandHome(*tasksDir), Only: only, DryRun: *dry, WriteMarkers: *markers && !*dry,
+	})
+	printImport(reports, *dry)
+	return err
+}
+
+func printImport(reports []ImportReport, dry bool) {
+	verb := "Imported"
+	if dry {
+		verb = "Would import (dry run, nothing written)"
+	}
+	fmt.Printf("%s:\n", verb)
+	for _, r := range reports {
+		created := ""
+		if r.Created {
+			created = " (new)"
+		}
+		fmt.Printf("  %s%s\n", r.Project, created)
+		fmt.Printf("    log %d  todos %d new, %d updated  tasks %d  sessions %d  documents %d\n",
+			r.Log, r.Todos, r.TodosUpdated, r.Tasks, r.Sessions, r.Docs)
+		if r.DocsKept > 0 {
+			fmt.Printf("    %d document(s) kept as they are in the database, which has newer edits\n", r.DocsKept)
+		}
+		for _, u := range r.Unparsed {
+			fmt.Printf("    not understood, kept only in the archived original: %s\n", u)
+		}
+		for _, s := range r.Skipped {
+			fmt.Printf("    skipped %s\n", s)
+		}
+	}
+}
+
+func cmdVerify(args []string) error {
+	fs := flag.NewFlagSet("verify", flag.ExitOnError)
+	db := fs.String("db", "", "SQLite database file")
+	projectsDir := fs.String("projects-dir", "", "IWORK_PROJECTS_DIR to compare against")
+	tasksDir := fs.String("tasks-dir", "", "IWORK_TASKS_DIR: the task folders whose files were imported")
+	var only multiFlag
+	fs.Var(&only, "project", "verify only this project (repeatable)")
+	_ = fs.Parse(args)
+	store, err := openDB(expandHome(*db))
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	issues, checked, err := Verify(context.Background(), store, expandHome(*projectsDir), expandHome(*tasksDir), only)
+	if err != nil {
+		return err
+	}
+	for _, i := range issues {
+		fmt.Printf("  %s/%s: %s\n", i.Project, i.Path, i.Problem)
+	}
+	if len(issues) > 0 {
+		return fmt.Errorf("%d of %d files differ", len(issues), checked)
+	}
+	fmt.Printf("OK: %d files match the database\n", checked)
+	return nil
+}
+
+func cmdExport(args []string) error {
+	fs := flag.NewFlagSet("export", flag.ExitOnError)
+	db := fs.String("db", "", "SQLite database file")
+	out := fs.String("out", "", "directory to write (must be new or empty)")
+	var only multiFlag
+	fs.Var(&only, "project", "export only this project (repeatable)")
+	_ = fs.Parse(args)
+	if *out == "" {
+		return errors.New("--out is required")
+	}
+	store, err := openDB(expandHome(*db))
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	written, err := Export(context.Background(), store, expandHome(*out), only)
+	for _, w := range written {
+		fmt.Printf("  %s\n", w)
+	}
+	if err == nil {
+		fmt.Printf("Exported %d project(s) to %s\n", len(written), *out)
+	}
+	return err
+}

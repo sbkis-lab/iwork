@@ -1,0 +1,200 @@
+# iworkd: the iwork server
+
+Every machine that runs iwork runs one `iworkd`. It keeps everything projects
+and tasks know: projects, tasks, which repos and branches they are on and which
+machine holds their worktrees, agent sessions, decisions, todos, notes, briefs,
+reports and handoffs. It also renders what agents are given, and serves a web
+panel showing all of it as it changes. The `iwork` CLI talks only to its own
+machine's server, over HTTP on localhost.
+
+```bash
+iwork server build     # go build into server/iworkd, next to the iwork script
+iwork server start     # commands that need it start it anyway
+iwork server install   # start at login (launchd on macOS, systemd on Linux)
+iwork server url       # the panel
+iwork server status
+```
+
+## Machines
+
+Each server registers itself in the database the first time it starts:
+- **Identity.** A random UUID kept in `~/.local/share/iwork/server.json`.
+- **Fingerprint.** A SHA-256 hash of the hardware id (`IOPlatformUUID` on macOS,
+  `/etc/machine-id` on Linux). It lets a reinstalled machine reclaim its own
+  row instead of appearing twice. The raw id is never stored.
+- **Name.** The macOS computer name or the hostname. Change it with
+  `iwork server rename <name>` or in the panel.
+- **Details.** The OS user, platform, iwork release and schema version.
+
+A heartbeat every minute keeps `last_seen_at` current. A machine silent for
+three minutes shows as offline.
+
+Projects and tasks record the server that created them. A task also records
+where its worktrees are (`task_locations`). Agent sessions record the server
+they run on. The panel shows all three. Each server checks the pids of its own
+sessions and ends the ones that died, so every machine sees accurate state. A
+session on a machine that has gone silent is shown as "machine not reporting"
+rather than as live.
+
+## Storage
+
+The database is SQLite, compiled into iworkd (`modernc.org/sqlite`, a pure-Go
+build), so there is nothing to install. It is one file,
+`IWORK_SERVER_DB`, by default `~/.local/share/iwork/iwork.db`. It runs in WAL
+mode, so a `-wal` and a `-shm` file sit beside it while it is open. For a
+consistent copy use `iwork export` or `sqlite3 iwork.db .backup`.
+
+The full schema is `server/migrations/0001_init.sql`.
+
+SQLite is a file, not a network database. Several machines sharing one store is
+the next step, and it means swapping the file for a database server. libSQL is
+the planned one: a SQLite fork with a network server, `sqld`, or hosted
+as Turso. It speaks the same dialect, so the schema and its migrations carry
+over, and each machine keeps its own iworkd, pointed at the shared database.
+Everything above is already built for that: every row says which server wrote
+it, every server announces itself, and every write is recorded in a `changes`
+table that each server reads, so each machine's panel follows the others' work.
+
+Until then, do not put the database file on a network drive. Over NFS, SMB,
+AFP or a cloud-drive mount SQLite's locking does not hold, and two machines
+writing the file will corrupt it. iworkd checks the filesystem and refuses to
+open a database on one of those; `IWORKD_ALLOW_NETWORK_FS=1` overrides that.
+Some synced folders cannot be detected (Dropbox and iCloud Drive on macOS look
+local), so keep the database out of them too.
+
+## What agents are given
+
+Five templates, rendered by the server so every machine gives its agents the
+same text:
+
+| Template | Becomes |
+|---|---|
+| `task-context` | the CLAUDE.md / AGENTS.md in a task folder: which task, project, branch and repos it is, and how to use iwork |
+| `project-context` | the CLAUDE.md / AGENTS.md in a project workspace, for its master |
+| `task-session` | what a task agent's session is told as it starts, before its context |
+| `master-session` | the same for a master: its role and its commands |
+| `agent-guide` | `iwork guide` ([agents.md](agents.md)) |
+
+The defaults are compiled in. Edit one in the panel (Templates) or with
+`iwork template set <name> -f <file>`; `iwork template reset <name>` goes back to
+the built-in one. `iwork refresh-context --all` rewrites existing tasks' files
+afterwards. Templates are Go `text/template` with `.Task` (Name, ID, Branch,
+Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
+`.Server` (Name). A project can have its own version of any of them.
+
+## The panel
+
+- **Overview.** Agents waiting for you, every project (with the machines its
+  work is on), tasks outside any project, the machines, and recent activity.
+- **Project.** Its live tasks with state, machine, branch and repos. Open todos
+  with done and drop. The log, with filters, and a form to record. Handoffs,
+  documents, agents, past tasks, and the master's Claude memory.
+- **Task.** Its id, project, where it was created and where it lives, its
+  brief, report, log, todos, documents, agents, history, and its Claude memory.
+- **Documents.** Markdown is rendered with raw HTML dropped. HTML runs in a
+  sandboxed frame, and images are shown. Text can be edited, and every earlier
+  version is kept.
+- **Also:** todos across projects, search (full text, ignoring accents), Claude
+  memories (read-only), templates, and a form that starts a task on this
+  machine (`--allow-spawn`, which `iwork server start` sets).
+
+## Upgrades
+
+Several machines may share one database while running different releases.
+Two version numbers keep that safe.
+
+**Schema version (the database).**
+- Changes ship as numbered SQL files in `server/migrations/`, compiled into
+  iworkd.
+- On open, iworkd applies the ones the database lacks, all in one transaction.
+- Before changing a database that holds data, it copies it to
+  `iwork.db.bak-v<N>-<time>`.
+- Each migration declares `-- compatible-with: N`, the oldest schema a server
+  may know and still run against the result. A database ahead of a binary is
+  used if everything since that binary's newest migration said it was
+  compatible. Otherwise the binary refuses with "upgrade iwork on this machine".
+- A database that is not iwork's is refused before anything is written into it.
+- `/api/health` reports `schema_version` and `min_client_api`.
+
+**API version (the CLI and its server).**
+- Every request from the CLI carries `X-Iwork-Api`.
+- A CLI newer than its server is told to restart the server.
+- A CLI older than the server's `--min-client-api` is told to update iwork.
+- Hooks stay silent, except that a session the server refuses is told it has
+  no project memory, and why.
+
+Rules for changing either:
+
+- Never edit a migration that has shipped. Add the next number.
+- Expand, then contract. Add tables and columns in one release, move readers
+  and writers to them, and drop the old ones in a later release. Declare
+  `compatible-with` accordingly.
+- Migrations run with foreign keys off, and `foreign_key_check` must pass
+  before they commit. That is what makes SQLite's table rebuild safe (create
+  the new table, copy, drop the old one, rename). With foreign keys on, the
+  drop would cascade.
+- New endpoints and optional fields keep the API version. Bump it when the CLI
+  starts relying on something an older server lacks.
+- Every schema version keeps a fixture in `server/testdata/db/`: the database
+  as that version wrote it, its export, and every row of every table. The
+  tests upgrade each to the current version and require the export and every
+  pre-existing value to be unchanged. Adding migration N means adding its
+  fixture in the same change:
+  `go test -run TestWriteSchemaFixture -write-schema-fixture`.
+
+## Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `IWORK_SERVER_URL` | `http://127.0.0.1:7420` | Where this machine's iworkd listens |
+| `IWORK_SERVER_DB` | `~/.local/share/iwork/iwork.db` | The database |
+| `IWORK_SERVER_BIN` | `iworkd` on PATH, else `server/iworkd` | The binary |
+| `IWORK_SERVER_AUTOSTART` | `on` | Commands that find the server down start it. Hooks never do |
+| `IWORK_SERVER_TOKEN` | empty | Bearer token; required to serve anything beyond localhost |
+
+## Security
+
+- **No token.** iworkd binds to localhost only, refuses to start on any other
+  address, and refuses requests whose `Host` is not localhost. That blocks DNS
+  rebinding. Anyone who can reach localhost on the machine can use the API,
+  including the panel's task starter. On a machine shared with other users,
+  set a token.
+- **With a token.**
+  - The CLI sends it as a bearer header, read from a file descriptor and never
+    from argv.
+  - The browser gets it once through `?token=`, which sets an HttpOnly,
+    SameSite=Strict cookie and redirects it out of the address bar.
+  - Generate it with `openssl rand -hex 32`.
+- **Cross-site requests.** Any POST, PUT or DELETE carrying a cross-site
+  `Origin` or `Sec-Fetch-Site` is refused.
+- **Panel pages.** They carry a Content-Security-Policy. Documents' raw HTML is
+  served in a sandbox with no access to the panel's origin.
+
+## API
+
+The CLI uses text responses, tab-separated where there are fields. JSON comes
+with `?format=json`. Every request names its scope with `project=` and/or
+`task=`. Each takes an id, a name, or an id prefix of six or more characters.
+An agent's session id travels in `X-Iwork-Session`, which attributes what it
+writes.
+
+| Method and path | |
+|---|---|
+| `GET /api/health` | versions and this server; no token needed |
+| `GET /api/servers`, `POST /api/servers/self` `name` | the machines; rename this one |
+| `GET`, `POST /api/projects` | list (`?server=self`: those with work on this machine); create |
+| `GET`, `DELETE /api/projects/{ref}` | one project; delete it and everything in it |
+| `POST /api/projects/{ref}/workspace` `path` | this machine's workspace for it |
+| `GET /api/projects/{ref}/view/{LOG.md\|TODO.md\|history.tsv\|agents.tsv}` | the log, todos and events as the old files |
+| `GET`, `POST /api/tasks` | list (`project`, `status`, `server=self`); create (`name branch project path repo=<r>:<branch> base_task base_ref`) |
+| `GET /api/tasks/{ref}` | one task: `name id status project project_id branch server path` |
+| `POST /api/tasks/{ref}/{attach\|detach\|repos\|unrepo\|close\|move}` | change it |
+| `GET`, `POST /api/log` | entries; append (`kind text once`) |
+| `GET`, `POST /api/todos`, `POST /api/todos/{handle}/{done\|drop\|reopen}` | todos; exact handle, then prefix; 409 lists candidates for `nth` |
+| `GET /api/docs`, `GET`, `PUT`, `DELETE /api/doc?path=` | documents; `tasks/<task>/…` addresses a task's own within a project |
+| `GET /api/context` | what an agent starts from |
+| `GET /api/search?q=` | full text; `only_task`, `all`, `source` |
+| `GET`, `POST /api/sessions`, `POST /api/sessions/{id}/{end\|state}` | agent sessions |
+| `GET`, `PUT`, `DELETE /api/templates/{name}`, `GET /api/render/{name}` | templates; one rendered for a task or project |
+| `GET`, `PUT`, `DELETE /api/repo-groups/{name}` | `@groups`, shared by every machine |
+| `GET /api/events` | Server-Sent Events, one per row of `changes` |

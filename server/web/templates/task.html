@@ -1,0 +1,48 @@
+{{define "content"}}
+{{$t := .T}}
+<div class="page-head">
+  <div>
+    <p class="crumbs">{{if $t.ProjectID}}<a href="/p/{{$t.ProjectID}}">{{$t.ProjectName}}</a> /{{else}}task outside any project{{end}}</p>
+    <h1>{{$t.Name}} <span class="muted small id">{{$t.ID}}</span></h1>
+    <p>{{if eq $t.Status "active"}}<span class="badge live">live</span>{{else}}<span class="badge">{{$t.CloseReason}}</span>{{end}} {{template "state" .State}}
+      <code>{{$t.Branch}}</code> {{range $t.Repos}}<span class="repo">{{.Repo}}{{if ne .Branch $t.Branch}}:{{.Branch}}{{end}}</span>{{end}}
+      {{with $t.Base}}<span class="muted">stacked on <code>{{.}}</code></span>{{end}}</p>
+    <p class="muted small">created on {{$t.CreatedOnName}} {{ago $t.CreatedAt}}{{with $t.Location}} · lives on {{.ServerName}}{{if not .Online}} (offline){{end}} at <code>{{.Path}}</code>{{end}}{{if $t.ClosedAt}} · closed {{ago $t.ClosedAt}}{{end}}</p>
+  </div>
+</div>
+
+<div class="columns">
+<div class="col-main">
+  {{if .Brief}}<section class="card prose"><h2>Brief</h2>{{md .Brief}}</section>{{end}}
+  {{if .Report}}<section class="card prose"><h2>Report</h2>{{md .Report}}</section>{{end}}
+  <section class="card">
+    <h2>Recorded by this task</h2>
+    <ul class="log">{{range .Log}}{{template "logline" .}}{{else}}<li class="muted">Nothing recorded yet.</li>{{end}}</ul>
+  </section>
+  <section class="card">
+    <h2>Todos it raised</h2>
+    <ul class="todos">{{range .Todos}}{{template "todo" .}}{{else}}<li class="muted">None.</li>{{end}}</ul>
+  </section>
+</div>
+<aside class="col-side">
+  <section class="card">
+    <h2>Agents</h2>
+    <ul class="agents">{{range .Sessions}}<li>{{template "session" .}}</li>{{else}}<li class="muted">No live session.</li>{{end}}</ul>
+  </section>
+  <section class="card">
+    <h2>Documents</h2>
+    {{template "docs" .Docs}}
+  </section>
+  <section class="card">
+    <h2>History</h2>
+    <ul class="docs">{{range .Events}}<li>{{.Event}} <span class="muted small">{{ago .At}}{{with .ServerName}} · {{.}}{{end}}</span></li>{{end}}</ul>
+  </section>
+  {{if .MemoryFiles}}
+  <section class="card">
+    <h2>Claude memory</h2>
+    <ul class="docs">{{range .MemoryFiles}}<li><a href="/memories/{{$.MemorySlug}}/{{.Name}}">{{.Name}}</a></li>{{end}}</ul>
+  </section>
+  {{end}}
+</aside>
+</div>
+{{end}}

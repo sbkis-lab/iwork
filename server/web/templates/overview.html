@@ -1,0 +1,76 @@
+{{define "content"}}
+{{if .Waiting}}
+<section class="card attention">
+  <h2>Waiting for you</h2>
+  <ul class="agents">{{range .Waiting}}<li>{{template "session" .}}</li>{{end}}</ul>
+</section>
+{{end}}
+
+<div class="columns">
+<div class="col-main">
+<section>
+  <div class="section-head">
+    <h2>Projects</h2>
+    <form method="post" action="/projects" class="inline"><input name="name" placeholder="new-project" pattern="[A-Za-z0-9][A-Za-z0-9._-]*" required><button>Create</button></form>
+  </div>
+  <div class="grid">
+  {{range .Projects}}
+    <a class="card project" href="/p/{{.Project.ID}}">
+      <div class="title">
+        <strong>{{.Project.Name}}</strong>
+        {{if .Master}}<span class="badge master" title="Master session live on {{.Master.ServerName}}">master</span>{{end}}
+      </div>
+      <p class="goal">{{.Goal}}</p>
+      <div class="stats">
+        <span>{{len .Live}} live task{{if ne (len .Live) 1}}s{{end}}</span>
+        {{if .Waiting}}<span class="badge waiting">{{.Waiting}} waiting</span>{{end}}
+        {{if .Working}}<span class="badge working">{{.Working}} working</span>{{end}}
+        <span>{{.OpenTodos}} open todos</span>
+      </div>
+      <div class="stats small">
+        <span>created on {{.Project.CreatedOnName}}</span>
+        {{range .Servers}}{{template "server" .}}{{end}}
+        <span class="muted">{{if .LastAt}}active {{ago .LastAt}}{{else}}no log yet{{end}}</span>
+      </div>
+    </a>
+  {{else}}
+    <p class="muted">No projects yet. Create one above, or run <code>iwork migrate</code> to bring in the ones on disk.</p>
+  {{end}}
+  </div>
+</section>
+
+{{if .Loose}}
+<section class="card">
+  <h2>Tasks outside any project</h2>
+  <ul class="docs">{{range .Loose}}<li><a href="/t/{{.ID}}">{{.Name}}</a> <span class="muted small">{{.Branch}}{{with .Location}} · {{.ServerName}}{{end}} · {{ago .CreatedAt}}</span></li>{{end}}</ul>
+</section>
+{{end}}
+
+<section>
+  <h2>Recent activity</h2>
+  <ul class="log wide">
+  {{range .Recent}}<li class="entry"><time>{{ago .At}}</time>{{if .ProjectID}}<a class="project-tag" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{else}}<span></span>{{end}}<span class="kind k-{{.Kind}}">{{.Kind}}</span>{{if .TaskID}}<a class="task" href="/t/{{.TaskID}}">{{.TaskName}}</a>{{else}}<span></span>{{end}}<span class="text">{{.Text}}</span></li>
+  {{else}}<li class="muted">Nothing recorded yet.</li>{{end}}
+  </ul>
+</section>
+</div>
+
+<aside class="col-side">
+  <section class="card">
+    <h2>Machines</h2>
+    <ul class="machines">{{range .Servers}}<li>
+      <strong>{{.Name}}</strong> {{if .Self}}<span class="badge live">this one</span>{{else if .Online}}<span class="badge working">online</span>{{else}}<span class="badge">offline</span>{{end}}
+      <div class="muted small">{{.OSUser}} · {{.Platform}} · iwork {{.Version}} · schema v{{.SchemaVersion}}</div>
+      <div class="muted small">last seen {{ago .LastSeenAt}} · id {{short .ID}}</div>
+      {{if .Self}}<form method="post" action="/servers/self" class="inline small-form"><input name="name" value="{{.Name}}" aria-label="Name"><button class="quiet">Rename</button></form>{{end}}
+    </li>{{end}}</ul>
+  </section>
+  {{if .Working}}
+  <section class="card">
+    <h2>Working now</h2>
+    <ul class="agents">{{range .Working}}<li>{{template "session" .}}</li>{{end}}</ul>
+  </section>
+  {{end}}
+</aside>
+</div>
+{{end}}

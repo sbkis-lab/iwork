@@ -3,7 +3,7 @@ set -euo pipefail
 
 SELF_PATH="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/$(basename "${BASH_SOURCE[0]:-$0}")"
 IWORK_CONFIG_FILE="${IWORK_CONFIG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/iwork/config}"
-IWORK_CONFIG_VARS=(IWORK_REPO_DIR IWORK_TASKS_DIR IWORK_PROJECTS_DIR IWORK_TMUX_SESSION IWORK_PROJECTS_TMUX_SESSION IWORK_REPOS_TMUX_SESSION IWORK_CONTEXT_TEMPLATE IWORK_PROJECT_TEMPLATE IWORK_EDITOR IWORK_NO_TMUX IWORK_NO_CONTEXT IWORK_DETACH IWORK_BIG IWORK_ASSUME_YES IWORK_PROJECT IWORK_SHOW_LOG_LINES IWORK_SESSION_MARKERS IWORK_UPDATE_CLAUDE IWORK_UPDATE_CODEX IWORK_RESUME_CLAUDE IWORK_RESUME_CODEX IWORK_AGENT IWORK_AGENT_ARGS_CLAUDE IWORK_AGENT_ARGS_CODEX IWORK_MASTER_REMOTE_CONTROL)
+IWORK_CONFIG_VARS=(IWORK_REPO_DIR IWORK_TASKS_DIR IWORK_PROJECTS_DIR IWORK_TMUX_SESSION IWORK_PROJECTS_TMUX_SESSION IWORK_REPOS_TMUX_SESSION IWORK_EDITOR IWORK_NO_TMUX IWORK_NO_CONTEXT IWORK_DETACH IWORK_BIG IWORK_ASSUME_YES IWORK_PROJECT IWORK_SHOW_LOG_LINES IWORK_SESSION_MARKERS IWORK_UPDATE_CLAUDE IWORK_UPDATE_CODEX IWORK_RESUME_CLAUDE IWORK_RESUME_CODEX IWORK_AGENT IWORK_AGENT_ARGS_CLAUDE IWORK_AGENT_ARGS_CODEX IWORK_MASTER_REMOTE_CONTROL IWORK_SERVER_URL IWORK_SERVER_TOKEN IWORK_SERVER_DB IWORK_SERVER_BIN IWORK_SERVER_AUTOSTART)
 
 # Names that arrived from the environment rather than the config file, filled
 # in by load_config and read only by 'iwork config'.
@@ -75,14 +75,27 @@ IWORK_BIG="${IWORK_BIG:-}"
 IWORK_EDITOR="${IWORK_EDITOR:-nvim}"
 # Per-invocation only (--from): the task or branch new branches start from.
 BASE_SPEC=""
+# Per-invocation only (--brief): stored as the new task's brief before its agent
+# starts, so the first thing it reads is already there.
+BRIEF_FILE=""
 # Per-invocation only (-m): the agent's first prompt, and the argv tail that
 # hands it over (see agent_message_args).
 INITIAL_MESSAGE=""
 AGENT_ARGS=()
-CONTEXT_TEMPLATE="${IWORK_CONTEXT_TEMPLATE:-$HOME/.config/iwork/task-context.md.tmpl}"
-PROJECT_TEMPLATE="${IWORK_PROJECT_TEMPLATE:-$HOME/.config/iwork/project-context.md.tmpl}"
 SHOW_LOG_LINES="${IWORK_SHOW_LOG_LINES:-12}"
 CHECKPOINT_NUDGE_AFTER=40
+# This machine's iwork server, which keeps every project's and task's memory.
+# See 'iwork server' and docs/server.md.
+IWORK_SERVER_URL="${IWORK_SERVER_URL:-http://127.0.0.1:7420}"
+IWORK_SERVER_URL="${IWORK_SERVER_URL%/}"
+IWORK_SERVER_TOKEN="${IWORK_SERVER_TOKEN:-}"
+IWORK_SERVER_DB="${IWORK_SERVER_DB:-${XDG_DATA_HOME:-$HOME/.local/share}/iwork/iwork.db}"
+IWORK_SERVER_BIN="${IWORK_SERVER_BIN:-}"
+IWORK_SERVER_AUTOSTART="${IWORK_SERVER_AUTOSTART:-on}"
+SERVER_TIMEOUT=10
+# The server API this iwork speaks. Sent with every request, so a server can
+# tell an iwork that is too old or too new from a broken one.
+IWORK_API_VERSION=2
 
 # Validated here rather than at the point of use: it is evaluated inside (( ))
 # and by tail -n, so a non-numeric value under 'set -u' aborts project_show
@@ -130,8 +143,7 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork project list
        iwork project show [-n <count>] [-p <project> | <project>]
        iwork project agents [--json|--tsv] [-p <project> | <project>]
-       iwork project grep [-p <project>] <pattern> [ripgrep-args...]
-       iwork project cat [-p <project>] <path-inside-the-project>
+       iwork project cat [-p <project>] <path>
        iwork project new <project>
        iwork project add <project> [<task>]
        iwork project rm [<project>] [<task>]
@@ -142,9 +154,24 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork decided "<what and why>" [-p <project>]
        iwork done <todo-id> [--nth <n>] [-p <project>]
        iwork drop <todo-id> [--nth <n>] [-p <project>]
+       iwork context [-n <count>]
+       iwork search <words> [--task | --all]
+       iwork doc [ls | cat <path> | put <path> -f <file> | rm <path>] [--task]
+       iwork handoff -f <file>
+       iwork brief [<task>] [-f <file>]
+       iwork report [<task>] [-f <file>]
+       iwork task [show [<task>] | list]
+       iwork whoami
+       iwork guide
+
+       iwork server [build | start | stop | restart | status | url | install | rename]
+       iwork migrate [--dry-run] [-p <project>]...
+       iwork export <new-directory>
+       iwork refresh-context [<task>... | --all]
+       iwork template [list | show <name> | set <name> -f <file> | reset <name>]
 
        flags: [--no-tmux] [--no-context] [--detach|-d] [--big] [--agent <cli>]
-              [--message|-m <message>]
+              [--message|-m <message>] [--brief <file>]
 
 Create a task folder in the tasks directory and set up git worktrees for
 the specified repos, all on the given branch. Each worktree lives in a
@@ -271,15 +298,13 @@ list/cd/claude/codex/rm find a task wherever it is — its own session, its
 project's, or the shared one — and rm kills a --big task's whole session.
 Combine with --detach to build the session without being moved into it.
 
-On creation and park, iwork writes CLAUDE.md and AGENTS.md into the task
-folder from a template (~/.config/iwork/task-context.md.tmpl, override with
-IWORK_CONTEXT_TEMPLATE), seeding a default template on first use. Existing
-files are never overwritten.
-
-A task created with --from records what it was branched from, so the agent
-knows that work is already in its history: the template can place it with a
-{{BASE}} placeholder, and without one iwork appends a short '## Base'
-section instead.
+Every task is a row in the iwork server, made when the task is created or
+parked: an id, its project, its repos and branches, what it was stacked on
+(--from), and which machine its worktrees are on. The task folder gets a
+.iwork/ marker naming that id, which is how every iwork command run inside it
+knows the task, and a CLAUDE.md and AGENTS.md rendered by the server from its
+templates ('iwork template', 'iwork refresh-context'). Anything else in those
+files is kept when they are rewritten.
 
 Subcommands:
   config         Read and change the config file without opening it. 'config'
@@ -362,59 +387,56 @@ Subcommands:
                  directory, each split shell | shell. Creates what is missing
                  and never closes anything (see Repos below)
   install-hooks  Add Claude Code hooks to ~/.claude/settings.json: keep tmux
-                 window and session names in sync with agent status, inject the
-                 project brief at session start, log PRs, and prompt for a
-                 flush before a compaction. Safe to re-run; it only adds what
-                 is missing
+                 window and session names in sync with agent status, register
+                 each session with its task, give it its context at start, log
+                 PRs, point out files written outside every worktree, and
+                 prompt for a flush before a compaction. Safe to re-run; it
+                 only adds what is missing
   project        Manage projects: the memory shared by the tasks of one
                  longer-horizon effort (see Projects below)
+  context        What this task and its project know, for an agent to start from
+  search         Search the log, todos and documents (accent- and case-blind)
+  doc            Documents kept with the project or the task
   todo           Capture something that needs doing but not in this PR
-  log            Append one line to the project log (--decision, --shipped,
-                 --note; default --note)
+  log            Append one entry to the log (--decision, --shipped, --note,
+                 --checkpoint; default --note)
   decided        Shorthand for 'log --decision'
   done / drop    Close or abandon a captured todo by id
+  brief / report A task's brief and findings; handoff: a master's handoff
+  task           'task show' for any task's context, 'task list' for all of them
+  server         This machine's iwork server, which keeps all of it (see below)
+  migrate        Move project files from an older iwork into the server
 
 Projects:
-  A project is a directory of markdown outside the tasks tree that outlives any
-  one task, so an effort spanning weeks and many PRs does not have to be
-  re-explained to a fresh agent every time.
+  A project is the memory of an effort that outlives any one task: its brief
+  (PROJECT.md), decisions, todos, notes and handoffs, every task's brief and
+  report, and which tasks and agents it had. It lives in the iwork server, so
+  an effort spanning weeks and many PRs does not have to be re-explained to a
+  fresh agent. One machine holds the database for now; sharing it between
+  machines is planned (docs/server.md).
 
       iwork feat/token-api -r auth-service -p auth-rewrite
 
-  creates the project on first use (after confirming) and, in the task folder,
-  a '.project' symlink pointing at it. The symlink is deliberate: it puts the
-  shared memory inside the task directory, so the agent's usual "stay in this
-  directory" scope still holds. Project memory is never touched by 'iwork rm' —
-  the same guarantee branches get.
+  creates the project on first use (after confirming) and puts the task in it.
+  Removing a task never touches the project's memory, nor what the task itself
+  recorded: the task is closed, not deleted.
 
-  Projects live in IWORK_PROJECTS_DIR (default: $IWORK_REPO_DIR/projects), which
-  must not be inside the tasks directory — anything there is treated as a task.
+  On each machine a project has a workspace, IWORK_PROJECTS_DIR/<project>: the
+  folder its master runs in, holding a .iwork/ marker and the CLAUDE.md /
+  AGENTS.md the server renders, and nothing else. It must not be inside the
+  tasks directory, since anything there is treated as a task.
 
-      <project>/PROJECT.md     curated brief: goal, where we are, constraints
-      <project>/LOG.md         append-only, one timestamped line per entry
-      <project>/TODO.md        captured-not-now, with the task it surfaced in
-      <project>/history.tsv    append-only task events (opened, detached,
-                               closed)
-      <project>/agents.tsv     append-only session events; 'project agents'
-                               reduces it to who is live right now
-      <project>/notes/         anything that outlives one task
-
-  Live state is never cached: which tasks exist and what they are doing is read
-  from the filesystem and tmux on every call, exactly as 'iwork list' does.
-  history.tsv only records what cannot be derived once a task folder is gone.
-
-  The memory is reachable through the symlink, but the agent is told to go
-  through the CLI. For reads that is a preference: 'project show' is assembled
-  and bounded, while LOG.md grows without limit. For writes it is a hard rule,
-  because tasks run in parallel — 'todo' / 'log' / 'decided' append one line
-  atomically, whereas an agent editing LOG.md does read-modify-write and drops
-  whatever a sibling appended in between.
+  Agents read and write the memory through the CLI and nothing else: 'iwork
+  context' to start, 'search' and 'doc cat' to look things up, and 'todo',
+  'decided', 'log', 'report', 'doc put' to record. Each is one entry on the
+  server, so parallel tasks cannot clobber each other. Files an agent leaves in
+  a task folder are not memory; the hooks point them out.
 
   With the hooks installed (see install-hooks) most of it happens unprompted:
-  the project brief is injected at session start, PRs are logged when 'gh pr
-  create' runs, and a compaction prompts the agent to record what it worked out
-  before the context is dropped. Nothing forces a log entry — a padded log is
-  worse than a short one.
+  each session is registered with its task, given its context at start, its
+  PRs are logged when 'gh pr create' runs, and a compaction prompts it to
+  record what it worked out before the context is dropped. Nothing forces a
+  log entry — a padded log is worse than a short one.
 
   'iwork project -h' lists just the project commands, grouped by whether they
   read, record, or manage — that is the help an agent is pointed at.
@@ -1015,11 +1037,16 @@ park_current_repo() {
   echo "Done! Worktree parked at:"
   echo "  $wt_path"
 
-  write_task_context "$folder_name" "$branch"
+  if [[ -n "$project" ]]; then
+    project_lookup "$project" || die "no such project: $project"
+    register_task "$folder_name" "$branch" "$PROJECT_ID" "$PROJECT_NAME"
+  else
+    register_task "$folder_name" "$branch"
+  fi
   report_task_skills "$folder_name"
 
   if [[ -n "$project" ]]; then
-    attach_task_to_project "$folder_name" "$project" "$branch"
+    move_task_window "$folder_name" "$(project_session_name "$PROJECT_NAME")"
   fi
 
   agent_message_args "$IWORK_AGENT"
@@ -1132,7 +1159,7 @@ list_task_strays() {
 
     name="${child##*/}"
     case "$name" in
-      CLAUDE.md|AGENTS.md|.claude|.project) continue ;;
+      CLAUDE.md|AGENTS.md|.claude|.project|.iwork) continue ;;
     esac
 
     # A worktree, or a directory that was one: both are handled as worktrees.
@@ -1361,31 +1388,11 @@ remove_worktrees() {
   local remove_all=""
   local target=""
   local session=""
-  local project=""
-  local project_branch=""
-  local project_repos=""
+  local removed=()
+  local task_id=""
 
   folder_path="$(resolve_worktree_folder "$folder")"
   (( ${#repos[@]} == 0 )) && remove_all=1
-
-  # Read the task's shape before anything is deleted: this is the last moment
-  # the branch and repo list can still be recovered.
-  project="$(task_project_name "$folder" || true)"
-  if [[ -n "$project" ]] && project_exists "$project"; then
-    # The '|| true' belongs on the assignment, not inside the substitution.
-    # detect_branch_from_worktree_folder reaches 'die' when a task's repos are on
-    # different branches, and 'die' calls exit -- which *terminates* the
-    # substitution's subshell rather than returning a status, so a '|| true' in
-    # there never runs. The failure then landed on the assignment, 'set -e' took
-    # the whole process, and 2>/dev/null had already eaten the one sentence that
-    # would have explained it: 'rm' on a mixed-branch task printed its plan,
-    # asked, and exited without removing anything or saying why.
-    project_branch="$(detect_branch_from_worktree_folder "$folder" 2>/dev/null)" ||
-      project_branch=""
-    project_repos="$(task_repos_csv "$folder")"
-  else
-    project=""
-  fi
 
   while IFS= read -r wt; do
     [[ -n "$wt" ]] && worktrees+=("$wt")
@@ -1493,6 +1500,7 @@ remove_worktrees() {
 
     if git -C "$repo_root" worktree remove ${force:+--force} "$wt" 2>/dev/null; then
       echo "  -> removed $name"
+      removed+=("repo=$name")
     else
       warn "git worktree remove failed for $wt; left in place"
       failed=1
@@ -1515,8 +1523,11 @@ remove_worktrees() {
   done
 
   if [[ -z "$remove_all" ]]; then
-    # The task survives with fewer repos, so its context files need to say so.
-    refresh_task_blocks "$folder" "$project_branch"
+    # The task survives with fewer repos, so iwork and its context say so.
+    if (( ${#removed[@]} > 0 )) && task_id="$(task_id_of "$folder")"; then
+      server_post "/api/tasks/$task_id/unrepo" "${removed[@]}" || warn "could not record the removal in iwork: $SERVER_BODY"
+    fi
+    refresh_task "$folder"
     echo ""
     echo "Done! Branches were left untouched."
     return 0
@@ -1535,17 +1546,14 @@ remove_worktrees() {
     die "some worktrees could not be removed; kept $folder_path"
   fi
 
-  # rm is the one moment iwork is guaranteed to be called and the knowledge is
-  # guaranteed to be destroyed, so the record gets written here.
-  if [[ -n "$project" ]]; then
-    append_history "$project" closed "$folder" "$project_repos" "$project_branch" ""
-    echo "  -> recorded in project '$project'"
-  fi
+  # rm is the one moment iwork is guaranteed to be called and the folder is
+  # guaranteed to go, so the task is closed here; what it recorded stays.
+  close_task "$folder"
 
   # Generated for the agent that ran here, so they go with the task. No trailing
-  # slash on .project: it is a symlink into the project dir, and 'rm -rf link/'
-  # would delete the project memory instead of the link.
-  for target in "$folder_path/CLAUDE.md" "$folder_path/AGENTS.md" "$folder_path/.claude" "$folder_path/.project"; do
+  # slash on .project: an older iwork made it a symlink into the project dir,
+  # and 'rm -rf link/' would delete what it points at instead of the link.
+  for target in "$folder_path/CLAUDE.md" "$folder_path/AGENTS.md" "$folder_path/.claude" "$folder_path/.iwork" "$folder_path/.project"; do
     [[ -e "$target" || -L "$target" ]] || continue
     rm -rf "$target" || warn "could not remove $target"
   done
@@ -1584,9 +1592,21 @@ repo_group_var() {
   printf 'IWORK_REPO_GROUP_%s' "$(printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_')"
 }
 
+# Groups live in the server, shared by every machine; one still only in this
+# machine's config file (from before 'iwork migrate') is used as well.
 repo_group_members() {
   local var=""
+  local name=""
+  local members=""
 
+  if [[ "${2:-}" != "config" ]] && server_request GET /api/repo-groups; then
+    while IFS=$'\t' read -r name members; do
+      if [[ "$name" == "$1" ]]; then
+        printf '%s' "$members"
+        return 0
+      fi
+    done <<< "$SERVER_BODY"
+  fi
   var="$(repo_group_var "$1")"
   printf '%s' "${!var:-}"
 }
@@ -1594,11 +1614,16 @@ repo_group_members() {
 list_repo_groups() {
   local var=""
 
-  while IFS= read -r var; do
-    [[ -n "$var" ]] || continue
-    [[ -n "${!var:-}" ]] || continue
-    printf '%s\n' "$(printf '%s' "${var#IWORK_REPO_GROUP_}" | tr '[:upper:]_' '[:lower:]-')"
-  done < <(compgen -v 2>/dev/null | grep '^IWORK_REPO_GROUP_' | sort)
+  {
+    if [[ "${1:-}" != "config" ]] && server_request GET /api/repo-groups && [[ -n "$SERVER_BODY" ]]; then
+      printf '%s\n' "$SERVER_BODY" | cut -f1
+    fi
+    while IFS= read -r var; do
+      [[ -n "$var" ]] || continue
+      [[ -n "${!var:-}" ]] || continue
+      printf '%s\n' "$(printf '%s' "${var#IWORK_REPO_GROUP_}" | tr '[:upper:]_' '[:lower:]-')"
+    done < <(compgen -v 2>/dev/null | grep '^IWORK_REPO_GROUP_' | sort)
+  } | sort -u
 }
 
 repo_groups_hint() {
@@ -1629,8 +1654,8 @@ expand_repo_groups() {
       @*)
         members="$(repo_group_members "${item#@}")"
         [[ -n "$members" ]] ||
-          die "no repo group '${item#@}'. Define it in $IWORK_CONFIG_FILE:
-  $(repo_group_var "${item#@}")=\"repo-one repo-two\"$(repo_groups_hint)"
+          die "no repo group '${item#@}'. Define it with:
+  iwork config group set ${item#@} repo-one repo-two$(repo_groups_hint)"
 
         for member in $members; do
           [[ "$seen" != *$'\n'"$member"$'\n'* ]] || continue
@@ -1704,6 +1729,12 @@ take_task_flag() {
       [[ $# -gt 1 ]] || die "-m needs a message"
       INITIAL_MESSAGE="$2"
       validate_initial_message "$INITIAL_MESSAGE"
+      FLAG_SHIFT=2
+      ;;
+    --brief)
+      [[ $# -gt 1 ]] || die "--brief needs a file"
+      [[ -f "$2" && -s "$2" ]] || die "--brief: no such file, or it is empty: $2"
+      BRIEF_FILE="$2"
       FLAG_SHIFT=2
       ;;
   esac
@@ -2077,7 +2108,7 @@ _iwork() {
     project)
       sub="${COMP_WORDS[2]:-}"
       if (( COMP_CWORD == 2 )); then
-        COMPREPLY=( $(compgen -W "list show agents grep cat new add rm delete" -- "$cur") )
+        COMPREPLY=( $(compgen -W "list show agents cat search new add rm delete" -- "$cur") )
         return 0
       fi
       case "$sub" in
@@ -2195,7 +2226,7 @@ _iwork() {
   fi
 
   if [[ -z "$cmd" ]]; then
-    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo log decided done drop init install-hooks --no-tmux --no-context --detach -d --big --agent --from -b --branch --message -m -h --help --completion" -- "$cur") )
+    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo log decided done drop context search doc task whoami guide handoff brief report server migrate export refresh-context template init install-hooks --no-tmux --no-context --detach -d --big --agent --from -b --branch --message -m -h --help --completion" -- "$cur") )
     return 0
   fi
 
@@ -2407,6 +2438,20 @@ _iwork() {
       'decided[record a decision in the project log]' \
       'done[close a captured todo by id]' \
       'drop[abandon a captured todo by id]' \
+      'context[what this task and its project know]' \
+      'search[search the log, todos and documents]' \
+      'doc[documents kept with the project or task]' \
+      'task[show any task, or list them all]' \
+      'whoami[this machine, task and project in iwork]' \
+      'guide[how agents use iwork]' \
+      'refresh-context[rewrite CLAUDE.md / AGENTS.md from the templates]' \
+      'template[the templates agents are given]' \
+      'handoff[store a master handoff note]' \
+      'brief[print or store a task'"'"'s brief]' \
+      'report[print or store a task'"'"'s report]' \
+      'server[this machine'"'"'s iwork server]' \
+      'migrate[move project files from an older iwork into the server]' \
+      'export[write everything out as plain files]' \
       'config[read and change the config file]' \
       'init[create the iwork config file]' \
       'install-hooks[install Claude Code status hooks]' \
@@ -2420,6 +2465,7 @@ _iwork() {
       '-b[branch for the new worktrees (add-repo only)]' \
       '--branch[branch for the new worktrees (add-repo only)]' \
       '--message[first prompt for the agent, so it starts work on its own]' \
+      '--brief[store this file as the new task'"'"'s brief]' \
       '-m[first prompt for the agent, so it starts work on its own]' \
       '--completion[print shell integration]'
     return 0
@@ -2563,6 +2609,7 @@ _iwork() {
     if [[ "$PREFIX" == -* ]]; then
       _values 'option' \
         '--message[first prompt for the agent, so it starts work on its own]' \
+      '--brief[store this file as the new task'"'"'s brief]' \
         '-m[first prompt for the agent, so it starts work on its own]' \
         '--detach[create the task window without switching to it]' \
         '-d[create the task window without switching to it]' \
@@ -3077,81 +3124,8 @@ switch_to_window() {
   fi
 }
 
-DEFAULT_CONTEXT_TEMPLATE='# Task: {{TASK}}
 
-You are working in an iwork task directory. It contains git worktrees of
-the repositories relevant to this task, all on branch `{{BRANCH}}`,
-branched from {{BASE}}:
 
-<!-- iwork:repos -->
-{{REPOS}}
-<!-- /iwork:repos -->
-
-## Scope
-
-- Stay within this task directory. Do not read, edit, or run commands in
-  repositories outside the worktrees listed above — they are scoped here
-  deliberately.
-- Each subdirectory is a real git worktree; commit within it as normal.
-- Each repo may have its own CLAUDE.md / AGENTS.md — read it before working
-  in that repo and follow its conventions.'
-
-# A template seeded before the marker blocks existed has {{REPOS}} but nothing
-# for refresh_task_blocks to rewrite, so add-repo could never correct the repo
-# list in tasks built from it. The markers are structural rather than content,
-# so putting them back is a repair the tool can make itself; every line the
-# template's owner wrote stays exactly where it was.
-upgrade_context_template() {
-  local file="$CONTEXT_TEMPLATE"
-  local tmp=""
-  local line=""
-  local placeholders=0
-
-  grep -q '<!-- iwork:repos -->' "$file" 2>/dev/null && return 0
-
-  # Only the shape the default template has: the placeholder alone on its line.
-  # Inlined or repeated, the repo list is not something to guess at, and
-  # refresh_task_blocks still says so at the point it actually matters.
-  placeholders="$(grep -c '^{{REPOS}}$' "$file" 2>/dev/null || true)"
-  (( placeholders == 1 )) || return 0
-
-  tmp="$file.iwork.$$"
-  : > "$tmp" 2>/dev/null || return 0
-
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" == "{{REPOS}}" ]]; then
-      printf '<!-- iwork:repos -->\n%s\n<!-- /iwork:repos -->\n' "$line" >> "$tmp"
-    else
-      printf '%s\n' "$line" >> "$tmp"
-    fi
-  done < "$file"
-
-  if mv "$tmp" "$file" 2>/dev/null; then
-    echo "iwork: added <!-- iwork:repos --> markers to $file, so add-repo can keep the repo list current"
-  else
-    rm -f "$tmp"
-  fi
-}
-
-seed_context_template() {
-  local template_dir=""
-
-  if [[ -f "$CONTEXT_TEMPLATE" ]]; then
-    upgrade_context_template
-    return 0
-  fi
-
-  template_dir="$(dirname "$CONTEXT_TEMPLATE")"
-  if ! mkdir -p "$template_dir" 2>/dev/null; then
-    warn "could not create template directory $template_dir"
-    return 1
-  fi
-  if ! printf '%s\n' "$DEFAULT_CONTEXT_TEMPLATE" > "$CONTEXT_TEMPLATE" 2>/dev/null; then
-    warn "could not write default template $CONTEXT_TEMPLATE"
-    return 1
-  fi
-  return 0
-}
 
 # Claude Code loads a project's skills from the directory the session is rooted
 # in. An iwork task is rooted *above* its worktrees, so a skill defined in one
@@ -3265,116 +3239,28 @@ report_task_skills() {
   done
 }
 
-write_task_context() {
-  local folder="$1"
-  local branch="$2"
-  local folder_path="$TASKS_DIR/$folder"
-  local template=""
-  local repos_list=""
-  local rendered=""
-  local child=""
-  local target=""
-  local base_text=""
 
-  [[ -n "$IWORK_NO_CONTEXT" ]] && return 0
-  [[ -d "$folder_path" ]] || return 0
 
-  seed_context_template || return 0
 
-  template="$(cat "$CONTEXT_TEMPLATE" 2>/dev/null || true)"
-  [[ -n "$template" ]] || { warn "task context template is empty: $CONTEXT_TEMPLATE"; return 0; }
+SERVER_HOST_NAME=""
 
-  for child in "$folder_path"/*; do
-    [[ -d "$child" ]] || continue
-    if [[ -n "$repos_list" ]]; then
-      repos_list="$repos_list
-${child##*/}"
-    else
-      repos_list="${child##*/}"
-    fi
-  done
 
-  if [[ -n "$BASE_SPEC" ]]; then
-    base_text="\`$BASE_SPEC\` — this task is stacked on that work, so its
-commits are already in the history here"
-  else
-    base_text="each repository's base branch"
-  fi
 
-  rendered="$template"
-  rendered="${rendered//\{\{TASK\}\}/$folder}"
-  rendered="${rendered//\{\{BRANCH\}\}/$branch}"
-  rendered="${rendered//\{\{BASE\}\}/$base_text}"
-  rendered="${rendered//\{\{REPOS\}\}/$repos_list}"
+SERVER_STATUS=""
+SERVER_BODY=""
+# Set in hooks: once the server has failed to answer, later requests in the
+# same run fail at once instead of each waiting out its own timeout.
+SERVER_FAIL_FAST=""
+SERVER_WAS_DOWN=""
 
-  # A stacked task is worth saying out loud even when the template predates
-  # {{BASE}} — an agent that does not know the earlier work is already in the
-  # history here is liable to build it a second time.
-  if [[ -n "$BASE_SPEC" && "$template" != *'{{BASE}}'* ]]; then
-    rendered="$rendered
 
-## Base
 
-These branches were created from \`$BASE_SPEC\`, so that work is already in the
-history here. Build on it rather than reimplementing it, and keep this task's
-commits on top."
-  fi
 
-  for target in "$folder_path/CLAUDE.md" "$folder_path/AGENTS.md"; do
-    [[ -e "$target" ]] && continue
-    printf '%s\n' "$rendered" > "$target" 2>/dev/null || warn "could not write $target"
-  done
-}
 
-DEFAULT_PROJECT_TEMPLATE='## Project: {{PROJECT}}
 
-{{GOAL}}
 
-This task is one step in a longer effort spanning several tasks, repos and PRs.
-{{SEED}}
-**Run `iwork project show` first.** Before reading code, before answering, even
-when the request looks self-contained. It prints the goal, the open todos, what
-the sibling tasks are doing, and the decisions earlier tasks already made — so
-you do not re-litigate a settled question or redo finished work. The git log
-cannot tell you this: the reasoning was never committed.
 
-`.project/` is a symlink to that shared memory, so it is reachable from here.
-Read it through these commands anyway — `project show` is assembled and bounded,
-while LOG.md grows without limit and most of it is not about your task:
 
-- `iwork project show [-n N]` — goal, open todos, recent log, sibling tasks
-- `iwork project grep <pattern>` — search the whole project memory
-- `iwork project cat <path>` — read one file grep turned up, e.g. notes/api.md
-
-**Never write to those files by hand — always use the commands below.** Agents
-in sibling tasks are appending to the same files while you work. The commands
-add one line atomically; an editing tool does read-modify-write and silently
-drops whatever landed in between. LOG.md is append-only, and TODO.md ids are
-referenced from other tasks, so rewriting either loses work that is not yours.
-
-### Record as you go
-
-Single-line appends, cheap to run. Do them mid-task rather than at the end: by
-the end the reasoning is gone, and the reasoning is the part worth keeping.
-
-- Picked one approach over another? `iwork decided "chose X over Y because Z"`
-- Worked out *why* existing code is the way it is? `iwork decided "..."`
-- Changed how something works? `iwork decided "..."` before the turn ends
-- Hit something broken or missing that does not belong in this PR?
-  `iwork todo "..."` — capture it and move on, do not fix it here
-- Opened a PR? The URL is recorded for you. Use `iwork log --shipped "..."` only
-  to add what the URL alone does not say.
-
-`iwork` is a CLI on your PATH. `iwork project -h` lists every command above and
-stays current if the tool grows new ones, so prefer it over this list going
-stale. Task and tmux management — creating tasks, `add-repo`, `rm`, `park`,
-`resurrect`, `install-hooks` — belongs to the operator, not to you: those change
-or destroy worktrees, or restart every agent at once, so do not run them unless
-you were asked to directly. `iwork cull` belongs to a project master rather
-than to a task.
-
-PROJECT.md is curated by hand and is not yours to rewrite. If it has gone stale,
-say so instead of fixing it.'
 
 require_projects_dir() {
   if [[ -z "$PROJECTS_DIR" ]]; then
@@ -3409,51 +3295,8 @@ project_path() {
   printf '%s\n' "$PROJECTS_DIR/$1"
 }
 
-# The on-disk spelling of a project name. On a case-insensitive filesystem
-# (macOS APFS by default) 'Foo' and 'foo' are one directory, so without this a
-# task could link to 'Foo', report its project as 'Foo', and then not appear in
-# 'project show foo' — two names quietly sharing one set of files.
-canonical_project_name() {
-  local project="$1"
-  local lower=""
-  local existing=""
-  local existing_lower=""
 
-  lower="$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]')"
 
-  while IFS= read -r existing; do
-    [[ -n "$existing" ]] || continue
-    [[ "$existing" == "$project" ]] && { printf '%s\n' "$project"; return 0; }
-    existing_lower="$(printf '%s' "$existing" | tr '[:upper:]' '[:lower:]')"
-    if [[ "$existing_lower" == "$lower" ]]; then
-      printf '%s\n' "$existing"
-      return 0
-    fi
-  done < <(list_projects)
-
-  printf '%s\n' "$project"
-}
-
-project_exists() {
-  [[ -n "$PROJECTS_DIR" && -d "$PROJECTS_DIR/$1" ]]
-}
-
-list_projects() {
-  local prefix="${1:-}"
-  local path=""
-  local name=""
-
-  [[ -n "$PROJECTS_DIR" && -d "$PROJECTS_DIR" ]] || return 0
-
-  for path in "$PROJECTS_DIR"/*; do
-    [[ -d "$path" ]] || continue
-    name="${path##*/}"
-
-    if [[ "$name" == "$prefix"* ]]; then
-      printf '%s\n' "$name"
-    fi
-  done | sort
-}
 
 # A project and a task must not share a name: they would compete for the same
 # tmux window name, and the status hook would not know which directory it means.
@@ -3465,97 +3308,8 @@ assert_project_name_free() {
   fi
 }
 
-seed_project_template() {
-  local template_dir=""
 
-  [[ -f "$PROJECT_TEMPLATE" ]] && return 0
 
-  template_dir="$(dirname "$PROJECT_TEMPLATE")"
-  if ! mkdir -p "$template_dir" 2>/dev/null; then
-    warn "could not create template directory $template_dir"
-    return 1
-  fi
-  if ! printf '%s\n' "$DEFAULT_PROJECT_TEMPLATE" > "$PROJECT_TEMPLATE" 2>/dev/null; then
-    warn "could not write default template $PROJECT_TEMPLATE"
-    return 1
-  fi
-  return 0
-}
-
-create_project() {
-  local project="$1"
-  local dir=""
-
-  validate_project_name "$project"
-  require_projects_dir
-  assert_project_name_free "$project"
-
-  dir="$PROJECTS_DIR/$project"
-  mkdir -p "$dir/notes" || die "could not create $dir"
-
-  if [[ ! -f "$dir/PROJECT.md" ]]; then
-    cat > "$dir/PROJECT.md" <<EOF || die "could not write $dir/PROJECT.md"
-# $project
-
-One line on what this project is for — replace this.
-
-## Where we are
-
-_Nothing recorded yet._
-
-## Constraints and decisions that stick
-
--
-EOF
-  fi
-
-  if [[ ! -f "$dir/LOG.md" ]]; then
-    cat > "$dir/LOG.md" <<EOF || die "could not write $dir/LOG.md"
-# Log — $project
-
-Append-only, one line per entry, written by \`iwork log\` / \`iwork decided\` and
-by task lifecycle events. Do not rewrite past entries; add a new one.
-EOF
-  fi
-
-  if [[ ! -f "$dir/TODO.md" ]]; then
-    cat > "$dir/TODO.md" <<EOF || die "could not write $dir/TODO.md"
-# Todo — $project
-
-Captured with \`iwork todo\` from inside a task, so each line records where it
-surfaced. Close with \`iwork done <id>\`, abandon with \`iwork drop <id>\`.
-EOF
-  fi
-
-  if [[ ! -f "$dir/history.tsv" ]]; then
-    printf '# timestamp\tevent\ttask\trepos\tref\tnote\n' > "$dir/history.tsv" ||
-      die "could not write $dir/history.tsv"
-  fi
-
-  if [[ ! -f "$dir/agents.tsv" ]]; then
-    printf '%s\n' "$AGENTS_HEADER" > "$dir/agents.tsv" ||
-      die "could not write $dir/agents.tsv"
-  fi
-
-  if [[ ! -f "$dir/notes/.keep" ]]; then
-    : > "$dir/notes/.keep" 2>/dev/null || true
-  fi
-}
-
-ensure_project() {
-  local project="$1"
-
-  validate_project_name "$project"
-  require_projects_dir
-  project="$(canonical_project_name "$project")"
-
-  project_exists "$project" && return 0
-
-  assert_project_name_free "$project"
-  confirm_new_project "$project" || die "aborted"
-  create_project "$project"
-  echo "Created project '$project' at $PROJECTS_DIR/$project"
-}
 
 confirm_new_project() {
   local project="$1"
@@ -3575,69 +3329,8 @@ confirm_new_project() {
   confirm "Create project '$project'?"
 }
 
-project_goal() {
-  local file=""
-  local line=""
 
-  file="$PROJECTS_DIR/$1/PROJECT.md"
-  [[ -f "$file" ]] || return 0
 
-  while IFS= read -r line; do
-    [[ -n "$line" ]] || continue
-    case "$line" in \#*) continue ;; esac
-    printf '%s\n' "$line"
-    return 0
-  done < "$file"
-}
-
-# The task folder we are standing in, if any: a direct child of TASKS_DIR on the
-# way up from $PWD. -ef rather than string comparison, so a symlinked TMPDIR or
-# tasks dir still matches.
-task_root_from_cwd() {
-  local dir="$PWD"
-  local parent=""
-
-  [[ -n "$TASKS_DIR" && -d "$TASKS_DIR" ]] || return 1
-
-  while [[ -n "$dir" && "$dir" != "/" ]]; do
-    parent="${dir%/*}"
-    [[ -n "$parent" ]] || parent="/"
-
-    if [[ -d "$parent" && "$parent" -ef "$TASKS_DIR" ]]; then
-      printf '%s\n' "${dir##*/}"
-      return 0
-    fi
-
-    dir="$parent"
-  done
-
-  return 1
-}
-
-# The same walk for the projects directory, so the read verbs work from inside
-# the project itself — which is where a session coordinating the other tasks
-# runs, and the one place 'project agents' was unusable without naming its own
-# project on the command line.
-project_root_from_cwd() {
-  local dir="$PWD"
-  local parent=""
-
-  [[ -n "$PROJECTS_DIR" && -d "$PROJECTS_DIR" ]] || return 1
-
-  while [[ -n "$dir" && "$dir" != "/" ]]; do
-    parent="${dir%/*}"
-    [[ -n "$parent" ]] || parent="/"
-
-    if [[ -d "$parent" && "$parent" -ef "$PROJECTS_DIR" ]]; then
-      printf '%s\n' "${dir##*/}"
-      return 0
-    fi
-
-    dir="$parent"
-  done
-
-  return 1
-}
 
 # Standing in a project directory and not in a task: the master's own position.
 # One predicate for all three behaviours that key off it — inferring -p when a
@@ -3674,18 +3367,6 @@ resolve_task_arg() {
   printf '%s\n' "$inferred"
 }
 
-task_project_name() {
-  local task="$1"
-  local link="$TASKS_DIR/$task/.project"
-  local target=""
-
-  [[ -L "$link" ]] || return 1
-  target="$(readlink "$link" 2>/dev/null)" || return 1
-  target="${target%/}"
-  [[ -n "$target" ]] || return 1
-
-  printf '%s\n' "${target##*/}"
-}
 
 task_repos_csv() {
   local task="$1"
@@ -3703,72 +3384,7 @@ task_repos_csv() {
 RESOLVED_PROJECT=""
 RESOLVED_TASK=""
 
-# Project resolution order: explicit flag, then IWORK_PROJECT, then the .project
-# link of the task we are standing in. The last one is what lets an agent run
-# 'iwork todo "..."' with no arguments at all.
-resolve_project_context() {
-  local explicit="${1:-}"
 
-  require_config
-  require_projects_dir
-
-  RESOLVED_PROJECT=""
-  RESOLVED_TASK="$(task_root_from_cwd || true)"
-
-  # Order: explicit flag, then the task's own .project link, then IWORK_PROJECT.
-  # The link must beat the env var — otherwise exporting IWORK_PROJECT once in a
-  # shell profile silently misfiles every capture made from every other
-  # project's tasks, which is exactly the mistake you cannot see happening.
-  if [[ -n "$explicit" ]]; then
-    validate_project_name "$explicit"
-    RESOLVED_PROJECT="$(canonical_project_name "$explicit")"
-  else
-    if [[ -n "$RESOLVED_TASK" ]]; then
-      RESOLVED_PROJECT="$(task_project_name "$RESOLVED_TASK" || true)"
-    fi
-
-    # Standing in the project directory itself counts as naming it.
-    if [[ -z "$RESOLVED_PROJECT" ]]; then
-      RESOLVED_PROJECT="$(project_root_from_cwd || true)"
-      [[ -n "$RESOLVED_PROJECT" ]] && validate_project_name "$RESOLVED_PROJECT"
-    fi
-
-    if [[ -z "$RESOLVED_PROJECT" && -n "${IWORK_PROJECT:-}" ]]; then
-      validate_project_name "$IWORK_PROJECT"
-      RESOLVED_PROJECT="$IWORK_PROJECT"
-    fi
-
-    if [[ -z "$RESOLVED_PROJECT" ]]; then
-      if [[ -n "$RESOLVED_TASK" ]]; then
-        die "task '$RESOLVED_TASK' is not attached to a project.
-  Attach it:  iwork project add <project> $RESOLVED_TASK
-  Or target one explicitly with -p <project>"
-      fi
-      die "not inside an iwork task or project directory; pass -p <project> or set IWORK_PROJECT"
-    fi
-  fi
-
-  project_exists "$RESOLVED_PROJECT" ||
-    die "no such project: $RESOLVED_PROJECT (see 'iwork project list')"
-}
-
-link_task_project() {
-  local task="$1"
-  local project="$2"
-  local link="$TASKS_DIR/$task/.project"
-  local existing=""
-
-  if [[ -L "$link" ]]; then
-    existing="$(task_project_name "$task" || true)"
-    [[ "$existing" == "$project" ]] && return 0
-    die "task '$task' is already attached to project '${existing:-unknown}'; a task belongs to one project.
-  Detach it first:  iwork project rm ${existing:-<project>} $task"
-  fi
-
-  [[ -e "$link" ]] && die "$link already exists and is not a symlink"
-
-  ln -s "$PROJECTS_DIR/$project" "$link" || die "could not create $link"
-}
 
 # Replaces the <!-- iwork:MARKER --> ... <!-- /iwork:MARKER --> block in $file
 # with $content, appending it if absent and removing it when $content is empty.
@@ -3820,105 +3436,8 @@ strip_marked_block() {
   replace_marked_block "$1" "$2" ""
 }
 
-render_project_block() {
-  local project="$1"
-  local task="$2"
-  local branch="$3"
-  local seed="${4:-}"
-  local template=""
-  local goal=""
-  local rendered=""
 
-  template="$(cat "$PROJECT_TEMPLATE" 2>/dev/null || true)"
-  [[ -n "$template" ]] || return 1
 
-  goal="$(project_goal "$project")"
-  [[ -n "$seed" ]] && seed="
-$seed
-"
-
-  rendered="$template"
-  rendered="${rendered//\{\{PROJECT\}\}/$project}"
-  rendered="${rendered//\{\{GOAL\}\}/$goal}"
-  rendered="${rendered//\{\{TASK\}\}/$task}"
-  rendered="${rendered//\{\{BRANCH\}\}/$branch}"
-  rendered="${rendered//\{\{SEED\}\}/$seed}"
-
-  printf '%s\n' "$rendered"
-}
-
-write_project_block() {
-  local task="$1"
-  local project="$2"
-  local branch="$3"
-  local seed="${4:-}"
-  local content=""
-  local target=""
-  local wrote=""
-
-  seed_project_template || return 0
-
-  if ! content="$(render_project_block "$project" "$task" "$branch" "$seed")"; then
-    warn "project context template is empty: $PROJECT_TEMPLATE"
-    return 0
-  fi
-
-  for target in "$TASKS_DIR/$task/CLAUDE.md" "$TASKS_DIR/$task/AGENTS.md"; do
-    [[ -f "$target" ]] || continue
-    if replace_marked_block "$target" project "$content"; then
-      wrote=1
-    else
-      warn "could not update $target"
-    fi
-  done
-
-  if [[ -z "$wrote" ]]; then
-    warn "no CLAUDE.md/AGENTS.md in task '$task'; the agent will not be told about project '$project'"
-    warn "  (created with --no-context? drop the flag, or write the files yourself)"
-  fi
-}
-
-# Regenerates the generated blocks in a task's context files. Called after any
-# change to the task's shape, which is also the long-standing bug this fixes:
-# add-repo used to leave the repo list in CLAUDE.md stale forever.
-refresh_task_blocks() {
-  local task="$1"
-  local branch="$2"
-  local folder_path="$TASKS_DIR/$task"
-  local repos_list=""
-  local child=""
-  local target=""
-  local project=""
-
-  [[ -d "$folder_path" ]] || return 0
-
-  for child in "$folder_path"/*; do
-    [[ -d "$child" ]] || continue
-    repos_list="${repos_list:+$repos_list
-}${child##*/}"
-  done
-
-  for target in "$folder_path/CLAUDE.md" "$folder_path/AGENTS.md"; do
-    [[ -f "$target" ]] || continue
-
-    # A template seeded before the markers existed has nothing to refresh, and
-    # is never re-seeded — so say so rather than silently leaving the repo list
-    # wrong, which is the very bug the markers were added to fix.
-    if ! grep -q "<!-- iwork:repos -->" "$target" 2>/dev/null; then
-      warn "${target##*/} has no <!-- iwork:repos --> block, so its repo list is now stale"
-      warn "  add the markers around {{REPOS}} in $CONTEXT_TEMPLATE to fix this for new tasks,"
-      warn "  and edit ${target##*/} by hand for this one"
-      continue
-    fi
-
-    replace_marked_block "$target" repos "$repos_list" || warn "could not refresh $target"
-  done
-
-  project="$(task_project_name "$task" || true)"
-  if [[ -n "$project" ]] && project_exists "$project"; then
-    write_project_block "$task" "$project" "$branch"
-  fi
-}
 
 # A task's window belongs in its project's session, so attaching or detaching a
 # live task moves it. Only when the target session already exists: tmux cannot
@@ -4003,99 +3522,8 @@ move_task_window() {
   move_window_to_session "$window_id" "$window_name" "$session" "$base" || true
 }
 
-# Projects that predate the session-per-project layout have their tasks as
-# windows in the shared session, and nothing moves a window by itself. Opening
-# the master is the moment the project's session exists and the project is the
-# thing in front of you, so that is where the strays are collected. Not only a
-# one-time migration: it repairs any later drift the same way, and it is a
-# no-op once every window is where it belongs.
-gather_project_tasks() {
-  local project="$1"
-  local target=""
-  local task=""
 
-  [[ -z "$IWORK_NO_TMUX" ]] || return 0
-  command -v tmux >/dev/null 2>&1 || return 0
 
-  target="$(project_session_name "$project")"
-
-  while IFS= read -r task; do
-    [[ -n "$task" ]] || continue
-    move_task_window "$task" "$target"
-  done < <(project_tasks_live "$project")
-}
-
-attach_task_to_project() {
-  local task="$1"
-  local project="$2"
-  local branch="$3"
-  local seed="${4:-}"
-  local already=""
-
-  validate_worktree_folder_name "$task"
-  validate_project_name "$project"
-  require_projects_dir
-  [[ -d "$TASKS_DIR/$task" ]] || die "no such task: $task"
-
-  # Before the link and the history row are written, so both record the same
-  # spelling the directory actually has.
-  project="$(canonical_project_name "$project")"
-
-  # Refuse before ensure_project, not after: attaching an already-attached task
-  # to a new name used to create that project and only then fail, leaving a
-  # directory behind that nothing referenced.
-  already="$(task_project_name "$task" || true)"
-  if [[ -n "$already" && "$already" != "$project" ]]; then
-    die "task '$task' is already attached to project '$already'; a task belongs to one project.
-  Detach it first:  iwork project rm $already $task"
-  fi
-
-  ensure_project "$project"
-  link_task_project "$task" "$project"
-  write_project_block "$task" "$project" "$branch" "$seed"
-
-  if [[ -z "$already" ]]; then
-    append_history "$project" opened "$task" "$(task_repos_csv "$task")" "$branch" "${BASE_SPEC:+from=$BASE_SPEC}"
-    echo "Task '$task' joined project '$project'"
-  else
-    echo "Task '$task' is already in project '$project' (context refreshed)"
-  fi
-
-  # Outside the branch on purpose: re-running 'project add' on a task that is
-  # already attached is how you move one window that has drifted.
-  move_task_window "$task" "$(project_session_name "$project")"
-}
-
-detach_task_from_project() {
-  local project="$1"
-  local task="$2"
-  local attached=""
-  local target=""
-
-  validate_worktree_folder_name "$task"
-  validate_project_name "$project"
-  [[ -d "$TASKS_DIR/$task" ]] || die "no such task: $task"
-
-  attached="$(task_project_name "$task" || true)"
-  [[ -n "$attached" ]] || die "task '$task' is not attached to any project"
-  [[ "$attached" == "$project" ]] ||
-    die "task '$task' is attached to project '$attached', not '$project'"
-
-  rm -f "$TASKS_DIR/$task/.project" || die "could not remove $TASKS_DIR/$task/.project"
-
-  for target in "$TASKS_DIR/$task/CLAUDE.md" "$TASKS_DIR/$task/AGENTS.md"; do
-    [[ -f "$target" ]] || continue
-    strip_marked_block "$target" project || warn "could not update $target"
-  done
-
-  # Without this the task's last event stays 'opened' forever, so 'project show'
-  # lists a detached task under "Past tasks" as though it were still running,
-  # and re-attaching appends a second 'opened' with no close between them.
-  append_history "$project" detached "$task" "" "" ""
-
-  echo "Detached '$task' from project '$project'. Project memory was left intact."
-  move_task_window "$task" "$TASKS_SESSION"
-}
 
 # The session branch of kill_task_tmux, for the session a project owns. Killing
 # the session the caller is sitting in is deferred the same way rather than
@@ -4135,85 +3563,6 @@ task_has_uncommitted() {
   return 1
 }
 
-delete_project() {
-  local project="$1"
-  local force="$2"
-  local cascade="${3:-}"
-  local attached=""
-  local task=""
-  local session=""
-  local dirty=""
-
-  validate_project_name "$project"
-  project_exists "$project" || die "no such project: $project"
-
-  while IFS= read -r task; do
-    [[ -n "$task" ]] || continue
-    [[ "$(task_project_name "$task" || true)" == "$project" ]] && attached="${attached:+$attached }$task"
-  done < <(list_worktree_folders)
-
-  if [[ -n "$attached" && -z "$cascade" ]]; then
-    die "project '$project' still has tasks attached: $attached
-  Detach them, remove them, or pass -r to take them with the project."
-  fi
-
-  if [[ -z "$force" ]]; then
-    die "refusing to delete the memory for '$project'; re-run with -f if you mean it"
-  fi
-
-  echo "This deletes $PROJECTS_DIR/$project and everything in it:"
-  echo "  PROJECT.md, LOG.md, TODO.md, history.tsv, agents.tsv, notes/"
-
-  # The tasks are the expensive half, so they are named one per line with what
-  # each one costs. -rf is as far as this tool goes; nothing below this point
-  # asks again.
-  if [[ -n "$attached" ]]; then
-    echo ""
-    echo "and these tasks, with every worktree in them:"
-    for task in $attached; do
-      if task_has_uncommitted "$task"; then
-        echo "  - $task  (HOLDS UNCOMMITTED WORK, which -f drops)"
-        dirty=1
-      else
-        echo "  - $task"
-      fi
-    done
-    echo ""
-    echo "Branches are kept, as always, so a task here comes back with"
-    echo "'iwork <branch> --from <branch>'. The project memory does not."
-  fi
-
-  # Worth spelling out: the session goes too, and the master runs in it.
-  if [[ -z "$IWORK_NO_TMUX" ]] && command -v tmux >/dev/null 2>&1 &&
-     session="$(resolve_session_name "$(project_session_name "$project")")"; then
-    echo "  tmux session '$session', with the master running in it"
-  fi
-
-  if [[ -n "$dirty" ]]; then
-    confirm "Proceed, dropping that uncommitted work?" || die "aborted"
-  else
-    confirm "Proceed?" || die "aborted"
-  fi
-
-  # Tasks first: the project directory has to outlive them, because removing a
-  # task writes its closing row to the history that lives in there.
-  if [[ -n "$attached" ]]; then
-    DEFERRED_KILL_HELD=1
-    for task in $attached; do
-      echo ""
-      remove_worktrees "$task" "$force"
-    done
-    DEFERRED_KILL_HELD=""
-    echo ""
-  fi
-
-  rm -rf "${PROJECTS_DIR:?}/${project:?}" || die "could not remove $PROJECTS_DIR/$project"
-  kill_project_tmux "$project"
-  echo "Deleted project '$project'"
-
-  # Last, because it takes this process with it.
-  run_deferred_kill
-}
 
 # --- cull --------------------------------------------------------------------
 
@@ -4375,7 +3724,9 @@ cmd_cull() {
     # force=1 skips the confirmation, which is the point: cull has already made
     # a stronger check than the prompt could, and an agent cannot answer a
     # prompt honestly anyway.
+    CLOSE_REASON="culled"
     remove_worktrees "$folder" 1
+    CLOSE_REASON="removed"
     removed=$((removed + 1))
   done <<< "$folders"
 
@@ -4481,6 +3832,9 @@ config_file_write() {
   [[ -f "$IWORK_CONFIG_FILE" ]] || : > "$IWORK_CONFIG_FILE"
 
   tmp="$IWORK_CONFIG_FILE.iwork-tmp.$$"
+  # Private from the start: the file may hold IWORK_SERVER_TOKEN, and the mv
+  # below gives it the temp file's mode.
+  ( umask 077 && rm -f "$tmp" && : > "$tmp" ) || die "could not write $tmp"
 
   while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ -z "$done" ]] && [[ "$line" =~ ^[[:space:]]*#?[[:space:]]*$key= ]]; then
@@ -4509,6 +3863,7 @@ config_file_remove() {
   [[ -f "$IWORK_CONFIG_FILE" ]] || return 1
 
   tmp="$IWORK_CONFIG_FILE.iwork-tmp.$$"
+  ( umask 077 && rm -f "$tmp" && : > "$tmp" ) || die "could not write $tmp"
 
   while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$line" =~ ^[[:space:]]*$key= ]]; then
@@ -4552,6 +3907,22 @@ validate_config_value() {
     IWORK_SHOW_LOG_LINES)
       [[ "$value" =~ ^[1-9][0-9]*$ ]] || die "$key must be a positive integer, got '$value'"
       ;;
+    IWORK_SERVER_AUTOSTART)
+      case "$value" in
+        on|off|1|0|yes|no|true|false) ;;
+        *) die "$key is on or off, got '$value'" ;;
+      esac
+      ;;
+    IWORK_SERVER_URL)
+      [[ "$value" =~ ^https?://[^/[:space:]]+$ ]] ||
+        die "$key is a base URL such as http://127.0.0.1:7420, got '$value'"
+      ;;
+    IWORK_SERVER_TOKEN)
+      # It travels in a curl config line and a cookie; quotes, backslashes and
+      # semicolons break one or the other.
+      [[ "$value" =~ ^[A-Za-z0-9._~+/=-]+$ ]] ||
+        die "$key may hold letters, digits and . _ ~ + / = - only (e.g. from 'openssl rand -hex 32')"
+      ;;
     IWORK_SESSION_MARKERS|IWORK_MASTER_REMOTE_CONTROL)
       case "$value" in
         on|off|1|0|yes|no|true|false) ;;
@@ -4592,8 +3963,6 @@ config_effective_value() {
     IWORK_TMUX_SESSION) runtime="TASKS_SESSION" ;;
     IWORK_PROJECTS_TMUX_SESSION) runtime="PROJECTS_SESSION" ;;
     IWORK_REPOS_TMUX_SESSION) runtime="REPOS_SESSION" ;;
-    IWORK_CONTEXT_TEMPLATE) runtime="CONTEXT_TEMPLATE" ;;
-    IWORK_PROJECT_TEMPLATE) runtime="PROJECT_TEMPLATE" ;;
     IWORK_SHOW_LOG_LINES) runtime="SHOW_LOG_LINES" ;;
     *) runtime="$key" ;;
   esac
@@ -4616,6 +3985,7 @@ config_show_all() {
 
   for key in "${IWORK_CONFIG_VARS[@]}"; do
     value="$(config_effective_value "$key")"
+    [[ "$key" == "IWORK_SERVER_TOKEN" && -n "$value" ]] && value="(set)"
 
     if config_from_env "$key"; then
       source="environment"
@@ -4635,15 +4005,24 @@ config_show_all() {
 
 config_show_groups() {
   local name=""
-  local var=""
+  local members=""
   local any=""
+  local var=""
+
+  if server_request GET /api/repo-groups && [[ -n "$SERVER_BODY" ]]; then
+    while IFS=$'\t' read -r name members; do
+      [[ -n "$name" ]] || continue
+      [[ -n "$any" ]] || { echo ""; echo "Repo groups (in the iwork server, shared by every machine):"; any=1; }
+      printf '  @%-20s %s\n' "$name" "$members"
+    done <<< "$SERVER_BODY"
+  fi
 
   while IFS= read -r var; do
     [[ -n "$var" ]] || continue
     [[ -n "${!var:-}" ]] || continue
     [[ -n "$any" ]] || { echo ""; echo "Repo groups:"; any=1; }
     name="$(config_group_name_from_key "$var")"
-    printf '  @%-20s %s\n' "$name" "${!var}"
+    printf '  @%-20s %s  (this machine'"'"'s config file; '"'"'iwork migrate'"'"' moves it)\n' "$name" "${!var}"
   done < <(compgen -v 2>/dev/null | grep '^IWORK_REPO_GROUP_' | sort)
 
   [[ -n "$any" ]] || { echo ""; echo "No repo groups. 'iwork config group set <name> <repo>...' makes one."; }
@@ -4666,20 +4045,26 @@ cmd_config_group() {
       [[ -n "$name" && $# -gt 0 ]] ||
         die "usage: iwork config group set <name> <repo> [repo ...]"
       require_config
-      key="IWORK_REPO_GROUP_$(printf '%s' "$name" | tr '[:lower:]-' '[:upper:]_')"
+      key="$(repo_group_var "$name")"
       validate_config_value "$key" "$*"
-      config_file_write "$key" "$*"
-      echo "Set @$name = $*"
-      echo "  in $IWORK_CONFIG_FILE"
+      server_request PUT "/api/repo-groups/$(urlencode "$name")" --data-urlencode "repos=$*" ||
+        die_server "could not set @$name"
+      echo "Set @$name = $* (every machine on this iwork server sees it)"
       ;;
     rm|unset)
       shift
       name="${1:-}"
       [[ -n "$name" ]] || die "usage: iwork config group rm <name>"
       require_config
-      key="IWORK_REPO_GROUP_$(printf '%s' "$name" | tr '[:lower:]-' '[:upper:]_')"
-      config_file_remove "$key" || die "no repo group '$name' in $IWORK_CONFIG_FILE"
-      echo "Removed @$name"
+      if server_request DELETE "/api/repo-groups/$(urlencode "$name")"; then
+        echo "Removed @$name"
+      elif config_file_remove "$(repo_group_var "$name")"; then
+        echo "Removed @$name from $IWORK_CONFIG_FILE"
+      elif server_refused; then
+        die_server "could not remove @$name"
+      else
+        die "no repo group '$name'"
+      fi
       ;;
     *)
       die "usage: iwork config group [list | set <name> <repo>... | rm <name>]"
@@ -4727,7 +4112,13 @@ $(config_keys_hint)"
       require_config
       validate_config_value "$key" "$value"
       config_file_write "$key" "$value"
-      echo "Set $key=\"$value\""
+      if [[ "$key" == "IWORK_SERVER_TOKEN" ]]; then
+        # A bearer secret: not in a world-readable file, not on the screen.
+        chmod 600 "$IWORK_CONFIG_FILE" || warn "could not make $IWORK_CONFIG_FILE private"
+        echo "Set $key"
+      else
+        echo "Set $key=\"$value\""
+      fi
       echo "  in $IWORK_CONFIG_FILE"
       # An 'if', not a '&&': the && form returns 1 when the test is false, that
       # is the last command in this function, and 'set -e' then takes the
@@ -4776,303 +4167,20 @@ oneline() {
   printf '%s' "$text"
 }
 
-# Derived from the text, the clock and the pid rather than from scanning
-# TODO.md: that is what keeps capture a pure append with no read and no lock.
-#
-# 32 bits, not 16: closed todos stay in the file and keep matching, so the id
-# space never frees, and at 16 bits a project that accumulated a couple of
-# hundred todos hit collisions — which made both of them unclosable.
-new_todo_id() {
-  local text="$1"
-  local sum=""
-
-  sum="$(printf '%s|%s|%s|%s' "$text" "$(date +%s)" "$$" "${RANDOM:-0}" |
-    cksum | awk '{print $1}')"
-  printf 't%08x' "$(( sum % 4294967296 ))"
-}
 
 
 validate_todo_id() {
   [[ "$1" =~ ^t[0-9a-f]{1,8}$ ]] || die "'$1' is not a todo id (expected something like t1a2f9c04)"
 }
 
-PROJECT_LOCK_DIR=""
-
-# Only the rewrite paths take this. mkdir is the atomic primitive available
-# everywhere; flock(1) is not on macOS.
-project_lock() {
-  local project="$1"
-  local dir="$PROJECTS_DIR/$project/.lock"
-  local waited=0
-  local pid=""
-
-  while ! mkdir "$dir" 2>/dev/null; do
-    pid="$(cat "$dir/pid" 2>/dev/null || true)"
-
-    # A killed agent leaves the lockdir behind; its pid is the tell.
-    if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
-      rm -rf "$dir" 2>/dev/null || true
-      continue
-    fi
-
-    waited=$((waited + 1))
-
-    # No pid after a second: the holder died between mkdir and writing it.
-    if [[ -z "$pid" ]] && (( waited > 10 )); then
-      rm -rf "$dir" 2>/dev/null || true
-      continue
-    fi
-
-    if (( waited > 40 )); then
-      warn "could not acquire the lock for project '$project' after 4s"
-      return 1
-    fi
-
-    sleep 0.1
-  done
-
-  printf '%s\n' "$$" > "$dir/pid" 2>/dev/null || true
-  PROJECT_LOCK_DIR="$dir"
-  trap 'project_unlock' EXIT
-  return 0
-}
-
-project_unlock() {
-  [[ -n "$PROJECT_LOCK_DIR" ]] || return 0
-  rm -rf "$PROJECT_LOCK_DIR" 2>/dev/null || true
-  PROJECT_LOCK_DIR=""
-}
-
-# Date alone was not enough: ten entries made on one day all read as that day,
-# so there was no way to tell when any of them happened. Minute precision is
-# plenty — both files are append-only, so position already gives exact ordering.
-entry_stamp() {
-  date '+%Y-%m-%d %H:%M'
-}
-
-# These warn and return non-zero rather than calling die: they are reached from
-# hook paths, and a die() there exits the hook non-zero past every '|| true' the
-# caller wrapped it in, which Claude Code reports as a broken hook. Callers that
-# want a hard failure say so themselves.
-append_log() {
-  local project="$1"
-  local task="$2"
-  local kind="$3"
-  local text="$4"
-
-  text="$(oneline "$text")"
-  [[ -n "$text" ]] || { warn "nothing to log"; return 1; }
-
-  # One short line, one printf: O_APPEND makes this atomic, so parallel agents
-  # cannot interleave and capture never waits on a lock.
-  printf -- '- %s  %s  %s: %s\n' "$(entry_stamp)" "${task:-unknown}" "$kind" "$text" \
-    >> "$PROJECTS_DIR/$project/LOG.md" || { warn "could not append to LOG.md"; return 1; }
-}
-
-append_todo() {
-  local project="$1"
-  local task="$2"
-  local text="$3"
-  local id=""
-
-  text="$(oneline "$text")"
-  [[ -n "$text" ]] || { warn "nothing to capture"; return 1; }
-
-  id="$(new_todo_id "$text")"
-  printf -- '- [ ] (%s) %s — from %s, %s\n' \
-    "$id" "$text" "${task:-unknown}" "$(entry_stamp)" \
-    >> "$PROJECTS_DIR/$project/TODO.md" ||
-    { warn "could not append to TODO.md"; return 1; }
-
-  printf '%s\n' "$id"
-}
-
-append_history() {
-  local project="$1"
-  local event="$2"
-  local task="$3"
-  # Not 'repos': that name is the global array the worktree code fills.
-  local repos_csv="$4"
-  local ref="$5"
-  local note="$6"
-
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$(date +%Y-%m-%dT%H:%M:%S%z)" "$event" "$(oneline "$task")" \
-    "$(oneline "$repos_csv")" "$(oneline "$ref")" "$(oneline "$note")" \
-    >> "$PROJECTS_DIR/$project/history.tsv" || warn "could not append to history.tsv"
-}
-
-# 'role' is appended rather than inserted: project files written before masters
-# existed keep every field where project_agents already expects it, and their
-# rows read back as the task agents they were.
-AGENTS_HEADER=$'# timestamp\tevent\ttask\tsession\tpid\tpane\ttranscript\trole\treason'
-
 # Set from the hook payload, because the transcript path is the one field the
 # environment does not carry.
 HOOK_TRANSCRIPT=""
 HOOK_END_REASON=""
 
-# Records this session joining or leaving a project. One printf under O_APPEND,
-# for the same reason capture is: several sessions in one project come up at
-# once, and a session must never wait on a lock to start.
-#
-# The header is written here as well, so a project created before agents.tsv
-# existed grows one on first registration instead of needing a migration.
-append_agent() {
-  local project="$1"
-  local event="$2"
-  local task="$3"
-  local role="${4:-task}"
-  # Why a session ended, from the SessionEnd hook: 'prompt_input_exit' for an
-  # /exit, 'other' for a hangup. Empty on every other row.
-  local reason="${5:-}"
-  local file="$PROJECTS_DIR/$project/agents.tsv"
 
-  # No session id means this is not a Claude session — a bare shell running
-  # 'iwork --hook', or a harness that stopped exporting it. Nothing to register.
-  [[ -n "${CLAUDE_CODE_SESSION_ID:-}" ]] || return 1
 
-  # Appended, not written: two sessions registering at once must not be able to
-  # truncate a row the other just added. A duplicate header is skipped on read.
-  if [[ ! -f "$file" ]]; then
-    printf '%s\n' "$AGENTS_HEADER" >> "$file" 2>/dev/null ||
-      { warn "could not create agents.tsv"; return 1; }
-  fi
 
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$(date +%Y-%m-%dT%H:%M:%S%z)" "$event" "$(oneline "$task")" \
-    "$(oneline "$CLAUDE_CODE_SESSION_ID")" "$(oneline "${CLAUDE_PID:-}")" \
-    "$(oneline "${TMUX_PANE:-}")" "$(oneline "$HOOK_TRANSCRIPT")" \
-    "$(oneline "$role")" "$(oneline "$reason")" \
-    >> "$file" || { warn "could not append to agents.tsv"; return 1; }
-}
-
-flip_todo() {
-  local project="$1"
-  local id="$2"
-  local mark="$3"
-  local nth="${4:-}"
-  local file="$PROJECTS_DIR/$project/TODO.md"
-  local matches=()
-  local match=""
-  local target=0
-  local tmp=""
-  local line=""
-  local rest=""
-  local verb=""
-  local n=0
-
-  [[ -f "$file" ]] || die "no TODO.md in project '$project'"
-  validate_todo_id "$id"
-
-  while IFS= read -r match; do
-    [[ -n "$match" ]] && matches+=("$match")
-  done < <(grep -n "^- \[.\] ($id)" "$file" 2>/dev/null || true)
-
-  if (( ${#matches[@]} == 0 )); then
-    while IFS= read -r match; do
-      [[ -n "$match" ]] && matches+=("$match")
-    done < <(grep -n "^- \[.\] (${id}[0-9a-f]*)" "$file" 2>/dev/null || true)
-  fi
-
-  (( ${#matches[@]} > 0 )) || die "no todo with id '$id' in project '$project'"
-
-  if (( ${#matches[@]} > 1 )); then
-    case "$mark" in
-      x) verb="done" ;;
-      *) verb="drop" ;;
-    esac
-
-    # "Use the full id" was useless advice when the id already was full, so
-    # offer an index the user can actually act on.
-    if [[ -z "$nth" ]]; then
-      echo "id '$id' matches ${#matches[@]} todos:" >&2
-      for match in "${matches[@]}"; do
-        n=$((n + 1))
-        printf '  %s. %s\n' "$n" "${match#*:}" >&2
-      done
-      die "pick one with: iwork $verb $id --nth <1-${#matches[@]}>"
-    fi
-
-    [[ "$nth" =~ ^[1-9][0-9]*$ ]] || die "--nth needs a number from 1 to ${#matches[@]}"
-    (( nth <= ${#matches[@]} )) || die "--nth $nth is out of range (1-${#matches[@]})"
-    target="${matches[$((nth - 1))]%%:*}"
-  else
-    [[ -z "$nth" ]] || die "--nth only applies when an id matches more than one todo"
-    target="${matches[0]%%:*}"
-  fi
-
-  n=0
-
-  project_lock "$project" || die "project '$project' is locked; nothing was changed"
-
-  tmp="$file.iwork.$$"
-  : > "$tmp" || { project_unlock; die "could not write $tmp"; }
-
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    n=$((n + 1))
-    if (( n == target )); then
-      rest="${line#*\]}"
-      printf -- '- [%s]%s\n' "$mark" "$rest" >> "$tmp"
-    else
-      printf '%s\n' "$line" >> "$tmp"
-    fi
-  done < "$file"
-
-  if ! mv "$tmp" "$file" 2>/dev/null; then
-    rm -f "$tmp"
-    project_unlock
-    die "could not update $file"
-  fi
-
-  project_unlock
-}
-
-project_tasks_live() {
-  local project="$1"
-  local folder=""
-
-  while IFS= read -r folder; do
-    [[ -n "$folder" ]] || continue
-    [[ "$(task_project_name "$folder" || true)" == "$project" ]] && printf '%s\n' "$folder"
-  done < <(list_worktree_folders)
-
-  # A while loop exits with the status of the last command in its body, and that
-  # last command is a test that is false whenever the final task belongs to some
-  # other project. Under 'set -e' that killed any caller that assigned this to a
-  # variable, silently and with no output at all.
-  return 0
-}
-
-# Tasks known only from history.tsv: last event per task, in the order they
-# first appear, minus the ones that still exist on disk. A task deleted outside
-# iwork stops being live but must not stop being remembered.
-project_history_tasks() {
-  local project="$1"
-  local dir="$PROJECTS_DIR/$project"
-  local live=""
-  local folder=""
-
-  while IFS= read -r folder; do
-    [[ -n "$folder" ]] && live="$live $folder "
-  done < <(project_tasks_live "$project")
-
-  awk -F'\t' -v live="$live" '
-    /^#/ { next }
-    NF >= 5 && $3 != "" {
-      event[$3] = $2
-      ref[$3] = $5
-      if (!($3 in seen)) { seen[$3] = 1; order[++n] = $3 }
-    }
-    END {
-      for (i = 1; i <= n; i++) {
-        t = order[i]
-        if (index(live, " " t " ") > 0) continue
-        printf "%s\t%s\t%s\n", t, event[t], ref[t]
-      }
-    }
-  ' "$dir/history.tsv" 2>/dev/null
-}
 
 # Seconds since $1 was last written. GNU first: BSD stat rejects -c outright,
 # whereas GNU's -f means *filesystem* status and would answer '?' rather than
@@ -5104,360 +4212,16 @@ human_age() {
   fi
 }
 
-# The live agents of a project: the last row per session, minus the ones that
-# said they were leaving, minus the ones that died without saying so.
-#
-# Liveness is derived on every call rather than stored, for the same reason
-# project_show derives its task list — a registry that remembers who *was*
-# running starts lying the moment a pane is closed. 'kill -0' is the same tell
-# project_lock uses for a dead lock holder.
-#
-# Emits one record per live agent, fields separated by US (0x1f):
-#   task, session, pid, pane, transcript, role
-#
-# Not tab-separated, because tab is IFS *whitespace*: 'read' collapses runs of
-# it, so one empty column shifts every field after it. A row with no pid but a
-# pane read the pane as the pid, and 'kill -0 %3' then dropped a live agent from
-# the listing. US is not whitespace, so empty fields survive.
-project_agents() {
-  local project="$1"
-  local file="$PROJECTS_DIR/$project/agents.tsv"
-  local task="" session="" pid="" pane="" transcript="" role=""
 
-  [[ -f "$file" ]] || return 0
 
-  while IFS=$'\037' read -r task session pid pane transcript role; do
-    [[ -n "$session" ]] || continue
 
-    # A pid that cannot be signalled is a session that is gone. An empty pid is
-    # a row written before one was recorded, so trust its 'ended' event alone.
-    #
-    # Pids are reused, so this can in principle keep a dead session listed once
-    # something else inherits its number. That is why the pane is recorded too:
-    # it is what the caller matches against the live session list, which is
-    # authoritative in a way a file on disk cannot be.
-    if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
-      continue
-    fi
 
-    printf '%s\037%s\037%s\037%s\037%s\037%s\n' "$task" "$session" "$pid" "$pane" "$transcript" "${role:-task}"
-  done < <(awk -F'\t' '
-    /^#/ { next }
-    NF >= 4 && $4 != "" {
-      if (!($4 in seen)) { seen[$4] = 1; order[++n] = $4 }
-      event[$4] = $2; task[$4] = $3; pid[$4] = $5; pane[$4] = $6; trans[$4] = $7
-      role[$4] = ($8 == "" ? "task" : $8)
-    }
-    END {
-      OFS = "\037"
-      for (i = 1; i <= n; i++) {
-        s = order[i]
-        if (event[s] == "ended") continue
-        print task[s], s, pid[s], pane[s], trans[s], role[s]
-      }
-    }
-  ' "$file" 2>/dev/null)
-}
 
-project_agents_show() {
-  local project="$1"
-  local task="" session="" pid="" pane="" transcript="" role=""
-  local found="" age="" last="" label=""
 
-  echo "Agents (live) in project '$project':"
 
-  # Grouped by task, because "who is working on what" is the question this
-  # answers; a task with two agents should name itself once. The master has no
-  # task, so it is grouped under its role instead of under a blank line.
-  while IFS=$'\037' read -r task session pid pane transcript role; do
-    [[ -n "$session" ]] || continue
-    found=1
 
-    if [[ "$role" == "master" ]]; then
-      label="(master)"
-    else
-      label="${task:-(no task)}"
-    fi
 
-    if [[ "$label" != "$last" ]]; then
-      printf '  %s\n' "$label"
-      last="$label"
-    fi
 
-    printf '    session %s' "$session"
-    [[ -n "$pid" ]] && printf '  pid %s' "$pid"
-    [[ -n "$pane" ]] && printf '  tmux pane %s' "$pane"
-    printf '\n'
-
-    if [[ -n "$transcript" ]] && age="$(file_age_seconds "$transcript")"; then
-      printf '    last active %s ago\n' "$(human_age "$age")"
-    fi
-  done < <(project_agents "$project" | sort -t $'\037' -k6,6 -k1,1 -s)
-
-  if [[ -z "$found" ]]; then
-    echo "  (none)"
-    return 0
-  fi
-
-  echo ""
-  echo "  A session is addressed by the name its own harness gives it, not by the"
-  echo "  session id above. Match the tmux pane against your list of live sessions"
-  echo "  to find the name, then message that."
-}
-
-# Minimal JSON string escaping. oneline() strips CR, LF and tab from everything
-# that reaches agents.tsv, so the backslash and the quote are the only
-# characters left that can break a string. No dependency: a consumer's jq must
-# not become iwork's.
-json_string() {
-  local text="$1"
-
-  text="${text//\\/\\\\}"
-  text="${text//\"/\\\"}"
-  printf '"%s"' "$text"
-}
-
-# JSON has no "empty means absent" convention, and a caller testing for a pane
-# should not have to know that "" means there is none.
-json_string_or_null() {
-  [[ -n "$1" ]] || { printf 'null'; return 0; }
-  json_string "$1"
-}
-
-json_number_or_null() {
-  [[ "$1" =~ ^[0-9]+$ ]] || { printf 'null'; return 0; }
-  printf '%s' "$1"
-}
-
-# The machine-readable counterpart to project_agents_show: same rows, same
-# order, but a caller can join on them instead of reading them.
-#
-# api_version is here for the reason an out-of-process consumer always needs
-# one — to detect skew rather than guess at it.
-project_agents_json() {
-  local project="$1"
-  local task="" session="" pid="" pane="" transcript="" role=""
-  local first=1
-  local age=""
-
-  printf '{\n'
-  printf '  "api_version": 1,\n'
-  printf '  "project": %s,\n' "$(json_string "$project")"
-  printf '  "agents": [\n'
-
-  while IFS=$'\037' read -r task session pid pane transcript role; do
-    [[ -n "$session" ]] || continue
-    (( first )) || printf ',\n'
-    first=0
-
-    age=""
-    [[ -n "$transcript" ]] && age="$(file_age_seconds "$transcript" 2>/dev/null || true)"
-
-    printf '    {"task": %s, "role": %s, "session": %s, "pid": %s, "pane": %s, "transcript": %s, "last_active_seconds": %s}' \
-      "$(json_string_or_null "$task")" \
-      "$(json_string "${role:-task}")" \
-      "$(json_string "$session")" \
-      "$(json_number_or_null "$pid")" \
-      "$(json_string_or_null "$pane")" \
-      "$(json_string_or_null "$transcript")" \
-      "$(json_number_or_null "$age")"
-  done < <(project_agents "$project" | sort -t $'\037' -k6,6 -k1,1 -s)
-
-  (( first )) || printf '\n'
-  printf '  ]\n}\n'
-}
-
-# Columns: task, role, session, pid, pane, transcript, last_active_seconds.
-# No header, because this is the form that goes through cut, awk and fzf. Tab is
-# safe here in a way it is not for 'read': those three do not collapse runs of
-# it, so an empty column stays a column.
-project_agents_tsv() {
-  local project="$1"
-  local task="" session="" pid="" pane="" transcript="" role=""
-  local age=""
-
-  while IFS=$'\037' read -r task session pid pane transcript role; do
-    [[ -n "$session" ]] || continue
-
-    age=""
-    [[ -n "$transcript" ]] && age="$(file_age_seconds "$transcript" 2>/dev/null || true)"
-
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$task" "${role:-task}" "$session" "$pid" "$pane" "$transcript" "$age"
-  done < <(project_agents "$project" | sort -t $'\037' -k6,6 -k1,1 -s)
-}
-
-project_show() {
-  local project="$1"
-  local dir="$PROJECTS_DIR/$project"
-  local goal=""
-  local line=""
-  local status=""
-  local detail=""
-  local agent_tasks=""
-  local agents=0
-  local found=""
-  local total=0
-  local since=0
-
-  goal="$(project_goal "$project")"
-
-  echo "Project: $project"
-  echo "  $dir"
-  if [[ -n "$goal" ]]; then
-    echo ""
-    echo "  $goal"
-  fi
-
-  echo ""
-  if project_agents "$project" | awk -F'\037' '$6 == "master" { found = 1 } END { exit !found }'; then
-    echo "Master: live"
-  else
-    echo "Master: not running"
-  fi
-
-  echo ""
-  echo "Tasks (live):"
-  found=""
-  # Field 1 is the task; a master's is empty, so it counts against no task.
-  agent_tasks="$(project_agents "$project" | cut -d $'\037' -f1 || true)"
-  while IFS= read -r line; do
-    [[ -n "$line" ]] || continue
-    found=1
-    status=""
-    tmux_enabled && status="$(task_status "$line")"
-    agents="$(printf '%s\n' "$agent_tasks" | awk -v t="$line" '$0 == t { n++ } END { print n + 0 }')"
-    detail="$status"
-    if (( agents == 1 )); then
-      detail="${detail:+$detail  }1 agent"
-    elif (( agents > 1 )); then
-      detail="${detail:+$detail  }$agents agents"
-    fi
-    if [[ -n "$detail" ]]; then
-      printf '  %s  %s\n' "$line" "$detail"
-    else
-      printf '  %s\n' "$line"
-    fi
-  done < <(project_tasks_live "$project")
-  [[ -n "$found" ]] || echo "  (none)"
-
-  echo ""
-  echo "Open todos:"
-  found=""
-  while IFS= read -r line; do
-    [[ -n "$line" ]] || continue
-    found=1
-    printf '  %s\n' "${line#- \[ \] }"
-  done < <(grep '^- \[ \] ' "$dir/TODO.md" 2>/dev/null || true)
-  [[ -n "$found" ]] || echo "  (none)"
-
-  total="$(grep -c '^- ' "$dir/LOG.md" 2>/dev/null || true)"
-  total="${total:-0}"
-  echo ""
-  if (( total > SHOW_LOG_LINES )); then
-    echo "Log (last $SHOW_LOG_LINES of $total):"
-  else
-    echo "Log:"
-  fi
-  found=""
-  while IFS= read -r line; do
-    [[ -n "$line" ]] || continue
-    found=1
-    printf '  %s\n' "${line#- }"
-  done < <(grep '^- ' "$dir/LOG.md" 2>/dev/null | tail -n "$SHOW_LOG_LINES" || true)
-  [[ -n "$found" ]] || echo "  (nothing recorded yet)"
-
-  echo ""
-  echo "Past tasks:"
-  found=""
-  while IFS=$'\t' read -r line status rest; do
-    [[ -n "$line" ]] || continue
-    found=1
-    printf '  %s  %s  %s\n' "$line" "$status" "$rest"
-  done < <(project_history_tasks "$project" | tail -n "$SHOW_LOG_LINES")
-  [[ -n "$found" ]] || echo "  (none yet)"
-  echo "  full history: $dir/history.tsv"
-
-  # Entries since the last checkpoint. Without a nudge, a long project quietly
-  # pushes its early decisions out of the window this command prints.
-  since="$(awk '/^- .*checkpoint:/ { n = 0; next } /^- / { n++ } END { print n + 0 }' \
-    "$dir/LOG.md" 2>/dev/null || true)"
-  since="${since:-0}"
-  if (( since > CHECKPOINT_NUDGE_AFTER )); then
-    echo ""
-    echo "  Note: $since log entries since the last checkpoint. Consider condensing"
-    echo "  the older ones into PROJECT.md's 'Where we are' so they stay visible here."
-  fi
-}
-
-# The read counterpart to project_grep. Without it an agent that is told not to
-# touch .project/ has no way to open a file grep just pointed it at.
-project_cat() {
-  local project="$1"
-  local rel="$2"
-  local target=""
-
-  [[ -n "$rel" ]] || die "usage: iwork project cat <path-inside-the-project>"
-
-  # /$rel/ makes both leading-slash and any '..' component a single glob test,
-  # without rejecting an innocent name like 'v1..2.md'.
-  case "/$rel/" in
-    *//*|*/../*)
-      die "path must be relative to the project directory and must not contain '..': $rel"
-      ;;
-  esac
-
-  target="$PROJECTS_DIR/$project/$rel"
-  [[ -f "$target" ]] || die "no such file in project '$project': $rel"
-
-  # The '..' test above is not containment on its own: a symlink inside the
-  # project reaches outside without one — as a directory (notes/etc -> /etc) or
-  # as the file itself (notes/x.md -> /elsewhere). Follow the chain, then check
-  # where it actually landed.
-  local resolved="$target"
-  local link=""
-  local hops=0
-  local dir_real=""
-  local project_real=""
-
-  while [[ -L "$resolved" ]]; do
-    hops=$((hops + 1))
-    (( hops <= 32 )) || die "too many symlinks resolving '$rel' in project '$project'"
-    link="$(readlink "$resolved")" || die "cannot resolve '$rel' in project '$project'"
-    case "$link" in
-      /*) resolved="$link" ;;
-      *) resolved="$(dirname "$resolved")/$link" ;;
-    esac
-  done
-
-  dir_real="$(cd "$(dirname "$resolved")" 2>/dev/null && pwd -P)" ||
-    die "cannot resolve '$rel' in project '$project'"
-  project_real="$(cd "$PROJECTS_DIR/$project" && pwd -P)"
-
-  case "$dir_real/" in
-    "$project_real"/*) ;;
-    *) die "'$rel' resolves outside project '$project' (via a symlink); refusing" ;;
-  esac
-
-  cat "$resolved"
-}
-
-project_grep() {
-  local project="$1"
-  local dir="$PROJECTS_DIR/$project"
-
-  shift
-  (( $# > 0 )) || die "usage: iwork project grep <pattern> [ripgrep-args...]"
-
-  # cd into the real directory rather than going through the task's .project
-  # link: that link is both hidden and a symlink, so recursive search from a
-  # task root skips it twice over. This is the whole reason this verb exists.
-  if command -v rg >/dev/null 2>&1; then
-    ( cd "$dir" && rg --hidden --glob '!.lock' --glob '!.git' -n -- "$@" . )
-  else
-    ( cd "$dir" && grep -RIn --exclude-dir=.lock --exclude-dir=.git -- "$@" . )
-  fi
-}
 
 # Environment for the panes iwork creates, most of which it then types a
 # command into. oh-my-zsh asks "Would you like to update? [Y/n]" at shell start,
@@ -6093,7 +4857,7 @@ list_live_agents() {
     [[ -n "$project" ]] || continue
     window_id="$(find_master_window "$project")" || continue
     emit_live_agent "$window_id" "$(window_name_of "$window_id")" "master of '$project'" "$project"
-  done < <(list_projects)
+  done < <(list_projects "" local)
 }
 
 emit_live_agent() {
@@ -6306,8 +5070,8 @@ open_repo_window() {
 # Syncs run from a tmux hook in the background, so two session switches in a
 # row start two at once -- and both would see the same repo missing and open it
 # twice. The lock sits next to the server's socket, which makes it one per tmux
-# server. Same shape as project_lock, without the EXIT trap: a sync is short and
-# runs inside commands that may hold a project lock of their own.
+# server. No EXIT trap: a sync is short, and a lock its dead holder left behind
+# is taken over by pid.
 REPOS_LOCK_DIR=""
 
 repos_lock() {
@@ -6611,7 +5375,7 @@ resurrect_session_project() {
     [[ "$(project_session_name "$project")" == "$base" ]] || continue
     printf '%s\n' "$project"
     return 0
-  done < <(list_projects)
+  done < <(list_projects "" local)
 
   return 1
 }
@@ -6829,24 +5593,6 @@ resurrect_find_master() {
   printf '%s\n' "${line%% *}"
 }
 
-# Whether a project's master should come back after its window died: it has
-# had one, and the last master row is not an 'ended' whose reason says
-# someone closed it (/exit, logout). A hangup ends a session too, with reason
-# 'other'; rows written before reasons were recorded have none, and count as a
-# hangup, since that is what a dead server leaves behind.
-project_master_wanted() {
-  local file="$PROJECTS_DIR/$1/agents.tsv"
-
-  [[ -f "$file" ]] || return 1
-  awk -F'\t' '
-    /^#/ { next }
-    $8 == "master" { seen = 1; event = $2; reason = $9 }
-    END {
-      if (!seen) exit 1
-      if (event == "ended" && (reason == "prompt_input_exit" || reason == "logout")) exit 1
-      exit 0
-    }' "$file"
-}
 
 # A dead server takes every master window with it, and resurrect used to bring
 # back only masters whose window had survived, i.e. none, after the one event
@@ -6903,7 +5649,7 @@ resurrect_projects() {
     fi
 
     [[ -n "$RESURRECT_DRY" ]] || gather_project_tasks "$project"
-  done < <(list_projects)
+  done < <(list_projects "" local)
 }
 
 # Sections are collected before they are printed so a heading only appears when
@@ -7058,211 +5804,16 @@ HOOK_TASK=""
 HOOK_PROJECT=""
 HOOK_ROLE=""
 
-# Which task and project the hook fired in, from its working directory. Silent
-# and non-fatal throughout: a hook must never break a session, so every path out
-# of here is a plain 'return 1' that the callers treat as "nothing to do".
-hook_project_context() {
-  HOOK_TASK=""
-  HOOK_PROJECT=""
-  HOOK_ROLE=""
 
-  [[ -n "$TASKS_DIR" && -n "$PROJECTS_DIR" ]] || return 1
 
-  HOOK_TASK="$(task_root_from_cwd 2>/dev/null || true)"
-
-  # Standing in the project rather than in one of its tasks is the master.
-  # Requiring a task here left every project-memory hook dead in the one session
-  # that is entirely about project memory.
-  if [[ -z "$HOOK_TASK" ]]; then
-    HOOK_PROJECT="$(project_root_from_cwd 2>/dev/null || true)"
-    [[ -n "$HOOK_PROJECT" ]] || return 1
-    HOOK_ROLE="master"
-  else
-    HOOK_PROJECT="$(task_project_name "$HOOK_TASK" 2>/dev/null || true)"
-    [[ -n "$HOOK_PROJECT" ]] || return 1
-    HOOK_ROLE="task"
-  fi
-
-  project_exists "$HOOK_PROJECT" || return 1
-  return 0
-}
-
-# The master's role is defined here rather than in a CLAUDE.md next to
-# PROJECT.md. A file would have to be named CLAUDE.md to be loaded at all, and
-# link_task_project symlinks this directory into every task as '.project' — so a
-# task agent that opened it would inherit instructions telling it to spawn tasks.
-# Delivering the role through the hook removes that path instead of mitigating
-# it, and leaves nothing hand-edited for 'project delete' to take with it.
-hook_master_brief() {
-  echo "iwork: you are the master session for project '$HOOK_PROJECT'."
-  echo ""
-  project_show "$HOOK_PROJECT" 2>/dev/null || true
-  echo ""
-  echo "Your job is the project, not any one task in it: what the tasks should be,"
-  echo "what order they stack in, when one is far enough along that the next can"
-  echo "branch off it, and whether two of them are converging on the same code."
-  echo "You do not write the code. Everything you do to a task goes through iwork."
-  echo ""
-  echo "Yours to run:"
-  echo "  iwork <branch> -r <repo...> [--from <task|branch>] [-m '<first prompt>']"
-  echo "      Spawn a task. The project and --detach are filled in for you here,"
-  echo "      so it lands in a window of this session — right after yours, since"
-  echo "      you are its first window — without moving you off your own."
-  echo "  iwork add-repo <task> -r <repo...>   widen a task that is already running"
-  echo "  iwork list                           every task, with its agent's state"
-  echo "  iwork project agents                 who is live, and in which task"
-  echo "  iwork project show|grep|cat          the shared memory"
-  echo "  iwork decided \"...\"  iwork todo \"...\"   record as you go"
-  echo "  iwork cull <task...>                 tear down tasks you are done with"
-  echo "      Only the ones git can give back: it refuses anything with"
-  echo "      uncommitted changes, a file left at the task root, or an agent"
-  echo "      working in it, and names which. Branches are kept, so a culled"
-  echo "      task comes back with 'iwork <branch> --from <branch>'."
-  echo "      'iwork cull -n' lists every task with what would stop it."
-  echo ""
-  echo "Not yours: 'iwork project delete' destroys memory, and 'iwork rm -f'"
-  echo "drops uncommitted work in a window nobody is watching; both refuse to run"
-  echo "from here. Plain 'iwork rm <task>' does work, and stops on anything dirty"
-  echo "— cull is the same promise over several tasks at once. 'iwork park' is"
-  echo "the operator's."
-  echo ""
-  echo "Stacking is the reason this session exists. --from branches one task off"
-  echo "another, so a chain of PRs can be opened before the first of them merges."
-  echo "Nothing else knows that chain exists — you chose it — so write it down as"
-  echo "you build it: 'iwork decided \"B stacks on A; its PR targets A's branch\"'."
-  echo ""
-  echo "Reaching a task's agent — this is your own tooling, not iwork's:"
-  echo "  1. ListAgents gives every live session: the name it answers to, its"
-  echo "     state, and the tmux pane it occupies. 'idle' and 'waiting' both take"
-  echo "     a message; 'busy' takes it at the end of the current turn; 'shell'"
-  echo "     means that pane is not running an agent at all, so start one there"
-  echo "     instead of messaging it."
-  echo "  2. 'iwork project agents --json' gives the pane for each task here."
-  echo "  3. Pair the two on the pane — it is the only key that separates two"
-  echo "     agents working in the same task — then SendMessage to the name."
-  echo "  4. Run ListAgents again. That session should have flipped to working."
-  echo "     If it did not, the message did not land; do not assume it did."
-  echo ""
-  echo "Most agents are idle most of the time: one that has finished its turn is"
-  echo "waiting to be spoken to, and nothing but a message will start it again."
-  echo ""
-  echo "For a task with no session running, don't message — start one, with the"
-  echo "instruction as its first prompt:"
-  echo "  iwork --detach -m \"<what to do>\" claude <task>"
-  echo "  The -m goes before the subcommand. After it, it is passed to claude as"
-  echo "  a claude flag, which fails in a pane you are not watching."
-  echo ""
-  echo "Anything a task should still know after everyone has gone home belongs in"
-  echo "the project log, not in a message: 'iwork decided', 'iwork todo'. That is"
-  echo "what every session reads on the way in."
-}
-
-# Stdout becomes context, so the agent starts already knowing the project state
-# instead of having to decide to go and look.
-hook_session_start() {
-  hook_project_context || return 0
-
-  # Registered before the brief is printed, so this session appears in the very
-  # list it is about to read rather than one session behind.
-  append_agent "$HOOK_PROJECT" registered "$HOOK_TASK" "$HOOK_ROLE" 2>/dev/null || true
-
-  if [[ "$HOOK_ROLE" == "master" ]]; then
-    hook_master_brief
-    return 0
-  fi
-
-  echo "iwork: this task belongs to project '$HOOK_PROJECT'. Its shared memory:"
-  echo ""
-  project_show "$HOOK_PROJECT" 2>/dev/null || true
-  echo ""
-  echo "Read it with 'iwork project show|grep|cat' rather than opening the files"
-  echo "under .project/ — and never write to them by hand, because agents in"
-  echo "sibling tasks are appending to the same files right now. Record as you go:"
-  echo "  iwork decided \"<what you settled and why>\""
-  echo "  iwork todo \"<needs doing, but not in this PR>\""
-  echo "This project may have a master session running it, named after the"
-  echo "project. It can message you directly. To tell it something it should act"
-  echo "on now — you are blocked, or the base you build on moved — find it with"
-  echo "ListAgents and SendMessage it. Anything it merely needs to know before it"
-  echo "plans the next task goes in the log: 'iwork decided', 'iwork todo'."
-  echo "'iwork project -h' lists every command that is yours. Task management"
-  echo "(rm, park, add-repo) is the operator's — do not run it uninvited."
-}
 
 # SessionStart and UserPromptSubmit both put plain stdout in front of the model,
 # so a queued message can simply be printed there.
 
-# The counterpart to the registration above. Nothing is printed: a session that
-# is ending has nobody left to read it.
-hook_session_end() {
-  hook_project_context || return 0
 
-  append_agent "$HOOK_PROJECT" ended "$HOOK_TASK" "$HOOK_ROLE" "$HOOK_END_REASON" 2>/dev/null || true
-}
 
-# Fires exactly when the reasoning is about to be dropped, which is the one
-# moment a reminder to write it down is unambiguously worth its noise.
-hook_pre_compact() {
-  hook_project_context || return 0
 
-  echo "iwork: this context is about to be compacted. Anything you worked out in"
-  echo "project '$HOOK_PROJECT' that is not in the log yet will be lost with it."
-  echo "  iwork decided \"<what you settled and why>\""
-  echo "  iwork todo \"<needs doing, but not in this PR>\""
-  echo "Nothing worth keeping? Then record nothing — a padded log is worse."
-}
 
-# A PR URL is a fact, not a judgement call, so it does not need the agent to
-# remember anything.
-# Reads the Bash command and its output as separate fields. A substring test over
-# the whole payload matched 'gh pr create' appearing in tool OUTPUT — so
-# 'grep -rn "gh pr create" docs/' logged whatever PR link happened to be in the
-# match, writing false history into an append-only file.
-hook_pr_url_from_payload() {
-  command -v python3 >/dev/null 2>&1 || return 1
-
-  python3 -c '
-import json, re, sys
-
-try:
-    d = json.load(sys.stdin)
-except Exception:
-    sys.exit(1)
-
-cmd = (d.get("tool_input") or {}).get("command") or ""
-# Only an actual invocation counts, not a mention of one. Allow a leading cd/&&
-# chain, which is how these commands are usually written.
-if not re.search(r"(^|[;&|]\s*)gh\s+pr\s+create(\s|$)", cmd):
-    sys.exit(1)
-
-resp = d.get("tool_response")
-if not isinstance(resp, str):
-    resp = json.dumps(resp) if resp is not None else ""
-
-m = re.search(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+", resp)
-if not m:
-    sys.exit(1)
-print(m.group(0))
-'
-}
-
-hook_post_tool_use() {
-  local input="$1"
-  local url=""
-
-  url="$(printf '%s' "$input" | hook_pr_url_from_payload 2>/dev/null || true)"
-  [[ -n "$url" ]] || return 0
-
-  hook_project_context || return 0
-
-  # The payload can be seen more than once; never log the same PR twice.
-  if grep -qF "$url" "$PROJECTS_DIR/$HOOK_PROJECT/LOG.md" 2>/dev/null; then
-    return 0
-  fi
-
-  append_log "$HOOK_PROJECT" "$HOOK_TASK" shipped "$url" 2>/dev/null || return 0
-  echo "iwork: recorded $url in project '$HOOK_PROJECT'"
-}
 
 # The session list (prefix + s, switch-client, list-sessions) shows session
 # names and nothing else, so a marker that lives only on windows never reaches
@@ -7329,6 +5880,11 @@ handle_claude_hook() {
   local input=""
   local event=""
 
+  # A hook runs on every prompt; a server that is down must cost seconds at
+  # most, never the session.
+  SERVER_TIMEOUT=2
+  SERVER_FAIL_FAST=1
+
   input="$(cat 2>/dev/null || true)"
   event="$(printf '%s' "$input" |
     sed -n 's/.*"hook_event_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' |
@@ -7366,7 +5922,9 @@ handle_claude_hook() {
       ;;
   esac
 
+  # tmux first: it is local and instant, the server report is neither.
   mark_task_window "$event" || true
+  hook_agent_state "$event" || true
   exit 0
 }
 
@@ -7423,7 +5981,7 @@ run_init() {
     echo '#                             # names too (UNSTABLE: see iwork -h)'
     echo '# IWORK_MASTER_REMOTE_CONTROL=off  # on = masters start with Claude'
     echo '#                                  # Remote Control (see iwork -h)'
-    echo '# IWORK_CONTEXT_TEMPLATE="$HOME/.config/iwork/task-context.md.tmpl"'
+    echo '# IWORK_SERVER_URL="http://127.0.0.1:7420"'
   } > "$IWORK_CONFIG_FILE" || die "could not write $IWORK_CONFIG_FILE"
 
   echo "Wrote $IWORK_CONFIG_FILE"
@@ -7445,6 +6003,8 @@ start_master() {
   local project="$1"
   local dir="$PROJECTS_DIR/$project"
 
+  project_lookup "$project" || die "no such project: $project"
+  ensure_project_workspace "$PROJECT_NAME" "$PROJECT_ID"
   [[ -d "$dir" ]] || die "no such project: $project"
 
   # The role is delivered by the SessionStart hook and by nothing else, so
@@ -7503,6 +6063,8 @@ events = [
     ("SessionEnd", None),
     ("PreCompact", None),
     ("PostToolUse", "Bash"),
+    # A file written outside every worktree is pointed out as it happens.
+    ("PostToolUse", "Write|Edit|MultiEdit"),
 ]
 
 data = {}
@@ -7525,7 +6087,7 @@ to_add = []
 for ev, matcher in events:
     entries = hooks.setdefault(ev, [])
     present = any(
-        h.get("command") == cmd
+        h.get("command") == cmd and entry.get("matcher") == matcher
         for entry in entries
         for h in entry.get("hooks", [])
     )
@@ -7576,36 +6138,1677 @@ PY
 PROJECT_FLAG=""
 BRANCH_FLAG=""
 
-# Scoped help, so an agent has somewhere to discover its own verbs without
-# reading the full 'iwork -h', which is mostly operator material and advertises
-# 'rm -f'. The three groups are the point: they say which commands are whose.
+
+
+
+
+
+
+
+
+
+# iworkd is looked for where 'iwork server build' puts it, next to this script,
+# unless IWORK_SERVER_BIN or PATH says otherwise.
+server_bin() {
+  local candidate=""
+
+  if [[ -n "$IWORK_SERVER_BIN" ]]; then
+    [[ -x "$IWORK_SERVER_BIN" ]] || return 1
+    printf '%s\n' "$IWORK_SERVER_BIN"
+    return 0
+  fi
+  if command -v iworkd >/dev/null 2>&1; then
+    command -v iworkd
+    return 0
+  fi
+  candidate="$(dirname "$(resolve_symlinks "$SELF_PATH")")/server/iworkd"
+  [[ -x "$candidate" ]] || return 1
+  printf '%s\n' "$candidate"
+}
+
+require_server_bin() {
+  server_bin || die "iworkd is not built. Run 'iwork server build' (needs Go), or point IWORK_SERVER_BIN at it"
+}
+
+# 'server start' runs a server on this machine only, so the URL has to name it.
+server_listen_addr() {
+  local hostport="${IWORK_SERVER_URL#*://}"
+
+  case "$hostport" in
+    127.0.0.1:*|localhost:*|\[::1\]:*) printf '%s\n' "$hostport" ;;
+    *) return 1 ;;
+  esac
+}
+
+
+
+
+
+
+# Everything a project or task knows lives in the iwork server, one iworkd per
+# machine; this CLI talks only to its own. What stays on disk is what has to:
+# the worktrees, a .iwork/ marker in each task folder and project workspace
+# naming the ids the server knows them by, and the CLAUDE.md / AGENTS.md the
+# server renders for the agents that run there.
+
+# The token goes in through a curl config on a file descriptor, never argv,
+# where every other user's 'ps' could read it. -q goes first or ~/.curlrc still
+# applies, and a proxy must never see a call to this machine.
+server_curl() {
+  local opts=(-q -g)
+
+  server_listen_addr >/dev/null && opts+=(--noproxy '*')
+  if [[ -n "$IWORK_SERVER_TOKEN" ]]; then
+    curl "${opts[@]}" -K <(printf 'header = "Authorization: Bearer %s"\n' "$IWORK_SERVER_TOKEN") "$@"
+  else
+    curl "${opts[@]}" "$@"
+  fi
+}
+
+# Percent-encodes everything but unreserved characters and '/', byte by byte.
+urlencode() {
+  local LC_ALL=C
+  local s="$1"
+  local out=""
+  local c=""
+  local i=0
+
+  for (( i = 0; i < ${#s}; i++ )); do
+    c="${s:i:1}"
+    case "$c" in
+      [A-Za-z0-9._~/-]) out+="$c" ;;
+      # Masked: bash 3.2 sign-extends a high byte, printing %FFFFFFFFFFFFFFC3.
+      *) out+="$(printf '%%%02X' "$(( $(printf '%d' "'$c") & 255 ))")" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+SERVER_STATUS=""
+SERVER_BODY=""
+# Set in hooks: once the server has failed to answer, later requests in the
+# same run fail at once instead of each waiting out its own timeout.
+SERVER_FAIL_FAST=""
+SERVER_WAS_DOWN=""
+SERVER_AUTOSTARTED=""
+SERVER_CURL_RC=""
+# Documents can be large; everything else should answer at once.
+SERVER_DOC_TIMEOUT=120
+
+# One request to iworkd. The body is left in SERVER_BODY and the HTTP status in
+# SERVER_STATUS ("000" when nothing answered); non-zero unless it is 2xx. With
+# SERVER_OUT set, a 2xx body is written to that file instead, byte for byte —
+# command substitution would drop NULs and trailing newlines.
+#
+# Globals rather than stdout because a caller needs both the status and the
+# message, and a $(...) would lose them in its subshell.
+# Only a refused connection (curl exit 7) starts the server and tries again: the
+# request cannot have been delivered, so a POST is never sent twice.
+server_request() {
+  server_request_once "$@" && return 0
+  [[ "$SERVER_CURL_RC" == "7" ]] && server_autostart || return 1
+  SERVER_WAS_DOWN=""
+  server_request_once "$@"
+}
+
+server_request_once() {
+  local method="$1"
+  local path="$2"
+  shift 2
+  local tmp=""
+  local rc=0
+
+  SERVER_STATUS="000"
+  SERVER_BODY=""
+  SERVER_CURL_RC=""
+
+  if ! command -v curl >/dev/null 2>&1; then
+    SERVER_BODY="curl is required: iwork talks to its server over HTTP"
+    return 1
+  fi
+  if [[ -n "$SERVER_FAIL_FAST" && -n "$SERVER_WAS_DOWN" ]]; then
+    SERVER_BODY="the iwork server at $IWORK_SERVER_URL did not answer"
+    return 1
+  fi
+
+  tmp="$(mktemp "${TMPDIR:-/tmp}/iwork-req.XXXXXX")" || { SERVER_BODY="could not create a temporary file"; return 1; }
+
+  SERVER_STATUS="$(server_curl -sS -o "$tmp" -w '%{http_code}' --connect-timeout 2 --max-time "$SERVER_TIMEOUT" \
+    -X "$method" -H "X-Iwork-Api: $IWORK_API_VERSION" -H "X-Iwork-Session: ${CLAUDE_CODE_SESSION_ID:-}" \
+    "$@" "$IWORK_SERVER_URL$path" 2>"$tmp.err")" || rc=$?
+  SERVER_CURL_RC="$rc"
+  [[ "$SERVER_STATUS" =~ ^[0-9]{3}$ ]] || SERVER_STATUS="000"
+
+  if (( rc != 0 )) || [[ "$SERVER_STATUS" == "000" ]]; then
+    SERVER_STATUS="000"
+    SERVER_WAS_DOWN=1
+    SERVER_BODY="cannot reach the iwork server at $IWORK_SERVER_URL ($(head -c 300 "$tmp.err" 2>/dev/null | tr '\n' ' ')). Start it with 'iwork server start'."
+    server_bin >/dev/null 2>&1 ||
+      SERVER_BODY="this iwork keeps its memory in the iwork server, which is not built on this machine yet. Build it with 'iwork server build' (needs Go), then move older projects in with 'iwork migrate' (docs/migrate.md)."
+  elif [[ "$SERVER_STATUS" == 2* && -n "${SERVER_OUT:-}" ]]; then
+    if [[ "$SERVER_OUT" == "/dev/stdout" ]]; then
+      cat "$tmp" || rc=1
+    else
+      mv -f "$tmp" "$SERVER_OUT" || rc=1
+    fi
+  else
+    SERVER_BODY="$(cat "$tmp")"
+  fi
+
+  rm -f "$tmp" "$tmp.err"
+  [[ "$SERVER_STATUS" == 2* ]] && (( rc == 0 ))
+}
+
+# A command that needs the server and finds it down starts it, when it is this
+# machine's to start. Never in a hook: those run on every prompt.
+server_autostart() {
+  [[ -z "$SERVER_FAIL_FAST" && -z "$SERVER_AUTOSTARTED" ]] || return 1
+  case "$IWORK_SERVER_AUTOSTART" in
+    off|0|no|false) return 1 ;;
+  esac
+  server_listen_addr >/dev/null || return 1
+  server_bin >/dev/null 2>&1 || return 1
+  SERVER_AUTOSTARTED=1
+  echo "iwork: starting this machine's server ('iwork server stop' stops it)" >&2
+  server_start >&2
+}
+
+# A form POST: each argument is one key=value, URL-encoded by curl.
+server_post() {
+  local path="$1"
+  shift
+  local form=()
+  local kv=""
+
+  for kv in "$@"; do
+    form+=(--data-urlencode "$kv")
+  done
+  server_request POST "$path" ${form[@]+"${form[@]}"}
+}
+
+# The last request failed for a reason other than "no such thing": the server
+# is down, wants a token, or speaks another API version. Saying "no such
+# project" then would send someone off to create one that exists.
+server_refused() {
+  [[ -n "$SERVER_STATUS" && "$SERVER_STATUS" != 2* && "$SERVER_STATUS" != "404" ]]
+}
+
+die_server() {
+  die "${1:+$1: }$SERVER_BODY"
+}
+
+field() {
+  printf '%s\n' "$1" | head -n 1 | cut -f "$2"
+}
+
+marker_get() {
+  local file="$1"
+  local key="$2"
+  local line=""
+
+  [[ -f "$file" ]] || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" == "$key="* ]]; then
+      printf '%s\n' "${line#*=}"
+      return 0
+    fi
+  done < "$file"
+  return 1
+}
+
+# write_marker <dir> <task|project> <task-id> <task> <project-id> <project>
+write_marker() {
+  local dir="$1"
+  local kind="$2"
+  local tmp="$dir/.iwork/$kind.tmp"
+  local name="$4"
+
+  [[ "$kind" == "project" ]] && name="$6"
+  mkdir -p "$dir/.iwork" || { warn "could not create $dir/.iwork"; return 1; }
+  {
+    printf '# iwork: this folder is %s %s. Written by iwork; do not edit.\n' "$kind" "$name"
+    if [[ -n "$3" ]]; then
+      printf 'IWORK_TASK_ID=%s\nIWORK_TASK=%s\n' "$3" "$4"
+    fi
+    if [[ -n "$5" ]]; then
+      printf 'IWORK_PROJECT_ID=%s\nIWORK_PROJECT=%s\n' "$5" "$6"
+    fi
+  } > "$tmp" || { warn "could not write $tmp"; return 1; }
+  mv -f "$tmp" "$dir/.iwork/$kind" || { warn "could not write $dir/.iwork/$kind"; return 1; }
+}
+
+# The folder of the task we are standing in: the nearest one up that holds
+# .iwork/task, else a direct child of TASKS_DIR (a folder older than markers).
+task_dir_from_cwd() {
+  local dir="$PWD"
+  local parent=""
+
+  while [[ -n "$dir" && "$dir" != "/" ]]; do
+    if [[ -f "$dir/.iwork/task" ]]; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+    dir="${dir%/*}"
+  done
+
+  [[ -n "$TASKS_DIR" && -d "$TASKS_DIR" ]] || return 1
+  dir="$PWD"
+  while [[ -n "$dir" && "$dir" != "/" ]]; do
+    parent="${dir%/*}"
+    [[ -n "$parent" ]] || parent="/"
+    if [[ -d "$parent" && "$parent" -ef "$TASKS_DIR" ]]; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+    dir="$parent"
+  done
+  return 1
+}
+
+task_root_from_cwd() {
+  local dir=""
+
+  dir="$(task_dir_from_cwd)" || return 1
+  printf '%s\n' "${dir##*/}"
+}
+
+project_dir_from_cwd() {
+  local dir="$PWD"
+
+  while [[ -n "$dir" && "$dir" != "/" ]]; do
+    if [[ -f "$dir/.iwork/project" ]]; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+    dir="${dir%/*}"
+  done
+  return 1
+}
+
+# The project workspace we are standing in, by its marker; prints the name.
+project_root_from_cwd() {
+  local dir=""
+
+  dir="$(project_dir_from_cwd)" || return 1
+  marker_get "$dir/.iwork/project" IWORK_PROJECT
+}
+
+task_marker() {
+  printf '%s\n' "$TASKS_DIR/$1/.iwork/task"
+}
+
+# The project a task folder belongs to, from its marker: no server call,
+# because tmux placement asks on every window move.
+task_project_name() {
+  marker_get "$(task_marker "$1")" IWORK_PROJECT
+}
+
+# The task's id: its marker's, else the server's live task of that name.
+task_id_of() {
+  local id=""
+
+  id="$(marker_get "$(task_marker "$1")" IWORK_TASK_ID || true)"
+  if [[ -n "$id" ]]; then
+    printf '%s\n' "$id"
+    return 0
+  fi
+  server_request GET "/api/tasks/$(urlencode "$1")" || return 1
+  [[ "$(field "$SERVER_BODY" 3)" == "active" ]] || return 1
+  field "$SERVER_BODY" 2
+}
+
+PROJECT_ID=""
+PROJECT_NAME=""
+
+# project_lookup <name|id>: sets PROJECT_ID and PROJECT_NAME. Not found is
+# status 1; anything else that goes wrong stops here with the server's word.
+project_lookup() {
+  PROJECT_ID=""
+  PROJECT_NAME=""
+  if server_request GET "/api/projects/$(urlencode "$1")"; then
+    PROJECT_ID="$(field "$SERVER_BODY" 1)"
+    PROJECT_NAME="$(field "$SERVER_BODY" 2)"
+    return 0
+  fi
+  server_refused && die_server
+  return 1
+}
+
+project_exists() {
+  project_lookup "$1"
+}
+
+# A project folder with a LOG.md and no marker was kept as files by an iwork
+# from before the server; it is not lost, just not moved in yet.
+legacy_project_hint() {
+  local name="$1"
+
+  if [[ -n "$PROJECTS_DIR" && -f "$PROJECTS_DIR/$name/LOG.md" && ! -f "$PROJECTS_DIR/$name/.iwork/project" ]]; then
+    die "project '$name' is still kept as files from before the iwork server.
+  Move it in with: iwork migrate"
+  fi
+}
+
+list_projects() {
+  local prefix="${1:-}"
+  local query="/api/projects"
+
+  [[ "${2:-}" == "local" ]] && query="/api/projects?server=self"
+  server_request GET "$query" || return 1
+  [[ -n "$SERVER_BODY" ]] || return 0
+  printf '%s\n' "$SERVER_BODY" | cut -f1 | awk -v p="$prefix" 'NF && index($0, p) == 1'
+}
+
+canonical_project_name() {
+  if project_lookup "$1"; then
+    printf '%s\n' "$PROJECT_NAME"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# A project's workspace on this machine: where its master runs and where
+# Claude Code files the master's memory. It holds a marker and the context
+# the server renders; the memory itself is in the server.
+ensure_project_workspace() {
+  local name="$1"
+  local id="$2"
+  local dir="$PROJECTS_DIR/$name"
+
+  require_projects_dir
+  mkdir -p "$dir" || die "could not create $dir"
+  # The marker only once the server has the workspace, so a failed registration
+  # is tried again next time instead of hiding behind a marker that says done.
+  if [[ "$(marker_get "$dir/.iwork/project" IWORK_PROJECT_ID 2>/dev/null || true)" != "$id" ]]; then
+    if server_post "/api/projects/$id/workspace" "path=$dir"; then
+      write_marker "$dir" project "" "" "$id" "$name" || die "could not write the marker in $dir"
+    else
+      warn "could not register the workspace: $SERVER_BODY"
+    fi
+  fi
+  write_project_context "$name" "$id"
+}
+
+create_project() {
+  local name="$1"
+
+  validate_project_name "$name"
+  require_projects_dir
+  assert_project_name_free "$name"
+  server_post /api/projects "name=$name" || die_server "could not create project '$name'"
+  PROJECT_ID="$(field "$SERVER_BODY" 1)"
+  PROJECT_NAME="$(field "$SERVER_BODY" 2)"
+  ensure_project_workspace "$PROJECT_NAME" "$PROJECT_ID"
+}
+
+# ensure_project <name>: the project exists afterwards, asking first if it has
+# to be created. Leaves PROJECT_ID and PROJECT_NAME set.
+ensure_project() {
+  local name="$1"
+
+  validate_project_name "$name"
+  require_projects_dir
+  if project_lookup "$name"; then
+    return 0
+  fi
+  legacy_project_hint "$name"
+  assert_project_name_free "$name"
+  confirm_new_project "$name" || die "aborted"
+  create_project "$name"
+  echo "Created project '$PROJECT_NAME' (id $PROJECT_ID)"
+}
+
+RESOLVED_PROJECT=""
+RESOLVED_PROJECT_ID=""
+RESOLVED_TASK=""
+RESOLVED_TASK_ID=""
+
+# resolve_scope [<project>]: what a command acts on. The task is the one whose
+# folder we stand in; the project is the one named, else that task's, else
+# the workspace we stand in, else IWORK_PROJECT. A task outside any project
+# leaves the project empty, which memory commands accept and project
+# commands refuse (resolve_project_context).
+resolve_scope() {
+  local explicit="${1:-}"
+  local dir=""
+  local file=""
+
+  require_config
+  RESOLVED_PROJECT=""
+  RESOLVED_PROJECT_ID=""
+  RESOLVED_TASK=""
+  RESOLVED_TASK_ID=""
+
+  if dir="$(task_dir_from_cwd)"; then
+    RESOLVED_TASK="${dir##*/}"
+    file="$dir/.iwork/task"
+    RESOLVED_TASK_ID="$(marker_get "$file" IWORK_TASK_ID || true)"
+  fi
+
+  if [[ -n "$explicit" ]]; then
+    validate_project_name "$explicit"
+    if ! project_lookup "$explicit"; then
+      legacy_project_hint "$explicit"
+      die "no such project: $explicit (see 'iwork project list')"
+    fi
+    RESOLVED_PROJECT="$PROJECT_NAME"
+    RESOLVED_PROJECT_ID="$PROJECT_ID"
+    # Naming another project from inside a task acts on that project alone.
+    if [[ -n "$RESOLVED_TASK_ID" && "$(marker_get "$file" IWORK_PROJECT_ID 2>/dev/null || true)" != "$PROJECT_ID" ]]; then
+      RESOLVED_TASK=""
+      RESOLVED_TASK_ID=""
+    fi
+    return 0
+  fi
+
+  if [[ -n "$RESOLVED_TASK" ]]; then
+    if [[ -z "$RESOLVED_TASK_ID" ]]; then
+      die "task '$RESOLVED_TASK' is not registered with the iwork server.
+  Register the tasks on this machine with: iwork migrate"
+    fi
+    RESOLVED_PROJECT_ID="$(marker_get "$file" IWORK_PROJECT_ID 2>/dev/null || true)"
+    RESOLVED_PROJECT="$(marker_get "$file" IWORK_PROJECT 2>/dev/null || true)"
+    return 0
+  fi
+
+  if dir="$(project_dir_from_cwd)"; then
+    RESOLVED_PROJECT_ID="$(marker_get "$dir/.iwork/project" IWORK_PROJECT_ID || true)"
+    RESOLVED_PROJECT="$(marker_get "$dir/.iwork/project" IWORK_PROJECT || true)"
+    return 0
+  fi
+
+  if [[ -n "${IWORK_PROJECT:-}" ]]; then
+    validate_project_name "$IWORK_PROJECT"
+    project_lookup "$IWORK_PROJECT" || die "no such project: $IWORK_PROJECT (from IWORK_PROJECT)"
+    RESOLVED_PROJECT="$PROJECT_NAME"
+    RESOLVED_PROJECT_ID="$PROJECT_ID"
+    return 0
+  fi
+
+  die "not inside an iwork task or project workspace; pass -p <project> or set IWORK_PROJECT"
+}
+
+resolve_project_context() {
+  resolve_scope "${1:-}"
+  if [[ -z "$RESOLVED_PROJECT_ID" ]]; then
+    die "task '$RESOLVED_TASK' is not in a project.
+  Attach it:  iwork project add <project> $RESOLVED_TASK
+  Or name one with -p <project>"
+  fi
+}
+
+# The form fields that name a scope: the task when there is one, the project
+# when there is one. The server checks they agree.
+SCOPE_ARGS=()
+scope_args() {
+  SCOPE_ARGS=()
+  [[ -z "$RESOLVED_TASK_ID" ]] || SCOPE_ARGS+=("task=$RESOLVED_TASK_ID")
+  [[ -z "$RESOLVED_PROJECT_ID" ]] || SCOPE_ARGS+=("project=$RESOLVED_PROJECT_ID")
+}
+
+scope_query() {
+  local q=""
+
+  [[ -z "$RESOLVED_TASK_ID" ]] || q="task=$RESOLVED_TASK_ID"
+  [[ -z "$RESOLVED_PROJECT_ID" ]] || q="${q:+$q&}project=$RESOLVED_PROJECT_ID"
+  printf '%s' "$q"
+}
+
+scope_label() {
+  if [[ -n "$RESOLVED_PROJECT" ]]; then
+    printf "project '%s'" "$RESOLVED_PROJECT"
+  else
+    printf "task '%s'" "$RESOLVED_TASK"
+  fi
+}
+
+# Writes the server-rendered context into a folder's CLAUDE.md and AGENTS.md,
+# inside a marked block so whatever else is in them stays. A file iwork wrote
+# before the server (it carries the old repos marker) is iwork's to replace.
+write_context_files() {
+  local dir="$1"
+  local content="$2"
+  local target=""
+
+  for target in "$dir/CLAUDE.md" "$dir/AGENTS.md"; do
+    if [[ -f "$target" ]] && ! context_file_is_legacy "$target"; then
+      replace_marked_block "$target" context "$content" || warn "could not update $target"
+    else
+      printf '<!-- iwork:context -->\n%s\n<!-- /iwork:context -->\n' "$content" > "$target" ||
+        warn "could not write $target"
+    fi
+  done
+}
+
+context_file_is_legacy() {
+  [[ -f "$1" ]] && grep -qF "<!-- iwork:repos -->" "$1" 2>/dev/null
+}
+
+write_task_context() {
+  local folder="$1"
+  local id=""
+
+  [[ -n "$IWORK_NO_CONTEXT" ]] && return 0
+  [[ -d "$TASKS_DIR/$folder" ]] || return 0
+  id="$(marker_get "$(task_marker "$folder")" IWORK_TASK_ID || true)"
+  [[ -n "$id" ]] || return 0
+  if ! server_request GET "/api/render/task-context?task=$id"; then
+    warn "could not render the context for '$folder': $SERVER_BODY"
+    return 0
+  fi
+  write_context_files "$TASKS_DIR/$folder" "$SERVER_BODY"
+}
+
+write_project_context() {
+  local name="$1"
+  local id="$2"
+
+  [[ -n "$IWORK_NO_CONTEXT" ]] && return 0
+  if ! server_request GET "/api/render/project-context?project=$id"; then
+    warn "could not render the context for project '$name': $SERVER_BODY"
+    return 0
+  fi
+  write_context_files "$PROJECTS_DIR/$name" "$SERVER_BODY"
+}
+
+# The repos a task folder holds, as repo=<name>:<branch> fields.
+task_repo_fields() {
+  local folder="$1"
+  local wt=""
+  local branch=""
+
+  while IFS= read -r wt; do
+    [[ -n "$wt" ]] || continue
+    branch="$(git -C "$wt" symbolic-ref --short -q HEAD 2>/dev/null || git -C "$wt" rev-parse --short HEAD 2>/dev/null || true)"
+    printf 'repo=%s:%s\n' "${wt##*/}" "$branch"
+  done < <(list_task_worktrees "$TASKS_DIR/$folder")
+}
+
+# Before anything is created: a live task of this name on any machine would
+# make the registration fail once the worktrees already exist.
+assert_task_name_free_on_server() {
+  local folder="$1"
+  local id=""
+  local where=""
+
+  if server_request GET "/api/tasks/$(urlencode "$folder")"; then
+    [[ "$(field "$SERVER_BODY" 3)" == "active" ]] || return 0
+    id="$(field "$SERVER_BODY" 2)"
+    where="$(field "$SERVER_BODY" 7)"
+    if [[ "$(field "$SERVER_BODY" 8)" == "$TASKS_DIR/$folder" ]] && task_is_on_this_machine "$folder"; then
+      [[ -d "$TASKS_DIR/$folder" ]] && return 0
+      # Its folder went while the server could not be told ('iwork rm' with
+      # the server down), so the row is closed now rather than refusing the name.
+      server_post "/api/tasks/$id/close" "reason=gone" || die_server "could not close the earlier task '$folder'"
+      return 0
+    fi
+    die "a live task named '$folder' already exists on $where; pick another branch name, or remove that one there"
+  fi
+  [[ "$SERVER_STATUS" == "404" ]] || die_server
+}
+
+task_is_on_this_machine() {
+  server_request GET "/api/tasks?status=active&server=self" || die_server
+  printf '%s\n' "$SERVER_BODY" | cut -f1 | grep -qxF -- "$1"
+}
+
+# register_task <folder> <branch> [<project-id> <project>]: the row
+# 'iwork <branch>' makes. From here on the task is its id, which its marker
+# and its agent carry.
+register_task() {
+  local folder="$1"
+  local branch="$2"
+  local project_id="${3:-}"
+  local project_name="${4:-}"
+  local fields=()
+  local f=""
+  local id=""
+
+  while IFS= read -r f; do
+    [[ -n "$f" ]] && fields+=("$f")
+  done < <(task_repo_fields "$folder")
+  if [[ -n "$BASE_SPEC" ]]; then
+    if [[ -d "$TASKS_DIR/$(task_name_from_arg "$BASE_SPEC")" ]]; then
+      fields+=("base_task=$(task_name_from_arg "$BASE_SPEC")")
+    else
+      fields+=("base_ref=$BASE_SPEC")
+    fi
+  fi
+  # Already registered (add-repo, or a re-run): its repos are what changed.
+  id="$(task_id_of "$folder" 2>/dev/null || true)"
+  if [[ -n "$id" ]]; then
+    if ! server_request GET "/api/tasks/$id"; then
+      warn "could not record the repos of '$folder' in iwork: $SERVER_BODY"
+      return 0
+    fi
+    local repo_fields=()
+    for f in ${fields[@]+"${fields[@]}"}; do
+      [[ "$f" == repo=* ]] && repo_fields+=("$f")
+    done
+    server_post "/api/tasks/$id/repos" ${repo_fields[@]+"${repo_fields[@]}"} || warn "could not record the repos in iwork: $SERVER_BODY"
+    refresh_task "$folder"
+    return 0
+  fi
+
+  [[ -z "$project_id" ]] || fields+=("project=$project_id")
+
+  server_post /api/tasks "name=$folder" "branch=$branch" "path=$TASKS_DIR/$folder" ${fields[@]+"${fields[@]}"} ||
+    die_server "could not register task '$folder' (its worktrees are in place; 'iwork rm $folder' removes them)"
+  id="$(field "$SERVER_BODY" 1)"
+  write_marker "$TASKS_DIR/$folder" task "$id" "$folder" "$project_id" "$project_name" ||
+    die "could not write the marker for '$folder'"
+  write_task_context "$folder"
+}
+
+# Rewrites a task's marker and context from the server, after anything that
+# changed what the task is: attach, detach, add-repo, rm -r.
+refresh_task() {
+  local folder="$1"
+  local id=""
+  local line=""
+
+  id="$(task_id_of "$folder")" || return 0
+  server_request GET "/api/tasks/$id" || return 0
+  line="$SERVER_BODY"
+  write_marker "$TASKS_DIR/$folder" task "$id" "$folder" "$(field "$line" 5)" "$(field "$line" 4)" || true
+  write_task_context "$folder"
+}
+
+attach_task_to_project() {
+  local task="$1"
+  local project="$2"
+  local already=""
+  local id=""
+
+  validate_worktree_folder_name "$task"
+  validate_project_name "$project"
+  [[ -d "$TASKS_DIR/$task" ]] || die "no such task: $task"
+  id="$(task_id_of "$task")" || die "task '$task' is not registered with the iwork server; run 'iwork migrate'"
+
+  already="$(task_project_name "$task" || true)"
+  # Refused before ensure_project, which would otherwise create the project it
+  # is refusing to attach to.
+  if [[ -n "$already" ]] &&
+     [[ "$(printf '%s' "$already" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]')" ]]; then
+    die "task '$task' is already attached to project '$already'; a task belongs to one project.
+  Detach it first:  iwork project rm $already $task"
+  fi
+  ensure_project "$project"
+
+  if [[ "$already" == "$PROJECT_NAME" ]]; then
+    echo "Task '$task' is already in project '$PROJECT_NAME' (context refreshed)"
+  else
+    server_post "/api/tasks/$id/attach" "to=$PROJECT_ID" || die_server "could not attach '$task'"
+    echo "Task '$task' joined project '$PROJECT_NAME'"
+  fi
+  refresh_task "$task"
+  move_task_window "$task" "$(project_session_name "$PROJECT_NAME")"
+}
+
+detach_task_from_project() {
+  local project="$1"
+  local task="$2"
+  local attached=""
+  local id=""
+
+  validate_worktree_folder_name "$task"
+  [[ -d "$TASKS_DIR/$task" ]] || die "no such task: $task"
+  attached="$(task_project_name "$task" || true)"
+  [[ -n "$attached" ]] || die "task '$task' is not attached to any project"
+  [[ "$attached" == "$project" ]] || die "task '$task' is attached to project '$attached', not '$project'"
+  id="$(task_id_of "$task")" || die "task '$task' is not registered with the iwork server"
+
+  server_post "/api/tasks/$id/detach" || die_server "could not detach '$task'"
+  refresh_task "$task"
+  echo "Detached '$task' from project '$project'. What it recorded stays with the project."
+  move_task_window "$task" "$TASKS_SESSION"
+}
+
+# Closes a task's row when its folder goes; what it recorded stays. cull sets
+# CLOSE_REASON to say it was the one removing it.
+CLOSE_REASON="removed"
+close_task() {
+  local folder="$1"
+  local id=""
+
+  id="$(task_id_of "$folder")" || return 0
+  if server_post "/api/tasks/$id/close" "reason=$CLOSE_REASON"; then
+    echo "  -> closed task '$folder' in iwork; what it recorded stays"
+  else
+    warn "could not close task '$folder' in iwork: $SERVER_BODY"
+  fi
+}
+
+# Live tasks of a project whose worktrees are on this machine: the ones tmux,
+# cull and resurrect can act on.
+project_tasks_live() {
+  local project="$1"
+
+  project_lookup "$project" || return 0
+  server_request GET "/api/tasks?project=$PROJECT_ID&status=active&server=self" || return 0
+  [[ -z "$SERVER_BODY" ]] || printf '%s\n' "$SERVER_BODY" | cut -f1
+  return 0
+}
+
+gather_project_tasks() {
+  local project="$1"
+  local target=""
+  local task=""
+
+  [[ -z "$IWORK_NO_TMUX" ]] || return 0
+  command -v tmux >/dev/null 2>&1 || return 0
+
+  target="$(project_session_name "$project")"
+
+  while IFS= read -r task; do
+    [[ -n "$task" ]] || continue
+    move_task_window "$task" "$target"
+  done < <(project_tasks_live "$project")
+}
+
+delete_project() {
+  local project="$1"
+  local force="$2"
+  local cascade="${3:-}"
+  local attached=""
+  local elsewhere=""
+  local task=""
+  local path=""
+  local session=""
+  local dirty=""
+  local id=""
+  local line=""
+
+  validate_project_name "$project"
+  project_lookup "$project" || die "no such project: $project"
+  project="$PROJECT_NAME"
+  id="$PROJECT_ID"
+
+  server_request GET "/api/tasks?project=$id&status=active" || die_server
+  # Not IFS=tab: tab is IFS whitespace, so read would drop an empty column.
+  while IFS= read -r line; do
+    IFS=$'\x1f' read -r task _ _ _ _ _ _ path <<< "${line//$'\t'/$'\x1f'}"
+    [[ -n "$task" ]] || continue
+    if [[ "$path" == "$TASKS_DIR/$task" ]]; then
+      attached="${attached:+$attached }$task"
+    else
+      elsewhere="${elsewhere:+$elsewhere }$task"
+    fi
+  done <<< "$SERVER_BODY"
+
+  if [[ -n "$elsewhere" ]]; then
+    die "project '$project' has live tasks on other machines: $elsewhere
+  Remove them there first."
+  fi
+  if [[ -n "$attached" && -z "$cascade" ]]; then
+    die "project '$project' still has tasks attached: $attached
+  Detach them, remove them, or pass -r to take them with the project."
+  fi
+  if [[ -z "$force" ]]; then
+    die "refusing to delete the memory for '$project'; re-run with -f if you mean it"
+  fi
+
+  echo "This deletes project '$project' from iwork, for every machine:"
+  echo "  its brief, log, todos, notes, handoffs, every task's brief and report,"
+  echo "  and its workspace $PROJECTS_DIR/$project"
+
+  if [[ -n "$attached" ]]; then
+    echo ""
+    echo "and these tasks, with every worktree in them:"
+    for task in $attached; do
+      if task_has_uncommitted "$task"; then
+        echo "  - $task  (HOLDS UNCOMMITTED WORK, which -f drops)"
+        dirty=1
+      else
+        echo "  - $task"
+      fi
+    done
+    echo ""
+    echo "Branches are kept, as always, so a task here comes back with"
+    echo "'iwork <branch> --from <branch>'. The project's memory does not."
+  fi
+
+  if [[ -z "$IWORK_NO_TMUX" ]] && command -v tmux >/dev/null 2>&1 &&
+     session="$(resolve_session_name "$(project_session_name "$project")")"; then
+    echo "  tmux session '$session', with the master running in it"
+  fi
+
+  if [[ -n "$dirty" ]]; then
+    confirm "Proceed, dropping that uncommitted work?" || die "aborted"
+  else
+    confirm "Proceed?" || die "aborted"
+  fi
+
+  if [[ -n "$attached" ]]; then
+    DEFERRED_KILL_HELD=1
+    for task in $attached; do
+      echo ""
+      remove_worktrees "$task" "$force"
+    done
+    DEFERRED_KILL_HELD=""
+    echo ""
+  fi
+
+  server_request DELETE "/api/projects/$id" || die_server "could not delete project '$project'"
+  rm -rf "${PROJECTS_DIR:?}/${project:?}" || warn "could not remove $PROJECTS_DIR/$project"
+  kill_project_tmux "$project"
+  echo "Deleted project '$project'"
+
+  run_deferred_kill
+}
+
+# Whether a project's master should come back after its window died: it has
+# had one, and the last word from it was not an 'ended' whose reason says
+# someone closed it (/exit, logout). Read from the agents.tsv view, which
+# carries the same columns the file did.
+project_master_wanted() {
+  project_lookup "$1" || return 1
+  server_request GET "/api/projects/$PROJECT_ID/view/agents.tsv" || return 1
+  printf '%s\n' "$SERVER_BODY" | awk -F'\t' '
+    /^#/ { next }
+    $8 == "master" { seen = 1; event = $2; reason = $9 }
+    END {
+      if (!seen) exit 1
+      if (event == "ended" && (reason == "prompt_input_exit" || reason == "logout")) exit 1
+      exit 0
+    }'
+}
+
+# Files in a task folder (or a project workspace) that are not the project's
+# memory: what an agent wrote where no one else will see it.
+stray_files() {
+  local dir="$1"
+  local child=""
+  local name=""
+
+  for child in "$dir"/* "$dir"/.[!.]*; do
+    [[ -e "$child" ]] || continue
+    name="${child##*/}"
+    case "$name" in
+      CLAUDE.md|AGENTS.md|.claude|.iwork|.project|.DS_Store) continue ;;
+    esac
+    [[ -d "$child" && -e "$child/.git" ]] && continue
+    printf '%s\n' "$name"
+  done
+}
+
+HOOK_TASK=""
+HOOK_TASK_ID=""
+HOOK_PROJECT=""
+HOOK_PROJECT_ID=""
+HOOK_ROLE=""
+HOOK_DIR=""
+
+# Who the session is for, from the marker where it runs: a task folder is a
+# task agent, a project workspace is the master.
+hook_identify() {
+  local dir=""
+
+  HOOK_TASK="" HOOK_TASK_ID="" HOOK_PROJECT="" HOOK_PROJECT_ID="" HOOK_ROLE="" HOOK_DIR=""
+  if dir="$(task_dir_from_cwd 2>/dev/null)" && [[ -f "$dir/.iwork/task" ]]; then
+    HOOK_DIR="$dir"
+    HOOK_ROLE="task"
+    HOOK_TASK="${dir##*/}"
+    HOOK_TASK_ID="$(marker_get "$dir/.iwork/task" IWORK_TASK_ID || true)"
+    HOOK_PROJECT="$(marker_get "$dir/.iwork/task" IWORK_PROJECT 2>/dev/null || true)"
+    HOOK_PROJECT_ID="$(marker_get "$dir/.iwork/task" IWORK_PROJECT_ID 2>/dev/null || true)"
+    [[ -n "$HOOK_TASK_ID" ]]
+    return
+  fi
+  if dir="$(project_dir_from_cwd 2>/dev/null)"; then
+    HOOK_DIR="$dir"
+    HOOK_ROLE="master"
+    HOOK_PROJECT="$(marker_get "$dir/.iwork/project" IWORK_PROJECT || true)"
+    HOOK_PROJECT_ID="$(marker_get "$dir/.iwork/project" IWORK_PROJECT_ID || true)"
+    [[ -n "$HOOK_PROJECT_ID" ]]
+    return
+  fi
+  return 1
+}
+
+hook_scope_query() {
+  if [[ "$HOOK_ROLE" == "task" ]]; then
+    printf 'task=%s' "$HOOK_TASK_ID"
+  else
+    printf 'project=%s' "$HOOK_PROJECT_ID"
+  fi
+}
+
+# Registers the session against its task or project, then prints what the
+# agent needs on the way in: its role, and the context the server assembles.
+# Silence when the server is merely down; a refusal (a token, an API version)
+# lasts until someone fixes it, and an agent that is not told works on
+# believing it has a memory that takes nothing in.
+hook_session_start() {
+  local template="task-session"
+  local strays=""
+
+  hook_identify || return 0
+  [[ "$HOOK_ROLE" == "master" ]] && template="master-session"
+
+  if [[ -n "${CLAUDE_CODE_SESSION_ID:-}" ]]; then
+    if ! hook_register_session; then
+      if server_refused && [[ "$SERVER_STATUS" != "000" ]]; then
+        echo "iwork: this session has no project memory: $SERVER_BODY"
+        echo "Tell the operator; 'iwork decided' and 'iwork todo' will fail until it is fixed."
+      fi
+      return 0
+    fi
+  fi
+
+  server_request GET "/api/render/$template?$(hook_scope_query)" || return 0
+  printf '%s\n' "$SERVER_BODY"
+  server_request GET "/api/context?$(hook_scope_query)" || return 0
+  printf '%s\n' "$SERVER_BODY"
+
+  strays="$(stray_files "$HOOK_DIR" | head -n 20 || true)"
+  if [[ -n "$strays" ]]; then
+    echo ""
+    echo "Files in this folder that are not part of the project's memory (no other"
+    echo "agent or machine sees them, and they go when the folder does):"
+    printf '%s\n' "$strays" | sed 's/^/  /'
+    echo "Keep what matters: 'iwork report -f <file>', 'iwork doc put notes/<name>.md -f <file>'."
+  fi
+}
+
+hook_session_end() {
+  hook_identify || return 0
+  [[ -n "${CLAUDE_CODE_SESSION_ID:-}" ]] || return 0
+  server_post "/api/sessions/$(urlencode "$CLAUDE_CODE_SESSION_ID")/end" "reason=$HOOK_END_REASON" || true
+}
+
+# Fires exactly when the reasoning is about to be dropped, which is the one
+# moment a reminder to write it down is unambiguously worth its noise.
+hook_pre_compact() {
+  hook_identify || return 0
+
+  if [[ "$HOOK_ROLE" == "master" ]]; then
+    echo "iwork: this context (master of project '$HOOK_PROJECT') is about to be compacted."
+  else
+    echo "iwork: this context (task '$HOOK_TASK'${HOOK_PROJECT:+ in project '$HOOK_PROJECT'}) is about to be compacted."
+  fi
+  echo "Anything you worked out that is not recorded in iwork yet will be lost with it."
+  echo "  iwork decided \"<what you settled and why>\""
+  echo "  iwork todo \"<needs doing, but not in this PR>\""
+  echo "Nothing worth keeping? Then record nothing — a padded log is worse."
+}
+
+# The working/waiting state iwork already shows on tmux windows, reported to the
+# server as well, so the panel shows it on every machine.
+hook_register_session() {
+  server_post /api/sessions "id=$CLAUDE_CODE_SESSION_ID" "agent=claude" "role=$HOOK_ROLE" \
+    "$(hook_scope_query)" "pid=${CLAUDE_PID:-}" "pane=${TMUX_PANE:-}" "transcript=$HOOK_TRANSCRIPT"
+}
+
+hook_agent_state() {
+  local state=""
+
+  [[ -n "${CLAUDE_CODE_SESSION_ID:-}" ]] || return 0
+  case "$1" in
+    UserPromptSubmit) state="working" ;;
+    Stop|Notification) state="waiting" ;;
+    *) return 0 ;;
+  esac
+  hook_identify || return 0
+  # Fires on every prompt and every stop; a status light is not worth a wait.
+  SERVER_TIMEOUT=1
+  server_post "/api/sessions/$(urlencode "$CLAUDE_CODE_SESSION_ID")/state" "state=$state" && return 0
+  # A session that began before its task was registered (one running through
+  # 'iwork migrate') has no row yet; its next prompt or stop makes one.
+  [[ "$SERVER_STATUS" == "404" ]] || return 0
+  hook_register_session &&
+    server_post "/api/sessions/$(urlencode "$CLAUDE_CODE_SESSION_ID")/state" "state=$state" || true
+}
+
+# Reads what PostToolUse needs from its payload: a PR URL when the command
+# really was 'gh pr create' (not a mention of it), or the file a Write or Edit
+# just made. Prints "pr <url>" or "file <path>".
+hook_tool_payload() {
+  command -v python3 >/dev/null 2>&1 || return 1
+
+  python3 -c '
+import json, re, sys
+
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+
+tool = d.get("tool_name") or ""
+inp = d.get("tool_input") or {}
+if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+    path = inp.get("file_path") or inp.get("notebook_path") or ""
+    if path:
+        print("file " + path)
+    sys.exit(0)
+
+cmd = inp.get("command") or ""
+if not re.search(r"(^|[;&|]\s*)gh\s+pr\s+create(\s|$)", cmd):
+    sys.exit(1)
+resp = d.get("tool_response")
+if not isinstance(resp, str):
+    resp = json.dumps(resp) if resp is not None else ""
+m = re.search(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+", resp)
+if not m:
+    sys.exit(1)
+print("pr " + m.group(0))
+'
+}
+
+# A file an agent wrote where only this machine will ever see it: at the root
+# of its task folder (not inside a worktree) or in a project workspace. Said
+# once, as it happens, while the agent can still put it where it belongs.
+hook_stray_write() {
+  local path="$1"
+  local rel=""
+  local top=""
+  local seen=""
+  local key=""
+
+  [[ -n "$HOOK_DIR" ]] || return 0
+  case "$path" in
+    "$HOOK_DIR"/*) rel="${path#"$HOOK_DIR"/}" ;;
+    *) return 0 ;;
+  esac
+  top="${rel%%/*}"
+  case "$top" in
+    CLAUDE.md|AGENTS.md|.claude|.iwork) return 0 ;;
+  esac
+  [[ "$top" != "$rel" && -e "$HOOK_DIR/$top/.git" ]] && return 0
+
+  # Once per file and session: an agent told on every edit stops reading it.
+  seen="$HOOK_DIR/.iwork/strays-seen"
+  key="${CLAUDE_CODE_SESSION_ID:-}"$'\t'"$rel"
+  grep -qxF -- "$key" "$seen" 2>/dev/null && return 0
+  printf '%s\n' "$key" >> "$seen" 2>/dev/null || true
+
+  python3 -c '
+import json, sys
+rel, role = sys.argv[1], sys.argv[2]
+print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
+  "iwork: " + rel + " is a file in the " + role + " folder, not part of the project memory: no other agent or machine will see it, and it goes when the folder does. If it is worth keeping, store it: iwork report -f " + rel + " for findings, or iwork doc put notes/<name>.md -f " + rel + "."}}))
+' "$rel" "$HOOK_ROLE"
+}
+
+hook_post_tool_use() {
+  local input="$1"
+  local what=""
+  local url=""
+
+  # Every tool call outside iwork's folders ends here, before any python3.
+  hook_identify || return 0
+  what="$(printf '%s' "$input" | hook_tool_payload 2>/dev/null || true)"
+  [[ -n "$what" ]] || return 0
+
+  case "$what" in
+    "file "*)
+      hook_stray_write "${what#file }"
+      ;;
+    "pr "*)
+      url="${what#pr }"
+      server_post /api/log "$(hook_scope_query)" "kind=shipped" "text=$url" "once=1" || return 0
+      if [[ "$SERVER_STATUS" == "201" ]]; then
+        echo "iwork: recorded $url"
+      fi
+      ;;
+  esac
+  return 0
+}
+
+cmd_capture() {
+  local verb="$1"
+  local proj=""
+  local kind=""
+  local text=""
+  local nth=""
+  local nargs=0
+  local n=0
+  local line=""
+
+  shift
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--project)
+        [[ $# -ge 2 ]] || die "expected a project name after $1"
+        proj="$2"
+        validate_project_name "$proj"
+        shift 2
+        ;;
+      --nth)
+        [[ $# -ge 2 ]] || die "--nth needs a number"
+        nth="$2"
+        shift 2
+        ;;
+      --decision) kind="decision"; shift ;;
+      --shipped) kind="shipped"; shift ;;
+      --note) kind="note"; shift ;;
+      --checkpoint) kind="checkpoint"; shift ;;
+      --)
+        shift
+        while [[ $# -gt 0 ]]; do
+          text="${text:+$text }$1"
+          nargs=$((nargs + 1))
+          shift
+        done
+        ;;
+      -*)
+        die "unknown option '$1'"
+        ;;
+      *)
+        text="${text:+$text }$1"
+        nargs=$((nargs + 1))
+        shift
+        ;;
+    esac
+  done
+
+  case "$verb" in
+    todo|decided|done|drop) [[ -z "$kind" ]] || die "iwork $verb takes no --decision/--shipped/--note/--checkpoint" ;;
+  esac
+  case "$verb" in
+    todo|log|decided) [[ -z "$nth" ]] || die "--nth applies only to done/drop" ;;
+  esac
+
+  resolve_scope "$proj"
+  scope_args
+  text="$(oneline "$text")"
+
+  case "$verb" in
+    todo)
+      (( nargs > 0 )) || die "usage: iwork todo \"<what needs doing>\""
+      server_post /api/todos ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "text=$text" || die_server "could not capture the todo"
+      echo "Captured $SERVER_BODY in $(scope_label)"
+      ;;
+    log|decided)
+      (( nargs > 0 )) || die "usage: iwork $verb \"<what>\""
+      [[ "$verb" == "decided" ]] && kind="decision"
+      server_post /api/log ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "kind=${kind:-note}" "text=$text" || die_server "could not write to the log"
+      if [[ "$verb" == "decided" ]]; then
+        echo "Recorded a decision in $(scope_label)"
+      else
+        echo "Logged to $(scope_label)"
+      fi
+      ;;
+    done|drop)
+      (( nargs == 1 )) || die "usage: iwork $verb <todo-id> [--nth <n>]"
+      validate_todo_id "$text"
+      [[ -z "$nth" || "$nth" =~ ^[1-9][0-9]*$ ]] || die "--nth needs a positive number"
+      if server_post "/api/todos/$text/$verb" ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} ${nth:+"nth=$nth"}; then
+        if [[ "$verb" == "done" ]]; then
+          echo "Closed $text in $(scope_label)"
+        else
+          echo "Dropped $text in $(scope_label)"
+        fi
+        return 0
+      fi
+      case "$SERVER_STATUS" in
+        404) die "no todo with id '$text' in $(scope_label)" ;;
+        409)
+          echo "id '$text' matches $(printf '%s\n' "$SERVER_BODY" | grep -c .) todos:" >&2
+          while IFS= read -r line; do
+            [[ -n "$line" ]] || continue
+            n=$((n + 1))
+            printf '  %s. %s\n' "$n" "$line" >&2
+          done <<< "$SERVER_BODY"
+          die "pick one with: iwork $verb $text --nth <1-$n>"
+          ;;
+        *) die_server ;;
+      esac
+      ;;
+  esac
+}
+
+CONTENT_FILE=""
+CONTENT_TEMP=""
+
+# Where a write's content comes from: -f <file>, or -f - for stdin. Never an
+# implicit stdin: an agent's shell has no terminal, so "read stdin unless it is
+# a tty" would store an empty document every time -f was forgotten.
+content_source() {
+  local file="$1"
+
+  CONTENT_TEMP=""
+  [[ -n "$file" ]] || die "give the content with -f <file>, or -f - to read it from stdin"
+
+  if [[ "$file" == "-" ]]; then
+    CONTENT_FILE="$(mktemp "${TMPDIR:-/tmp}/iwork-doc.XXXXXX")" || die "could not create a temporary file"
+    CONTENT_TEMP=1
+    # A die between here and the store must not leave the content in TMPDIR.
+    trap 'content_cleanup' EXIT
+    cat > "$CONTENT_FILE" || die "could not read the content from stdin"
+  else
+    [[ -f "$file" ]] || die "no such file: $file"
+    CONTENT_FILE="$file"
+  fi
+
+  if [[ ! -s "$CONTENT_FILE" ]]; then
+    content_cleanup
+    die "nothing to store: the content is empty"
+  fi
+}
+
+content_cleanup() {
+  if [[ -n "$CONTENT_TEMP" ]]; then
+    rm -f "$CONTENT_FILE"
+  fi
+  CONTENT_TEMP=""
+}
+
+validate_doc_path() {
+  case "/$1/" in
+    *//*|*/../*|*/./*)
+      die "path must be relative and must not contain '..': $1"
+      ;;
+  esac
+}
+
+# Within a project a document is the project's (tasks/<task>/... is that
+# task's own); with --task, or in a task outside any project, the task's.
+DOC_TASK_SCOPE=""
+doc_scope_query() {
+  if [[ -n "$DOC_TASK_SCOPE" || -z "$RESOLVED_PROJECT_ID" ]]; then
+    printf 'task=%s' "$RESOLVED_TASK_ID"
+  else
+    printf 'project=%s' "$RESOLVED_PROJECT_ID"
+  fi
+}
+
+doc_put() {
+  local rel="$1"
+  local src="$2"
+  local kind="${3:-}"
+
+  SERVER_TIMEOUT=$SERVER_DOC_TIMEOUT server_request PUT "/api/doc?$(doc_scope_query)&path=$(urlencode "$rel")${kind:+&kind=$kind}" \
+    -H "Content-Type: application/octet-stream" --data-binary "@$src" ||
+    die_server "could not store $rel"
+}
+
+# Prints a document; binary-safe, since a note may be an image.
+doc_cat() {
+  local rel="$1"
+
+  if SERVER_OUT=/dev/stdout SERVER_TIMEOUT=$SERVER_DOC_TIMEOUT server_request GET "/api/doc?$(doc_scope_query)&path=$(urlencode "$rel")"; then
+    return 0
+  fi
+  [[ "$SERVER_STATUS" == "404" ]] && die "no such document in $(scope_label): $rel"
+  die_server
+}
+
+doc_usage() {
+  cat <<'EOF'
+iwork doc — documents kept with the project (or with the task, outside any
+project): plans, investigations, notes, anything longer than a log line.
+
+  iwork doc ls [<prefix>]              what is stored: the project's, and each
+                                       task's under tasks/<task>/
+  iwork doc cat <path>                 print one, e.g. notes/retry-design.md
+  iwork doc put <path> -f <file>       store a file there (-f - reads stdin)
+  iwork doc rm <path>                  remove it (its last version is kept)
+     add --task for this task's own documents rather than the project's
+
+A document is replaced whole, and the earlier version is kept. LOG.md,
+TODO.md, history.tsv and agents.tsv are views of the log and cannot be
+written; PROJECT.md is the operator's and needs --force.
+EOF
+}
+
+cmd_doc() {
+  local sub="${1:-}"
+  local proj=""
+  local file=""
+  local force=""
+  local rel=""
+  local kind=""
+  local scope="all"
+
+  shift || true
+  DOC_TASK_SCOPE=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--project) [[ $# -ge 2 ]] || die "expected a project name after $1"; proj="$2"; shift 2 ;;
+      -f|--file) [[ $# -ge 2 ]] || die "expected a file after $1"; file="$2"; shift 2 ;;
+      --kind) [[ $# -ge 2 ]] || die "expected a kind after $1"; kind="$2"; shift 2 ;;
+      --task) DOC_TASK_SCOPE=1; shift ;;
+      --force) force=1; shift ;;
+      -h|--help) doc_usage; return 0 ;;
+      -*) die "unknown option '$1'" ;;
+      *) [[ -z "$rel" ]] || die "one path at a time"; rel="$1"; shift ;;
+    esac
+  done
+
+  case "$sub" in
+    ls|list)
+      resolve_scope "$proj"
+      [[ -z "$DOC_TASK_SCOPE" || -n "$RESOLVED_TASK_ID" ]] || die "--task needs to be run from inside a task"
+      [[ -n "$DOC_TASK_SCOPE" ]] && scope="task"
+      server_request GET "/api/docs?$(scope_query)&scope=$scope&prefix=$(urlencode "$rel")" || die_server
+      [[ -z "$SERVER_BODY" ]] || printf '%s\n' "$SERVER_BODY" | awk -F'\t' '{ printf "%s  (%s, %s bytes)\n", $1, $2, $3 }'
+      ;;
+    cat|show)
+      [[ -n "$rel" ]] || die "usage: iwork doc cat <path>"
+      validate_doc_path "$rel"
+      resolve_scope "$proj"
+      [[ -z "$DOC_TASK_SCOPE" || -n "$RESOLVED_TASK_ID" ]] || die "--task needs to be run from inside a task"
+      doc_cat "$rel"
+      ;;
+    put)
+      [[ -n "$rel" ]] || die "usage: iwork doc put <path> -f <file>"
+      validate_doc_path "$rel"
+      case "$(printf '%s' "$rel" | tr '[:upper:]' '[:lower:]')" in
+        log.md|todo.md|history.tsv|agents.tsv)
+          die "$rel is a view of the log and todos; record with iwork log / todo / decided" ;;
+        project.md)
+          [[ -n "$force" ]] || die "PROJECT.md is curated by the operator; report what is stale instead of rewriting it (--force if you are the operator)" ;;
+      esac
+      resolve_scope "$proj"
+      [[ -z "$DOC_TASK_SCOPE" || -n "$RESOLVED_TASK_ID" ]] || die "--task needs to be run from inside a task"
+      content_source "$file"
+      doc_put "$rel" "$CONTENT_FILE" "$kind"
+      content_cleanup
+      echo "Stored $(printf '%s' "$SERVER_BODY" | head -n 1) in $(scope_label)"
+      ;;
+    rm|delete)
+      [[ -n "$rel" ]] || die "usage: iwork doc rm <path>"
+      validate_doc_path "$rel"
+      resolve_scope "$proj"
+      [[ -z "$DOC_TASK_SCOPE" || -n "$RESOLVED_TASK_ID" ]] || die "--task needs to be run from inside a task"
+      server_request DELETE "/api/doc?$(doc_scope_query)&path=$(urlencode "$rel")" || die_server
+      echo "Removed $rel (its last version is kept)"
+      ;;
+    ""|-h|--help)
+      doc_usage
+      ;;
+    *)
+      die "unknown 'iwork doc' subcommand: $sub (run 'iwork doc -h')"
+      ;;
+  esac
+}
+
+# A handoff is a document whose name sorts by time, so 'iwork context' can
+# point the next master at the newest without anyone keeping an index.
+cmd_handoff() {
+  local proj=""
+  local file=""
+  local rel=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--project) [[ $# -ge 2 ]] || die "expected a project name after $1"; proj="$2"; shift 2 ;;
+      -f|--file) [[ $# -ge 2 ]] || die "expected a file after $1"; file="$2"; shift 2 ;;
+      -h|--help)
+        echo "usage: iwork handoff -f <file>   store a master handoff as notes/master-handoff-<time>.md"
+        return 0
+        ;;
+      *) die "usage: iwork handoff -f <file>" ;;
+    esac
+  done
+
+  resolve_project_context "$proj"
+  content_source "$file"
+  rel="notes/master-handoff-$(date '+%Y-%m-%d-%H%M').md"
+  DOC_TASK_SCOPE=""
+  doc_put "$rel" "$CONTENT_FILE" handoff
+  content_cleanup
+  echo "Stored $rel in project '$RESOLVED_PROJECT'; 'iwork context' points the next session at it"
+}
+
+# A task's brief (what it is for) and report (what it found) are the task's
+# own documents in iwork. A culled task has no folder left to stand in, which
+# is exactly when its report is wanted, so any task can be named outright.
+cmd_task_doc() {
+  local name="$1"
+  local verb="$2"
+  shift 2
+  local task=""
+  local file=""
+  local id=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -f|--file) [[ $# -ge 2 ]] || die "expected a file after $1"; file="$2"; shift 2 ;;
+      -p|--project) [[ $# -ge 2 ]] || die "expected a project name after $1"; shift 2 ;;
+      -h|--help)
+        echo "usage: iwork $verb [<task>]             print the task's $verb"
+        echo "       iwork $verb [<task>] -f <file>   store it (-f - reads stdin)"
+        return 0
+        ;;
+      -*) die "unknown option '$1'" ;;
+      *) [[ -z "$task" ]] || die "usage: iwork $verb [<task>] [-f <file>]"; task="$1"; shift ;;
+    esac
+  done
+
+  require_config
+  if [[ -z "$task" ]]; then
+    resolve_scope ""
+    [[ -n "$RESOLVED_TASK_ID" ]] || die "not inside a task; name one: iwork $verb <task>"
+    id="$RESOLVED_TASK_ID"
+    task="$RESOLVED_TASK"
+  else
+    task="$(task_name_from_arg "$task")"
+    server_request GET "/api/tasks/$(urlencode "$task")" || die "no task '$task' in iwork"
+    id="$(field "$SERVER_BODY" 2)"
+  fi
+
+  if [[ -n "$file" ]]; then
+    content_source "$file"
+    SERVER_TIMEOUT=$SERVER_DOC_TIMEOUT server_request PUT "/api/doc?task=$id&path=$name" -H "Content-Type: application/octet-stream" --data-binary "@$CONTENT_FILE" ||
+      die_server "could not store the $verb"
+    content_cleanup
+    echo "Stored the $verb for '$task'"
+    return 0
+  fi
+
+  if SERVER_OUT=/dev/stdout SERVER_TIMEOUT=$SERVER_DOC_TIMEOUT server_request GET "/api/doc?task=$id&path=$name"; then
+    return 0
+  fi
+  [[ "$SERVER_STATUS" == "404" ]] || die_server
+  die "task '$task' has no $verb"
+}
+
+# The CLAUDE.md / AGENTS.md of tasks and project workspaces on this machine,
+# rendered again: after a template changed, or after an upgrade of iwork.
+cmd_refresh_context() {
+  local all=""
+  local task=""
+  local tasks=()
+  local name=""
+  local id=""
+  local n=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --all) all=1; shift ;;
+      -h|--help)
+        echo "usage: iwork refresh-context [<task>... | --all]   rewrite CLAUDE.md / AGENTS.md from the server's templates"
+        return 0
+        ;;
+      -*) die "unknown option '$1'" ;;
+      *) tasks+=("$(task_name_from_arg "$1")"); shift ;;
+    esac
+  done
+
+  require_config
+  if [[ -z "$all" && ${#tasks[@]} -eq 0 ]]; then
+    task="$(task_root_from_cwd || true)"
+    [[ -n "$task" ]] || die "name tasks, stand in one, or pass --all"
+    tasks=("$task")
+  fi
+  if [[ -n "$all" ]]; then
+    while IFS= read -r task; do
+      [[ -n "$task" ]] && tasks+=("$task")
+    done < <(list_worktree_folders)
+    for name in "$PROJECTS_DIR"/*; do
+      [[ -f "$name/.iwork/project" ]] || continue
+      id="$(marker_get "$name/.iwork/project" IWORK_PROJECT_ID || true)"
+      [[ -n "$id" ]] || continue
+      write_project_context "${name##*/}" "$id"
+      n=$((n + 1))
+    done
+  fi
+  for task in ${tasks[@]+"${tasks[@]}"}; do
+    if [[ ! -f "$(task_marker "$task")" ]]; then
+      warn "'$task' has no iwork marker; 'iwork migrate' registers it"
+      continue
+    fi
+    refresh_task "$task"
+    n=$((n + 1))
+  done
+  echo "Refreshed the context of $n folder(s)."
+}
+
+cmd_context() {
+  local proj=""
+  local count="$SHOW_LOG_LINES"
+  local strays=""
+  local dir=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--project) [[ $# -ge 2 ]] || die "expected a project name after $1"; proj="$2"; shift 2 ;;
+      -n) count="${2:-}"; [[ "$count" =~ ^[1-9][0-9]*$ ]] || die "-n needs a positive number"; shift 2 ;;
+      -h|--help)
+        echo "usage: iwork context [-n <log lines>]   what this task and its project know: brief, decisions, todos, sibling tasks, newest handoff"
+        return 0
+        ;;
+      *) die "unknown argument '$1'" ;;
+    esac
+  done
+  resolve_scope "$proj"
+  server_request GET "/api/context?$(scope_query)${count:+&n=$count}" || die_server
+  printf '%s\n' "$SERVER_BODY"
+
+  if [[ -n "$RESOLVED_TASK_ID" ]]; then
+    dir="$(task_dir_from_cwd || true)"
+  else
+    dir="$(project_dir_from_cwd || true)"
+  fi
+  [[ -n "$dir" ]] && strays="$(stray_files "$dir" | head -n 20 || true)"
+  if [[ -n "$strays" ]]; then
+    echo ""
+    echo "Files here that are not part of the project's memory:"
+    printf '%s\n' "$strays" | sed 's/^/  /'
+    echo "  Keep what matters: iwork report -f <file>, iwork doc put notes/<name>.md -f <file>"
+  fi
+}
+
+cmd_search() {
+  local proj=""
+  local all=""
+  local only_task=""
+  local words=""
+  local source=""
+  local q=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--project) [[ $# -ge 2 ]] || die "expected a project name after $1"; proj="$2"; shift 2 ;;
+      --all) all=1; shift ;;
+      --task) only_task=1; shift ;;
+      --log) source="log"; shift ;;
+      --todos) source="todo"; shift ;;
+      --docs) source="doc"; shift ;;
+      -i|--ignore-case|-F|--fixed-strings) shift ;;
+      -h|--help)
+        echo "usage: iwork search <words> [--task | --all] [--log | --todos | --docs]"
+        echo "  every word must appear, the last may be the start of one; case and accents are ignored"
+        return 0
+        ;;
+      --) shift; words="${words:+$words }$*"; break ;;
+      -*) die "unknown option '$1'" ;;
+      *) words="${words:+$words }$1"; shift ;;
+    esac
+  done
+  [[ -n "$words" ]] || die "usage: iwork search <words>"
+  q="q=$(urlencode "$words")${source:+&source=$source}"
+  if [[ -n "$all" ]]; then
+    require_config
+    q="$q&all=1"
+  else
+    resolve_scope "$proj"
+    q="$q&$(scope_query)${only_task:+&only_task=1}"
+  fi
+  server_request GET "/api/search?$q" || die_server
+  # grep's convention, which callers already rely on: no match is exit 1.
+  [[ -n "$SERVER_BODY" ]] || return 1
+  printf '%s\n' "$SERVER_BODY"
+}
+
+project_agents_show() {
+  local project="$1"
+  local task="" role="" session="" pid="" pane="" transcript="" age="" server="" state="" unknown=""
+  local last="" label="" found="" line=""
+
+  server_request GET "/api/sessions?project=$RESOLVED_PROJECT_ID" || die_server
+  echo "Agents (live) in project '$project':"
+  # Tab is IFS whitespace, so read would collapse an empty pid into the next
+  # column; a non-whitespace separator keeps empty columns in place.
+  while IFS= read -r line; do
+    IFS=$'\x1f' read -r task role session pid pane transcript age server state unknown <<< "${line//$'\t'/$'\x1f'}"
+    [[ -n "$session" ]] || continue
+    found=1
+    if [[ "$role" == "master" ]]; then
+      label="(master)"
+    else
+      label="${task:-(no task)}"
+    fi
+    if [[ "$label" != "$last" ]]; then
+      printf '  %s\n' "$label"
+      last="$label"
+    fi
+    printf '    session %s' "$session"
+    [[ -n "$pid" ]] && printf '  pid %s' "$pid"
+    [[ -n "$pane" ]] && printf '  tmux pane %s' "$pane"
+    printf '  on %s\n' "$server"
+    printf '    %s' "${state:-idle}"
+    [[ -n "$age" ]] && printf ', last active %s ago' "$(human_age "$age")"
+    [[ "$unknown" == "true" ]] && printf ', that machine has stopped reporting'
+    printf '\n'
+  done <<< "$SERVER_BODY"
+
+  if [[ -z "$found" ]]; then
+    echo "  (none)"
+    return 0
+  fi
+  echo ""
+  echo "  A session is addressed by the name its own harness gives it, not by the"
+  echo "  session id above. Match the tmux pane against your list of live sessions"
+  echo "  to find the name, then message that."
+}
+
 project_usage() {
   cat <<'EOF'
-iwork project — the memory shared by every task of one longer-horizon effort.
-
-Inside a task the project is inferred from the .project link, and inside the
-project directory itself from where you are standing, so none of these need -p.
-Pass -p <project> to target one from anywhere else.
+iwork project — the memory shared by every task of one longer-horizon effort,
+kept in the iwork server. Inside a task or a project workspace the project is
+known from the folder, so none of these need -p.
 
 Reading — safe to run at any time:
+  iwork context [-n <count>]     what this task and its project know: brief,
+                                 decisions, todos, sibling tasks, newest handoff
+  iwork search <words>           the log, todos and every document
+                                 (--task: this task's own; --all: every project)
+  iwork doc ls | doc cat <path>  the project's documents and each task's
+  iwork brief [<task>]           the brief a task was given
+  iwork report [<task>]          what a task found
   iwork project show [-n <count>] [<project>]
-                                 goal, live tasks, open todos, recent log
-  iwork project grep <pattern>   search the whole project memory (exits 1 when
-                                 nothing matches, like grep — not an error)
-  iwork project cat <path>       print one file from it, e.g. notes/api.md
-  iwork project agents           the sessions live in this project right now,
-                                 and the task each one is working in
-     add --json or --tsv to get the same rows as fields you can join on
+                                 the project alone, without a task's view
+  iwork project agents           the sessions live in this project, on every
+                                 machine; add --json or --tsv for fields
+  iwork project cat <path>       LOG.md, TODO.md, history.tsv or agents.tsv as
+                                 views, or any document
   iwork project list             every project
+  iwork guide                    how agents are meant to use all of this
 
-Recording — one atomic line each; use these instead of editing the files, which
-sibling tasks are appending to while you work:
+Recording — each is one entry, safe while sibling tasks record too:
   iwork todo "<needs doing, but not in this PR>"
   iwork decided "<what you settled and why>"
   iwork log [--decision|--shipped|--note] "<what>"
   iwork done <todo-id>           close a captured todo
   iwork drop <todo-id>           abandon one
      add --nth <n> if an id somehow matches more than one todo
+  iwork report -f <file>         this task's findings
+  iwork doc put <path> -f <file> anything else worth keeping (-f - reads stdin)
+  iwork handoff -f <file>        a master's handoff; context names the newest
 
 Managing — the operator's, not an agent's; these change or destroy tasks, so do
 not run them unless you were asked to directly (a project's master may also run
@@ -7619,7 +7822,7 @@ not run them unless you were asked to directly (a project's master may also run
      holding uncommitted work is flagged, because -f drops that
 
 For task and tmux management (creating tasks, add-repo, rm, park, resurrect,
-install-hooks) see 'iwork -h'.
+install-hooks) and the server (server, migrate, export) see 'iwork -h'.
 EOF
 }
 
@@ -7627,20 +7830,17 @@ cmd_project() {
   local sub="${1:-}"
   local proj=""
   local task=""
-  local branch=""
   local force=""
   local cascade=""
-  local count=""
+  local count="$SHOW_LOG_LINES"
   local format=""
-  local rc=0
 
   shift || true
 
   case "$sub" in
     list)
       require_config
-      require_projects_dir
-      list_projects
+      list_projects || die_server "could not list projects"
       ;;
     show)
       while [[ $# -gt 0 ]]; do
@@ -7651,7 +7851,6 @@ cmd_project() {
             shift 2
             ;;
           -p|--project)
-            # Both help texts advertise -p here; only the positional worked.
             [[ $# -ge 2 ]] || die "expected a project name after $1"
             proj="$2"
             shift 2
@@ -7665,11 +7864,10 @@ cmd_project() {
         esac
       done
       resolve_project_context "$proj"
-      [[ -n "$count" ]] && SHOW_LOG_LINES="$count"
-      project_show "$RESOLVED_PROJECT"
+      server_request GET "/api/context?project=$RESOLVED_PROJECT_ID${count:+&n=$count}" || die_server
+      printf '%s\n' "$SERVER_BODY"
       ;;
     agents)
-      format=""
       while [[ $# -gt 0 ]]; do
         case "$1" in
           -p|--project)
@@ -7692,8 +7890,14 @@ cmd_project() {
       done
       resolve_project_context "$proj"
       case "$format" in
-        json) project_agents_json "$RESOLVED_PROJECT" ;;
-        tsv) project_agents_tsv "$RESOLVED_PROJECT" ;;
+        json)
+          server_request GET "/api/sessions?project=$RESOLVED_PROJECT_ID&format=json" || die_server
+          printf '%s\n' "$SERVER_BODY"
+          ;;
+        tsv)
+          server_request GET "/api/sessions?project=$RESOLVED_PROJECT_ID" || die_server
+          [[ -z "$SERVER_BODY" ]] || printf '%s\n' "$SERVER_BODY"
+          ;;
         *) project_agents_show "$RESOLVED_PROJECT" ;;
       esac
       ;;
@@ -7703,19 +7907,15 @@ cmd_project() {
         [[ -n "$proj" ]] || die "expected a project name after $1"
         shift 2
       fi
-      [[ $# -eq 1 ]] || die "usage: iwork project cat [-p <project>] <path-inside-the-project>"
+      [[ $# -eq 1 ]] || die "usage: iwork project cat [-p <project>] <path>"
+      validate_doc_path "$1"
       resolve_project_context "$proj"
-      project_cat "$RESOLVED_PROJECT" "$1"
+      DOC_TASK_SCOPE=""
+      doc_cat "$1"
       ;;
-    grep)
-      if [[ "${1:-}" == "-p" || "${1:-}" == "--project" ]]; then
-        proj="${2:-}"
-        [[ -n "$proj" ]] || die "expected a project name after $1"
-        shift 2
-      fi
-      resolve_project_context "$proj"
-      project_grep "$RESOLVED_PROJECT" "$@" || rc=$?
-      return "$rc"
+    grep|search)
+      cmd_search "$@"
+      return
       ;;
     new)
       # The verb is the confirmation. ensure_project asks before creating
@@ -7726,12 +7926,14 @@ cmd_project() {
       require_config
       require_projects_dir
       validate_project_name "$1"
-      proj="$(canonical_project_name "$1")"
       # An existing project is an error, not a no-op: whoever asked for a new
       # one is about to treat it as theirs.
-      project_exists "$proj" && die "project '$proj' already exists"
-      create_project "$proj"
-      echo "Created project '$proj' at $PROJECTS_DIR/$proj"
+      if project_lookup "$1"; then
+        die "project '$PROJECT_NAME' already exists"
+      fi
+      legacy_project_hint "$1"
+      create_project "$1"
+      echo "Created project '$PROJECT_NAME' (id $PROJECT_ID), workspace $PROJECTS_DIR/$PROJECT_NAME"
       ;;
     add)
       (( $# >= 1 && $# <= 2 )) || die "usage: iwork project add <project> [<task>]"
@@ -7739,17 +7941,11 @@ cmd_project() {
       require_projects_dir
       task="$(resolve_task_arg "${2:-}")"
       [[ -d "$TASKS_DIR/$task" ]] || die "no such task: $task"
-      branch="$(detect_branch_from_worktree_folder "$task" \
-        "  The project records one branch per task. Put the worktrees on one
-  branch first, or attach a task that already is.")"
-      attach_task_to_project "$task" "$1" "$branch"
+      attach_task_to_project "$task" "$1"
       ;;
     rm)
       (( $# <= 2 )) || die "usage: iwork project rm [<project>] [<task>]"
       require_config
-      require_projects_dir
-      # Both are inferable: the task from the directory, the project from its
-      # own .project link, so a bare 'iwork project rm' detaches where you are.
       task="$(resolve_task_arg "${2:-}")"
       proj="${1:-}"
       if [[ -z "$proj" ]]; then
@@ -7763,7 +7959,6 @@ cmd_project() {
         case "$1" in
           -f|--force) force=1; shift ;;
           -r|--recursive) cascade=1; shift ;;
-          # One flag, written the way it reads: -rf.
           -rf|-fr) force=1; cascade=1; shift ;;
           -*) die "unknown option '$1'" ;;
           *)
@@ -7777,7 +7972,7 @@ cmd_project() {
       require_config
       require_projects_dir
       # Destroys strictly more than rm does, and -f skips the confirmation that
-      # a pane running an agent would answer itself. See the note on rm.
+      # a pane running an agent would answer itself.
       if in_master_context; then
         die "'project delete' does not run from a project directory: it destroys the
   memory, and a master agent sits here. Run it from anywhere else — 'cd' out
@@ -7794,91 +7989,496 @@ cmd_project() {
   esac
 }
 
-cmd_capture() {
-  local verb="$1"
-  local proj=""
-  local kind=""
-  local text=""
-  local nth=""
-  local nargs=0
-  local id=""
+cmd_task() {
+  local sub="${1:-}"
+  local ref=""
 
-  shift
+  shift || true
+  case "$sub" in
+    show)
+      require_config
+      ref="${1:-}"
+      if [[ -z "$ref" ]]; then
+        resolve_scope ""
+        [[ -n "$RESOLVED_TASK_ID" ]] || die "not inside a task; name one: iwork task show <task>"
+        ref="$RESOLVED_TASK_ID"
+      fi
+      server_request GET "/api/context?task=$(urlencode "$ref")" || die_server
+      printf '%s\n' "$SERVER_BODY"
+      ;;
+    list)
+      require_config
+      server_request GET "/api/tasks?status=${1:-active}" || die_server
+      [[ -z "$SERVER_BODY" ]] || printf '%s\n' "$SERVER_BODY" |
+        awk -F'\t' '{ printf "%-40s %-8s %-24s %s\n", $1, $3, ($4 == "" ? "-" : $4), $7 }'
+      ;;
+    ""|-h|--help)
+      echo "usage: iwork task show [<task>]   what a task knows (any task, on any machine)"
+      echo "       iwork task list [closed]   every live (or closed) task, with its project and machine"
+      ;;
+    *) die "unknown 'iwork task' subcommand: $sub" ;;
+  esac
+}
+
+cmd_whoami() {
+  require_config
+  server_request GET /api/health || die_server
+  printf '%s\n' "$SERVER_BODY" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+s = d.get("server") or {}
+print("server:  %s (id %s), iwork %s, schema v%s" % (s.get("name"), s.get("id"), d.get("version"), d.get("schema_version")))
+' 2>/dev/null || printf '%s\n' "$SERVER_BODY"
+  if resolve_scope "" 2>/dev/null; then
+    [[ -z "$RESOLVED_TASK_ID" ]] || echo "task:    $RESOLVED_TASK (id $RESOLVED_TASK_ID)"
+    [[ -z "$RESOLVED_PROJECT_ID" ]] || echo "project: $RESOLVED_PROJECT (id $RESOLVED_PROJECT_ID)"
+  fi
+  return 0
+}
+
+cmd_guide() {
+  require_config
+  server_request GET /api/templates/agent-guide || die_server
+  printf '%s\n' "$SERVER_BODY"
+}
+
+cmd_template() {
+  local sub="${1:-list}"
+  local name="${2:-}"
+
+  require_config
+  case "$sub" in
+    list)
+      server_request GET /api/templates || die_server
+      printf '%s\n' "$SERVER_BODY" | awk -F'\t' 'NF { printf "%-16s %s\n", $1, ($2 == "default" ? "built in" : "edited") }'
+      ;;
+    show)
+      [[ -n "$name" ]] || die "usage: iwork template show <name>"
+      server_request GET "/api/templates/$(urlencode "$name")" || die_server
+      printf '%s\n' "$SERVER_BODY"
+      ;;
+    set)
+      [[ -n "$name" && "${3:-}" == "-f" && -n "${4:-}" ]] || die "usage: iwork template set <name> -f <file>"
+      content_source "$4"
+      server_request PUT "/api/templates/$(urlencode "$name")" -H "Content-Type: text/plain" --data-binary "@$CONTENT_FILE" || die_server
+      content_cleanup
+      echo "Set template $name on this server. 'iwork refresh-context --all' rewrites the files of existing tasks."
+      ;;
+    reset)
+      [[ -n "$name" ]] || die "usage: iwork template reset <name>"
+      server_request DELETE "/api/templates/$(urlencode "$name")" || die_server
+      echo "Template $name is the built-in one again."
+      ;;
+    -h|--help)
+      echo "usage: iwork template [list | show <name> | set <name> -f <file> | reset <name>]"
+      echo "  task-context, project-context: the CLAUDE.md / AGENTS.md iwork writes"
+      echo "  task-session, master-session:  what a session is told as it starts"
+      echo "  agent-guide:                   what 'iwork guide' prints"
+      ;;
+    *) die "unknown 'iwork template' subcommand: $sub" ;;
+  esac
+}
+
+server_state_dir() {
+  printf '%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}/iwork"
+}
+
+# Starts this machine's server in the background and waits for it to answer.
+# A schema upgrade (backup, then migrations) runs before it listens, so on a
+# large database that can take a while: it waits as long as the process lives.
+server_start() {
+  local addr=""
+  local bin=""
+  local state=""
+  local pid=""
+  local waited=0
+  # Set by a caller that wanted a document on stdout; not for the health checks.
+  local SERVER_OUT=""
+
+  addr="$(server_listen_addr)" ||
+    die "IWORK_SERVER_URL ($IWORK_SERVER_URL) is not on this machine; 'iwork server start' only runs a local server"
+  if server_request_once GET /api/health; then
+    echo "iworkd is already running at $IWORK_SERVER_URL"
+    return 0
+  fi
+  # Anything but a refused connection means something holds the port: a second
+  # iworkd could not bind it, and its pid would replace the running one's.
+  if [[ "$SERVER_CURL_RC" != "7" ]]; then
+    die "something already holds $IWORK_SERVER_URL, so no second iworkd is started (HTTP $SERVER_STATUS): $SERVER_BODY"
+  fi
+  bin="$(require_server_bin)"
+  state="$(server_state_dir)"
+  mkdir -p "$state" "$(dirname "$IWORK_SERVER_DB")" || die "could not create $state"
+  # The token travels in the environment, not argv. --allow-spawn is what lets
+  # the panel start tasks; it only ever runs this iwork.
+  IWORK_SERVER_TOKEN="$IWORK_SERVER_TOKEN" nohup "$bin" serve --db "$IWORK_SERVER_DB" --addr "$addr" \
+    --state-dir "${XDG_DATA_HOME:-$HOME/.local/share}/iwork" \
+    --projects-dir "$PROJECTS_DIR" --tasks-dir "$TASKS_DIR" --iwork "$SELF_PATH" --allow-spawn \
+    </dev/null >>"$state/iworkd.log" 2>&1 &
+  pid="$!"
+  printf '%s\n' "$pid" > "$state/iworkd.pid"
+  SERVER_AUTOSTARTED=1
+  while ! server_request_once GET /api/health; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      [[ "$(cat "$state/iworkd.pid" 2>/dev/null)" != "$pid" ]] || rm -f "$state/iworkd.pid"
+      die "iworkd stopped while starting:
+$(tail -n 5 "$state/iworkd.log" 2>/dev/null)"
+    fi
+    if (( waited % 50 == 49 )); then
+      echo "  still starting (a schema upgrade can take a while; log: $state/iworkd.log)"
+    fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  echo "iworkd is running at $IWORK_SERVER_URL (log: $state/iworkd.log)"
+}
+
+server_stop() {
+  local state=""
+  local pid=""
+  local bin=""
+  local waited=0
+
+  state="$(server_state_dir)"
+  pid="$(cat "$state/iworkd.pid" 2>/dev/null || true)"
+  if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
+    echo "iworkd is not running (nothing started by 'iwork server start')"
+    rm -f "$state/iworkd.pid"
+    return 0
+  fi
+  # A reused pid must not take some other process down with it.
+  bin="$(server_bin 2>/dev/null || echo iworkd)"
+  [[ "$(ps -p "$pid" -o comm= 2>/dev/null)" == *"$(basename "$bin")"* ]] ||
+    die "pid $pid in $state/iworkd.pid is not iworkd; remove the file if the server is gone"
+  kill "$pid" || die "could not stop iworkd (pid $pid)"
+  while kill -0 "$pid" 2>/dev/null && (( waited < 50 )); do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  rm -f "$state/iworkd.pid"
+  echo "Stopped iworkd (pid $pid)"
+}
+
+# A service that starts the server at login and restarts it if it dies, so
+# nothing depends on remembering 'iwork server start'.
+server_install() {
+  local addr=""
+  local bin=""
+  local unit=""
+  local data="${XDG_DATA_HOME:-$HOME/.local/share}/iwork"
+  local args=()
+  local arg=""
+  local exec_line=""
+
+  require_projects_dir
+  addr="$(server_listen_addr)" || die "IWORK_SERVER_URL is not on this machine; install iworkd where the database is"
+  bin="$(require_server_bin)"
+  args=("$bin" serve --db "$IWORK_SERVER_DB" --addr "$addr" --state-dir "$data"
+    --projects-dir "$PROJECTS_DIR" --tasks-dir "$TASKS_DIR" --iwork "$SELF_PATH" --allow-spawn)
+  # The service starts with a bare PATH, and the iwork the panel spawns needs
+  # git, tmux and the agents: it gets the PATH of whoever installed it.
+  case "$(uname -s)" in
+    Darwin)
+      unit="$HOME/Library/LaunchAgents/is.iwork.iworkd.plist"
+      mkdir -p "$(dirname "$unit")"
+      {
+        cat <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>is.iwork.iworkd</string>
+  <key>ProgramArguments</key>
+  <array>
+PLIST
+        for arg in "${args[@]}"; do
+          printf '    <string>%s</string>\n' "$(xml_escape "$arg")"
+        done
+        cat <<PLIST
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$(xml_escape "$PATH")</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>$(xml_escape "$(server_state_dir)/iworkd.log")</string>
+</dict>
+</plist>
+PLIST
+      } > "$unit" || die "could not write $unit"
+      server_stop >/dev/null 2>&1 || true
+      launchctl unload "$unit" >/dev/null 2>&1 || true
+      launchctl load -w "$unit" || die "launchctl could not load $unit"
+      echo "Installed $unit: iworkd now starts at login and restarts if it stops."
+      ;;
+    Linux)
+      unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/iworkd.service"
+      mkdir -p "$(dirname "$unit")"
+      for arg in "${args[@]}"; do
+        exec_line="${exec_line:+$exec_line }$(systemd_quote "$arg" exec)"
+      done
+      cat > "$unit" <<UNIT || die "could not write $unit"
+[Unit]
+Description=iwork server
+
+[Service]
+ExecStart=$exec_line
+Environment=$(systemd_quote "PATH=$PATH")
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+UNIT
+      server_stop >/dev/null 2>&1 || true
+      systemctl --user daemon-reload && systemctl --user enable --now iworkd ||
+        die "systemctl could not enable $unit"
+      echo "Installed $unit: iworkd now starts at login and restarts if it stops."
+      ;;
+    *) die "iwork server install knows launchd and systemd; start iworkd your own way here" ;;
+  esac
+  [[ -z "$IWORK_SERVER_TOKEN" ]] ||
+    warn "the service does not carry IWORK_SERVER_TOKEN; set it in the service's environment"
+}
+
+xml_escape() {
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
+}
+
+# One word for a systemd unit: quoted, with its C escapes and % specifiers
+# disarmed; ExecStart (exec) also expands $ itself.
+systemd_quote() {
+  local s=""
+
+  s="$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g')"
+  [[ "${2:-}" == "exec" ]] && s="$(printf '%s' "$s" | sed -e 's/\$/$$/g')"
+  printf '"%s"' "$s"
+}
+
+server_usage() {
+  cat <<'EOF'
+iwork server — iworkd, this machine's iwork server: it keeps every project's
+and task's memory and serves the panel. Commands that need it start it.
+
+  iwork server build      build iworkd from this checkout (needs Go)
+  iwork server start      start it on this machine, at IWORK_SERVER_URL
+  iwork server stop       stop the one 'start' started
+  iwork server restart    stop, then start (after a build)
+  iwork server status     whether it answers, which machine it is, its schema
+  iwork server url        the address of the panel
+  iwork server install    start it at login (launchd or systemd)
+  iwork server rename <name>   what this machine is called in the panel
+
+Settings (iwork config set ...): IWORK_SERVER_URL, IWORK_SERVER_TOKEN,
+IWORK_SERVER_DB, IWORK_SERVER_BIN, IWORK_SERVER_AUTOSTART. Moving project
+files from an older iwork in: 'iwork migrate' (docs/migrate.md).
+EOF
+}
+
+cmd_server() {
+  local sub="${1:-}"
+  local src=""
+
+  shift || true
+
+  case "$sub" in
+    build)
+      src="$(dirname "$(resolve_symlinks "$SELF_PATH")")/server"
+      [[ -f "$src/go.mod" ]] || die "no server source next to this iwork ($src); build from a checkout of the repo"
+      command -v go >/dev/null 2>&1 || die "Go is needed to build iworkd"
+      ( cd "$src" && go build -o iworkd . ) || die "the build failed"
+      echo "Built $src/iworkd"
+      ;;
+    start)
+      require_config
+      require_projects_dir
+      SERVER_TIMEOUT=2
+      server_start
+      ;;
+    stop)
+      server_stop
+      ;;
+    restart)
+      require_config
+      require_projects_dir
+      server_stop
+      SERVER_AUTOSTARTED=1
+      server_start
+      ;;
+    status)
+      echo "server:  $IWORK_SERVER_URL"
+      server_listen_addr >/dev/null && echo "db:      $IWORK_SERVER_DB"
+      SERVER_TIMEOUT=3
+      SERVER_AUTOSTARTED=1
+      if server_request GET /api/health; then
+        echo "status:  running"
+        printf '%s\n' "$SERVER_BODY"
+      else
+        echo "status:  not reachable  ($SERVER_BODY)"
+        return 1
+      fi
+      ;;
+    url)
+      if [[ -n "$IWORK_SERVER_TOKEN" ]]; then
+        printf '%s/?token=%s\n' "$IWORK_SERVER_URL" "$IWORK_SERVER_TOKEN"
+      else
+        printf '%s/\n' "$IWORK_SERVER_URL"
+      fi
+      ;;
+    install)
+      require_config
+      server_install
+      ;;
+    rename)
+      require_config
+      [[ -n "${1:-}" ]] || die "usage: iwork server rename <name>"
+      server_post /api/servers/self "name=$*" || die_server
+      echo "This machine is now '$*' in iwork."
+      ;;
+    ""|-h|--help)
+      server_usage
+      ;;
+    *)
+      die "unknown 'iwork server' subcommand: $sub (run 'iwork server -h')"
+      ;;
+  esac
+}
+
+# Moves an older iwork's project files into this machine's server: reads
+# IWORK_PROJECTS_DIR and the task folders, registers every task, checks the
+# result against the files, then moves the old files aside (never deletes
+# them) so nothing is left to read but the server.
+cmd_migrate() {
+  local dry=""
+  local bin=""
+  local projects=()
+  local args=()
+  local verify_args=()
+  local p=""
+  local data="${XDG_DATA_HOME:-$HOME/.local/share}/iwork"
+  local aside=""
+  local dir=""
+  local name=""
+  local entry=""
+  local task=""
+  local group=""
+  local moved=0
+  local only=""
+  local template=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      -p|--project)
-        [[ $# -ge 2 ]] || die "expected a project name after $1"
-        proj="$2"
-        validate_project_name "$proj"
-        shift 2
+      -n|--dry-run) dry=1; shift ;;
+      -p|--project) [[ $# -ge 2 ]] || die "expected a project name after $1"; projects+=("$2"); shift 2 ;;
+      -h|--help)
+        echo "usage: iwork migrate [--dry-run] [-p <project>]...   move project files from an older iwork into the server (docs/migrate.md)"
+        return 0
         ;;
-      --nth)
-        [[ $# -ge 2 ]] || die "--nth needs a number"
-        nth="$2"
-        shift 2
-        ;;
-      --decision) kind="decision"; shift ;;
-      --shipped) kind="shipped"; shift ;;
-      --note) kind="note"; shift ;;
-      --)
-        shift
-        while [[ $# -gt 0 ]]; do
-          text="${text:+$text }$1"
-          nargs=$((nargs + 1))
-          shift
-        done
-        ;;
-      -*)
-        die "unknown option '$1'"
-        ;;
-      *)
-        text="${text:+$text }$1"
-        nargs=$((nargs + 1))
-        shift
-        ;;
+      *) die "unknown argument '$1' (usage: iwork migrate [--dry-run] [-p <project>]...)" ;;
     esac
   done
 
-  resolve_project_context "$proj"
+  require_config
+  require_projects_dir
+  server_listen_addr >/dev/null ||
+    die "migrate writes the database directly, so it runs on the machine that holds it; IWORK_SERVER_URL ($IWORK_SERVER_URL) is elsewhere. See docs/migrate.md"
+  bin="$(require_server_bin)"
 
-  case "$verb" in
-    todo)
-      [[ -z "$kind" ]] || die "iwork todo takes no --decision/--shipped/--note"
-      [[ -z "$nth" ]] || die "--nth applies only to done/drop"
-      (( nargs > 0 )) || die "usage: iwork todo \"<what needs doing>\""
-      id="$(append_todo "$RESOLVED_PROJECT" "$RESOLVED_TASK" "$text")" ||
-        die "could not capture the todo"
-      echo "Captured $id in project '$RESOLVED_PROJECT'"
-      ;;
-    log)
-      [[ -z "$nth" ]] || die "--nth applies only to done/drop"
-      (( nargs > 0 )) || die "usage: iwork log [--decision|--shipped|--note] \"<what>\""
-      append_log "$RESOLVED_PROJECT" "$RESOLVED_TASK" "${kind:-note}" "$text" ||
-        die "could not write to the project log"
-      echo "Logged to project '$RESOLVED_PROJECT'"
-      ;;
-    decided)
-      [[ -z "$kind" ]] || die "iwork decided is already --decision"
-      [[ -z "$nth" ]] || die "--nth applies only to done/drop"
-      (( nargs > 0 )) || die "usage: iwork decided \"<what and why>\""
-      append_log "$RESOLVED_PROJECT" "$RESOLVED_TASK" decision "$text" ||
-        die "could not write to the project log"
-      echo "Recorded a decision in project '$RESOLVED_PROJECT'"
-      ;;
-    done)
-      [[ -z "$kind" ]] || die "iwork done takes no --decision/--shipped/--note"
-      (( nargs == 1 )) || die "usage: iwork done <todo-id> [--nth <n>]"
-      flip_todo "$RESOLVED_PROJECT" "$text" x "$nth"
-      echo "Closed $text in project '$RESOLVED_PROJECT'"
-      ;;
-    drop)
-      [[ -z "$kind" ]] || die "iwork drop takes no --decision/--shipped/--note"
-      (( nargs == 1 )) || die "usage: iwork drop <todo-id> [--nth <n>]"
-      flip_todo "$RESOLVED_PROJECT" "$text" - "$nth"
-      echo "Dropped $text in project '$RESOLVED_PROJECT'"
-      ;;
-  esac
+  args=(--db "$IWORK_SERVER_DB" --projects-dir "$PROJECTS_DIR")
+  verify_args=(--db "$IWORK_SERVER_DB" --projects-dir "$PROJECTS_DIR" --tasks-dir "$TASKS_DIR")
+  for p in ${projects[@]+"${projects[@]}"}; do
+    args+=(--project "$p")
+    verify_args+=(--project "$p")
+    only="$only $p "
+  done
+  [[ -z "$TASKS_DIR" || ! -d "$TASKS_DIR" ]] || args+=(--tasks-dir "$TASKS_DIR")
+
+  if [[ -n "$dry" ]]; then
+    "$bin" import "${args[@]}" --state-dir "$data" --dry-run || die "the dry run stopped at an error; nothing was written"
+    return 0
+  fi
+
+  "$bin" import "${args[@]}" --state-dir "$data" --write-markers || die "the import stopped; nothing after the error was written"
+  echo ""
+  "$bin" verify "${verify_args[@]}" || die "the database does not match the files; nothing was moved. Re-run 'iwork migrate' to take what was added since"
+
+  # Repo groups were per machine in the config file; in the server every
+  # machine shares them.
+  while IFS= read -r group; do
+    [[ -n "$group" ]] || continue
+    server_request PUT "/api/repo-groups/$group" --data-urlencode "repos=$(repo_group_members "$group" config)" >/dev/null ||
+      warn "could not move repo group '@$group': $SERVER_BODY"
+  done < <(list_repo_groups config)
+
+  aside="$PROJECTS_DIR/.before-server-$(date '+%Y%m%d-%H%M%S')-$$"
+  for dir in "$PROJECTS_DIR"/*; do
+    [[ -d "$dir" && -f "$dir/.iwork/project" ]] || continue
+    name="${dir##*/}"
+    [[ -z "$only" || "$only" == *" $name "* ]] || continue
+    for entry in "$dir"/* "$dir"/.[!.]*; do
+      [[ -e "$entry" || -L "$entry" ]] || continue
+      case "${entry##*/}" in
+        .iwork) continue ;;
+        CLAUDE.md|AGENTS.md) grep -qF "<!-- iwork:context -->" "$entry" 2>/dev/null && continue ;;
+        # The old project lock was iwork's; any other dot-directory (the
+        # master's .claude/ settings, say) belongs to someone else.
+        .lock) ;;
+        .*) [[ -d "$entry" && ! -L "$entry" ]] && continue ;;
+      esac
+      mkdir -p "$aside/$name" && mv "$entry" "$aside/$name/" || die "could not move $entry aside"
+      moved=$((moved + 1))
+    done
+    write_project_context "$name" "$(marker_get "$dir/.iwork/project" IWORK_PROJECT_ID)"
+  done
+  while IFS= read -r task; do
+    [[ -n "$task" && -f "$(task_marker "$task")" ]] || continue
+    name="$(task_project_name "$task" || true)"
+    [[ -z "$only" || "$only" == *" $name "* ]] || continue
+    while IFS= read -r entry; do
+      [[ -n "$entry" ]] || continue
+      [[ "$entry" == ".project" ]] && continue
+      [[ "$entry" == .* && -d "$TASKS_DIR/$task/$entry" && ! -L "$TASKS_DIR/$task/$entry" ]] && continue
+      mkdir -p "$aside/_tasks/$task" && mv "$TASKS_DIR/$task/$entry" "$aside/_tasks/$task/" || die "could not move $task/$entry aside"
+      moved=$((moved + 1))
+    done < <(stray_files "$TASKS_DIR/$task")
+    # The link to the project folder is replaced by the marker; no trailing
+    # slash, or rm would follow it into the project.
+    [[ -L "$TASKS_DIR/$task/.project" ]] && rm -f "$TASKS_DIR/$task/.project"
+    # A CLAUDE.md / AGENTS.md the old iwork wrote is replaced whole; whatever
+    # was added to it by hand is kept with the rest.
+    for entry in CLAUDE.md AGENTS.md; do
+      context_file_is_legacy "$TASKS_DIR/$task/$entry" || continue
+      mkdir -p "$aside/_tasks/$task" && cp -p "$TASKS_DIR/$task/$entry" "$aside/_tasks/$task/" ||
+        die "could not keep a copy of $task/$entry"
+      moved=$((moved + 1))
+    done
+    refresh_task "$task"
+  done < <(list_worktree_folders)
+
+  echo ""
+  echo "Moved in. Every project and task on this machine is in the iwork server now."
+  if (( moved > 0 )); then
+    echo "The old files ($moved) are in $aside, untouched; delete that once you are happy."
+  fi
+  # Where the old iwork read its templates from, and seeded them on first use.
+  for template in "${IWORK_CONTEXT_TEMPLATE:-$HOME/.config/iwork/task-context.md.tmpl}" \
+                  "${IWORK_PROJECT_TEMPLATE:-$HOME/.config/iwork/project-context.md.tmpl}"; do
+    [[ -f "$template" ]] || continue
+    echo "Not imported: $template. The context templates are the server's now;"
+    echo "  if you changed this one, carry it over with 'iwork template set' (see 'iwork template -h')."
+  done
+  echo "The panel: $(cmd_server url)"
+}
+
+cmd_export() {
+  local out="${1:-}"
+  local bin=""
+
+  [[ -n "$out" && $# -eq 1 ]] || die "usage: iwork export <new-directory>"
+  server_listen_addr >/dev/null ||
+    die "export reads the database directly, so it runs on the machine that holds it"
+  bin="$(require_server_bin)"
+  "$bin" export --db "$IWORK_SERVER_DB" --out "$out" || die "export failed"
 }
 
 if [[ $# -eq 0 ]]; then
@@ -7896,8 +8496,25 @@ if [[ $# -eq 0 ]]; then
 fi
 
 case "${1:-}" in
-  rm|list|cd|init|install-hooks|project|todo|log|decided|done|drop)
+  rm|list|cd|init|install-hooks|project|todo|log|decided|done|drop|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export)
     warn_message_undelivered "'$1' does not start an agent"
+    ;;
+esac
+case "${1:-}" in
+  -*) ;;
+  *)
+    if [[ -n "$BRIEF_FILE" && "${2:-}" != "-r" ]] && [[ "$1" =~ ^(rm|list|cd|init|install-hooks|project|todo|log|decided|done|drop|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export|add-repo|park|cull|claude|codex|master|resurrect|repos|skills|update-agents|config)$ ]]; then
+      warn "--brief applies only when creating a task; ignored for '$1'"
+    fi
+    ;;
+esac
+
+# A shell waits on completion with the prompt frozen: one quick try, and never
+# a server start.
+case "${1:-}" in
+  --complete-*|--resolve-*)
+    SERVER_TIMEOUT=1
+    SERVER_FAIL_FAST=1
     ;;
 esac
 
@@ -7943,7 +8560,7 @@ case "${1:-}" in
     ;;
   --complete-projects)
     require_config
-    list_projects "${2:-}"
+    list_projects "${2:-}" || true
     exit 0
     ;;
   --resolve-worktree-folder)
@@ -8045,6 +8662,26 @@ if [[ "${1:-}" == "project" ]]; then
   exit $?
 fi
 
+# Each of these is a branch name too, so 'iwork report -r api' stays a task.
+if [[ "${2:-}" != "-r" ]]; then
+  case "${1:-}" in
+    doc) shift; cmd_doc "$@"; exit $? ;;
+    context) shift; cmd_context "$@"; exit 0 ;;
+    search) shift; cmd_search "$@"; exit $? ;;
+    task) shift; cmd_task "$@"; exit 0 ;;
+    whoami) shift; cmd_whoami "$@"; exit 0 ;;
+    guide) shift; cmd_guide "$@"; exit 0 ;;
+    refresh-context) shift; cmd_refresh_context "$@"; exit 0 ;;
+    template) shift; cmd_template "$@"; exit 0 ;;
+    handoff) shift; cmd_handoff "$@"; exit 0 ;;
+    brief) shift; cmd_task_doc BRIEF.md brief "$@"; exit 0 ;;
+    report) shift; cmd_task_doc report.md report "$@"; exit 0 ;;
+    server) shift; cmd_server "$@"; exit $? ;;
+    migrate) shift; cmd_migrate "$@"; exit 0 ;;
+    export) shift; cmd_export "$@"; exit 0 ;;
+  esac
+fi
+
 case "${1:-}" in
   todo|log|decided|done|drop)
     capture_verb="$1"
@@ -8137,6 +8774,7 @@ if [[ "${1:-}" == "park" ]]; then
     # park stashes and moves a real branch, so confirm before any of that.
     ensure_project "$park_project"
   fi
+  assert_task_name_free_on_server "$park_folder"
 
   park_current_repo "$park_folder" "$park_project"
   exit 0
@@ -8283,7 +8921,7 @@ if [[ "${1:-}" == "add-repo" ]]; then
   fi
 
   create_worktrees "$branch" "$folder_name" "${repos[@]}"
-  refresh_task_blocks "$folder_name" "$branch"
+  register_task "$folder_name" "$branch"
   report_task_skills "$folder_name"
   extend_task_session "$folder_name"
   exit 0
@@ -8376,7 +9014,11 @@ folder_name="${branch//\//-}"
 
 # Fail before creating anything: a task and a project that share a name would
 # compete for the same tmux window, and the status hook could not tell them
-# apart.
+# apart; a live task of this name on another machine would refuse the
+# registration once the worktrees exist; and a server that is not there could
+# not take the task at all.
+new_project_id=""
+new_project_name=""
 if [[ -n "$PROJECT_FLAG" ]]; then
   require_projects_dir
   validate_project_name "$PROJECT_FLAG"
@@ -8387,14 +9029,21 @@ if [[ -n "$PROJECT_FLAG" ]]; then
 
   # Prompt and create up front: aborting here must leave nothing behind.
   ensure_project "$PROJECT_FLAG"
+  new_project_id="$PROJECT_ID"
+  new_project_name="$PROJECT_NAME"
 fi
+assert_task_name_free_on_server "$folder_name"
 
 create_worktrees "$branch" "$folder_name" "${repos[@]}"
-write_task_context "$folder_name" "$branch"
+register_task "$folder_name" "$branch" "$new_project_id" "$new_project_name"
 report_task_skills "$folder_name"
 
-if [[ -n "$PROJECT_FLAG" ]]; then
-  attach_task_to_project "$folder_name" "$PROJECT_FLAG" "$branch"
+if [[ -n "$BRIEF_FILE" ]]; then
+  SERVER_TIMEOUT=$SERVER_DOC_TIMEOUT server_request PUT "/api/doc?task=$(task_id_of "$folder_name")&path=BRIEF.md" \
+    -H "Content-Type: application/octet-stream" --data-binary "@$BRIEF_FILE" ||
+    die_server "the task is in place, but its brief was not stored ('iwork brief $folder_name -f $BRIEF_FILE' retries)"
+  echo "Stored the brief for '$folder_name'"
+  [[ -n "$INITIAL_MESSAGE" ]] || INITIAL_MESSAGE="Your brief is ready: run 'iwork brief', then start on it."
 fi
 
 agent_message_args "$IWORK_AGENT"

@@ -8,6 +8,12 @@ spanning several repositories. `iwork` groups the worktrees for a task into a si
 folder, maps that folder to one tmux window, and seeds it with context files so an
 agent knows the scope.
 
+What tasks and projects know — decisions, todos, notes, briefs, which agents are
+live — is not kept in files. A small local server, `iworkd`, keeps it in SQLite and
+serves a web panel over it; the `iwork` CLI is how you and your agents read and
+write it. Upgrading from an iwork that kept this in files? See
+[Updating](#from-an-iwork-that-kept-project-memory-in-files) first.
+
 ## Layout it manages
 
 `iwork` assumes your project repositories live as direct children of a single
@@ -18,14 +24,25 @@ directory (`IWORK_REPO_DIR`). Task folders are collected in a tasks directory
 ~/dev/projects/                  # IWORK_REPO_DIR (you choose this)
 ├── backend-api/                 # your repos (real git repos, direct children)
 ├── frontend/
-├── projects/                    # IWORK_PROJECTS_DIR — memory spanning many tasks
+├── projects/                    # IWORK_PROJECTS_DIR — one workspace folder per project
 └── tasks/                       # IWORK_TASKS_DIR — task folders live here
     └── feat-login/              # one task folder
         ├── backend-api/         # a git worktree, named after its repo
         ├── frontend/            # another worktree, same branch
-        ├── CLAUDE.md            # generated task context (scopes the agent)
+        ├── .iwork/task          # marker: this task's id (and its project's)
+        ├── CLAUDE.md            # task context, rendered by the server (scopes the agent)
         └── AGENTS.md            # identical content, for Codex
 ```
+
+What tasks and projects know — decisions, todos, notes, briefs, which agents are
+live — is not in this tree. It is in one SQLite database,
+`~/.local/share/iwork/iwork.db`, kept by the iwork server (see
+[The iwork server](#the-iwork-server-one-store-and-a-control-panel)).
+A task folder holds the worktrees, a
+`.iwork/task` marker with the ids the server knows the task by, and the generated
+`CLAUDE.md` / `AGENTS.md`. A project's workspace under `projects/` is the folder its
+master runs in: a `.iwork/project` marker and the same generated context, nothing
+else.
 
 Each worktree subdirectory carries the same name as the repo it came from, so a
 path inside a task reads like a path inside the repo itself.
@@ -45,10 +62,13 @@ The tool itself can live anywhere — it does **not** need to be under `IWORK_RE
 ## Requirements
 
 - `bash` and `git` (any version with `git worktree` — i.e. anything modern)
+- `curl` — the CLI talks to the server with it
+- Go — to build the iwork server once (`iwork server build`; the version is in
+  `server/go.mod`). SQLite is compiled in; there is nothing else to install.
 - `tmux` — optional; only needed for the window management. Everything works
   without it (see `--no-tmux`).
-- `python3` — needed for `iwork install-hooks`, and for the hook that logs PRs
-  automatically. Everything else works without it.
+- `python3` — needed for `iwork install-hooks`, and for the hooks that log PRs
+  and point out stray files. Everything else works without it.
 - `claude` / `codex` on your `PATH` — only for those subcommands.
 
 ## Setup
@@ -56,7 +76,7 @@ The tool itself can live anywhere — it does **not** need to be under `IWORK_RE
 ### 1. Clone
 
 ```bash
-git clone https://github.com/sbkis/iwork.git
+git clone https://github.com/sbkis-lab/iwork.git
 ```
 
 Clone it wherever you like.
@@ -87,7 +107,22 @@ IWORK_REPO_DIR="$HOME/dev/projects"
 # IWORK_TASKS_DIR="$IWORK_REPO_DIR/tasks"
 ```
 
-### 4. Enable shell integration (recommended)
+### 4. Build the server
+
+Project and task memory lives in **iworkd**, a small Go server with SQLite compiled
+in, so the one thing to install is a Go toolchain. Build it once:
+
+```bash
+iwork server build      # go build into server/iworkd, next to the iwork script
+iwork server install    # optional: start it at login (launchd on macOS, systemd on Linux)
+```
+
+Any command that needs the server starts it when it is down, so `install` is a
+convenience. A new install needs nothing else. Without a build, those commands stop and say so. Already using an
+older iwork that kept project memory in files? Run `iwork migrate` once after
+this: see [Moving over from an older iwork](#moving-over-from-an-older-iwork).
+
+### 5. Enable shell integration (recommended)
 
 `iwork cd` needs to change your shell's directory, and `park`/`claude`/`codex` are
 nicer when the shell can `cd` for you — so `iwork` ships a wrapper function plus tab
@@ -114,19 +149,20 @@ binary. Without this step the tool
 still works, except `iwork cd` — which requires the wrapper — will tell you to set
 it up.
 
-### 5. Install Claude Code status hooks (optional)
+### 6. Install Claude Code hooks (recommended)
 
 These keep the tmux window name in sync with the agent state
-(`*task` = busy, `!task` = waiting for you) and put the same marker on the
-session names, derived from the windows inside them. Idempotent; shows the change
-and asks before writing.
+(`*task` = busy, `!task` = waiting for you) and publish a session's state derived
+from the windows inside it. They also connect each agent session to the server: it is
+registered, given its task's context as it starts, and its PRs are logged. A
+project's master needs them. Idempotent; shows the change and asks before writing.
 
 ```bash
 iwork install-hooks              # edits ~/.claude/settings.json
 iwork install-hooks path/to/settings.json   # or a specific settings file
 ```
 
-### 6. Recommended tmux config (optional)
+### 7. Recommended tmux config (optional)
 
 iwork keeps its windows in sessions of its own — `tasks` for loose tasks, one
 `projects-<project>` per project, one `tasks-<task>` per `--big` task (see
@@ -214,9 +250,16 @@ iwork update-agents
 iwork feat/token-api -r auth-service -p auth-rewrite
 
 # From inside a task: orient, capture, record — no flags needed
-iwork project show
+iwork context
 iwork todo "auth-service retries need backoff"
 iwork decided "cursor pagination, not offset — offset was O(n) at 100k rows"
+
+# The control panel: every project, task and agent, live
+open "$(iwork server url)"
+
+# Coming from an older iwork that kept project memory in files (once)
+iwork migrate --dry-run
+iwork migrate
 ```
 
 ## Projects: memory across many tasks
@@ -227,98 +270,108 @@ none of it — so you re-explained the effort every time, and anything that surf
 mid-session but didn't belong in the current PR lived only in your head until you
 remembered to act on it.
 
-A **project** is a directory of markdown that outlives any one task:
+A **project** is a record in the iwork server that outlives any one task:
 
 ```bash
 iwork feat/token-api -r auth-service -p auth-rewrite
 ```
 
 The project is created on first use (after confirming), and the task folder gets a
-`.project` symlink pointing at it. To create one before any task exists, say to
-start its [master](#the-master-one-agent-whose-job-is-the-project) first, use
-`iwork project new auth-rewrite`: the command is the confirmation, so it never
-prompts, and it works from a session with no terminal. It refuses a name that is
-already a project (in any case) or a task.
+`.iwork/task` marker naming the task and its project. To create one before any task
+exists, say to start its [master](#the-master-one-agent-whose-job-is-the-project)
+first, use `iwork project new auth-rewrite`: the command is the confirmation, so it
+never prompts, and it works from a session with no terminal. It refuses a name that
+is already a task.
 
 ```
+~/.local/share/iwork/iwork.db          # everything the project knows
 ~/dev/projects/
 ├── projects/                          # IWORK_PROJECTS_DIR
-│   └── auth-rewrite/
-│       ├── PROJECT.md                 # curated brief: goal, where we are, constraints
-│       ├── LOG.md                     # append-only, one timestamped line per entry
-│       ├── TODO.md                    # captured-not-now, tagged with where and when
-│       ├── history.tsv                # append-only task events (opened/detached/closed)
-│       ├── agents.tsv                 # append-only session events; who is live is derived
-│       └── notes/                     # anything that outlives one task
+│   └── auth-rewrite/                  # the project's workspace: where its master runs
+│       ├── .iwork/project             # marker: the project's id
+│       ├── CLAUDE.md                  # rendered by the server
+│       └── AGENTS.md
 └── tasks/
     └── feat-token-api/
         ├── auth-service/
-        ├── .project -> /abs/path/to/projects/auth-rewrite   # absolute
-        ├── CLAUDE.md                  # now carries an <!-- iwork:project --> block
+        ├── .iwork/task                # marker: the task's id, and the project's
+        ├── CLAUDE.md                  # rendered by the server: carries the project too
         └── AGENTS.md
 ```
 
+What a project knows is in the database: its brief (`PROJECT.md`), the log of
+decisions, todos, documents and notes, handoffs, every task's brief and report,
+and which tasks and agents it had. The workspace holds only the marker and the
+generated context. It must not be inside the tasks directory, since anything there
+is treated as a task.
+
 Project memory is never touched by `iwork rm`, the same guarantee branches already
-get. The `.project` symlink does two jobs: it tells iwork which project a task
-belongs to — which is what makes `iwork todo` work with no arguments from any
-depth inside the task — and it puts the memory at a path *inside* the task
-directory, so reaching it never conflicts with the agent's "stay in this
-directory" scope.
+get: removing a task closes it in the server and what it recorded stays. The
+`.iwork/` marker is how every `iwork` command knows where it is — which is what
+makes `iwork todo` work with no arguments from any depth inside the task — and
+because the agent asks the CLI rather than opening files, there is no path to reach
+that could conflict with its "stay in this directory" scope.
 
-### Reads through the CLI, writes only through the CLI
+`PROJECT.md` is yours. It is a document like the others; edit it in the panel or
+with `iwork doc put PROJECT.md --force -f <file>`. The agent is told to report
+staleness rather than fix it, so the curated brief stays curated.
 
-The generated `CLAUDE.md` / `AGENTS.md` gain a marker-delimited block naming the
-project and its goal, and pointing at three read commands:
+### Reads and writes go through the CLI
+
+The generated `CLAUDE.md` / `AGENTS.md` name the task and project and tell the agent
+to start with `iwork context`. The read commands:
 
 ```bash
-iwork project show [-n N]     # goal, live tasks, open todos, recent log, past tasks
-iwork project grep <pattern>  # search the whole memory
-iwork project cat notes/x.md  # read one file grep turned up
+iwork context [-n N]          # this task's brief, decisions and todos; then the project's goal,
+                              # open todos, recent decisions, sibling tasks, newest handoff
+iwork search <words>          # the log, todos and every document; --task, --all
+iwork doc ls                  # the project's documents, and each task's
+iwork doc cat notes/x.md      # read one
+iwork project show [-n N]     # the project alone, without a task's view
 ```
 
-The files stay reachable through the symlink, and the block says so — a rule the
-agent can see is false is a rule it stops believing. For **reads** the commands
-are a recommendation with a real reason: `project show` is assembled and bounded,
-whereas `LOG.md` grows without limit and mostly concerns other tasks. It also
-means what an agent learns at startup can be improved centrally, without touching
-every task's `CLAUDE.md`.
+For **reads** the commands are a recommendation with a real reason: `context` is
+assembled and bounded, whereas the log grows without limit and mostly concerns
+other tasks. It also means what an agent learns at startup can be improved
+centrally (edit a template, then `iwork refresh-context --all`) without touching
+every task's `CLAUDE.md` by hand.
 
 For **writes** it is a hard rule, and this one is about correctness rather than
-taste. Tasks run in parallel, so several agents append to the same `LOG.md` and
-`TODO.md` while you work. `iwork log` / `todo` / `decided` add a single line
-atomically; an agent using an editing tool does read-modify-write and silently
-drops whatever a sibling appended in between. `LOG.md` is append-only and
-`TODO.md` ids are referenced from other tasks, so a rewrite loses work that isn't
-its own.
+taste: memory lives in iwork, not in files. Tasks run in parallel, so several agents
+record at once. `iwork log` / `todo` / `decided` / `done` / `drop` each add or change
+one entry in one transaction; an agent using an editing tool on a shared file does
+read-modify-write and silently drops whatever a sibling wrote in between. Longer
+writing goes through `iwork report`, `doc put` and `handoff`. A document is replaced
+whole, with the earlier version kept, so it is for one writer; for something several
+agents add to, use the log. A file left in a task folder is seen by no one, is never
+committed, stops the task from being culled, and is deleted with the worktrees.
 
-None of this is enforced — `iwork project show` prints the project's absolute path
-in its own header, so a determined agent can always find the files. It is a
-convention with a reason the agent can check, which is the most a prompt can buy.
-
-`PROJECT.md` is yours. The block tells the agent to report staleness rather than
-fix it, so the curated brief stays curated.
+None of this is enforced — an agent can still write a file — but the hooks point
+such a file out, and every rule has a reason the agent can check, which is the
+most a prompt can buy.
 
 ### How the agent discovers the rest
 
-The block names `iwork` as a CLI on the agent's PATH and points at
-`iwork project -h`, so the verbs listed in a months-old `CLAUDE.md` are not the
-only source of truth as the tool grows.
+The context names `iwork` as a CLI on the agent's PATH and points at `iwork guide`,
+the agent's manual ([docs/agents.md](docs/agents.md)), so the verbs listed in a
+months-old `CLAUDE.md` are not the only source of truth as the tool grows.
+`iwork project -h` lists just the project commands, in three groups — Reading,
+Recording, and Managing — where the third is labelled as the operator's.
 
-It deliberately does **not** point at `iwork -h`. That is ~220 lines of mostly
+It deliberately does **not** point at `iwork -h`. That is a long page of mostly
 operator material, and it advertises `iwork rm -f`, which deletes worktrees
 *including ones with uncommitted work* — not something to hand an agent that is
-casting around for what it can do. `iwork project -h` is 33 lines in three
-groups — Reading, Recording, and Managing — where the third is labelled as the
-operator's, alongside a line in the block saying that creating tasks,
+casting around for what it can do. The context says instead that creating tasks,
 `add-repo`, `rm` and `park` are not the agent's to run uninvited.
 
-Because the block is marker-delimited, one code path serves a new task, a retrofit
-and a refresh, and your own edits to the rest of the file survive untouched.
+Because the context sits in a marker-delimited block, one code path serves a new
+task, a retrofit and a refresh, and your own edits to the rest of the file survive
+untouched.
 
 ### Capturing without derailing the session
 
 From inside a task — or any directory under it — no flags are needed; the project
-is read from the `.project` link:
+is read from the `.iwork/task` marker:
 
 ```bash
 iwork decided "cursor pagination, not offset — offset was O(n) at 100k rows"
@@ -336,42 +389,42 @@ iwork drop t7dc4      # abandon one
 
 Ids are 32-bit, so a collision is not something you should meet. If one ever
 happens, `done`/`drop` list the candidates and take `--nth <n>` rather than
-refusing. Project names are matched against the spelling already on disk, so on
-a case-insensitive filesystem `-p MyProj` attaches to an existing `myproj`
-instead of quietly becoming a second name over the same files.
+refusing.
 
 ### What happens without you asking
 
 Instructions in `CLAUDE.md` only fire if the agent decides to act on them, and
 `iwork decided` has no natural moment to fire on — decisions feel like part of the
-work, not an event. So three of the four paths are hooks instead (installed by
+work, not an event. So most of the paths are hooks instead (installed by
 `iwork install-hooks`, which is safe to re-run and only adds what is missing):
 
 | Hook | What it does | Judgement needed |
 |---|---|---|
-| `SessionStart` | Registers the session in `agents.tsv`, then runs `iwork project show` and injects the output as context | none — the agent cannot start without it |
+| `SessionStart` | Registers the session with the server, then prints the session template (`task-session` or `master-session`) and `iwork context` as the agent's context | none — the agent cannot start without it |
 | `SessionEnd` | Records that the session left, so it stops being listed as live | none — an event, not a judgement |
 | `PostToolUse` (Bash) | Logs the PR URL when the command really is `gh pr create` | none — a URL is a fact |
+| `PostToolUse` (Write, Edit) | Points out a file written outside every worktree, and where it belongs instead | none — the agent decides what to keep |
 | `PreCompact` | Prompts a flush right before the reasoning is discarded | the agent's, but at the right moment |
-| `Stop` / `UserPromptSubmit` / `Notification` | tmux window markers, plus the session marker derived from them | n/a |
+| `Stop` / `UserPromptSubmit` / `Notification` | tmux window markers, plus the session marker derived from them; the working / waiting state also goes to the server | n/a |
 
 Deliberately absent: anything that *forces* a log entry. A hook that demands one
-every session produces filler, and filler degrades the exact file every future
+every session produces filler, and filler degrades the exact log every future
 session reads. `PreCompact` says as much to the agent — record nothing if there is
 nothing worth keeping.
 
-Outside a project task every one of these prints nothing and exits 0, so
-installing them globally is safe. They exit 0 on failure too — an unwritable
-project directory makes a hook silent, never broken.
+Outside an iwork task or project workspace every one of these prints nothing and
+exits 0, so installing them globally is safe. They exit 0 on failure too: a server
+that is down costs a couple of seconds at most and never breaks the session, and
+hooks never start it. The one thing they do say is that a session the server
+refuses (a CLI and server too far apart, say) has no project memory, and why.
 
 Entries are capped at 800 characters (`IWORK_ENTRY_MAX_CHARS`) and collapsed to
-one line. `project show` prints them back and the `SessionStart` hook injects
-them into every session in the project, so an unbounded entry would follow you
-around forever with no supported way to remove it — `LOG.md` is append-only.
+one line. `iwork context` prints them back and the `SessionStart` hook injects them
+into every session in the project, so an unbounded entry would follow the project
+around for good.
 
-Each of these appends a single line with one `printf`, which is atomic — so agents
-working in parallel tasks cannot clobber each other, and capture never waits on a
-lock. Only the rewrite operations (`done`, `drop`) take one.
+Each entry is one transaction in the server, so agents working in parallel tasks
+cannot clobber each other, and capture needs no lock file.
 
 #### What the markers mean
 
@@ -403,49 +456,52 @@ inside `iwork` (`list`, `cd`, `claude`, `codex`, `add-repo`, `rm`) matches a
 session name with any marker ignored regardless, so a tree marked by an older
 version, or by `IWORK_SESSION_MARKERS=on`, keeps working.
 
-### Live state is never cached
+### What is stored, and what is read live
 
-Which tasks exist, what branch they are on and what their agents are doing is read
-from the filesystem and tmux on every call, exactly as `iwork list` does. Nothing
-about it is stored, so nothing about it can go stale: delete a task folder by hand
-and `project show` simply stops listing it as live.
+The server stores what cannot be derived once a task folder is gone: a task's
+branch, its repos, what it was stacked on, which machine its worktrees are on, when
+it opened and closed, and every agent session. What is derived stays derived:
+`iwork list` and the tmux markers read the filesystem and tmux on every call, as
+they always did, so deleting a task folder by hand cannot leave a stale entry in
+them.
 
-`history.tsv` records only what *cannot* be derived once a task folder is gone —
-the branch, the repos, when it opened and closed. It is append-only, one line per
-event, so it never needs rewriting and two tasks closing at once cannot corrupt it.
+A session is the server's to judge: each server checks the pids of its own sessions
+and ends the ones that died, and a session on a machine that has gone silent is
+shown as "machine not reporting" rather than as live.
 
 ### Who is working on what
 
 A project that spans a dozen tasks spans a dozen agents, and nothing recorded
-which of them was where. `SessionStart` now registers the session before it
-prints the brief, and `SessionEnd` records it leaving:
+which of them was where. `SessionStart` registers the session with the server
+before it prints the brief, `SessionEnd` records it leaving, and the other hooks
+keep its working / waiting state current:
 
 ```bash
 iwork project agents
 ```
 ```
 Agents (live) in project 'auth-rewrite':
+  (master)
+    session 4b2f6a90-…  pid 42150  tmux pane %120  on studio
+    working, last active 1m ago
   feat-refresh-flow
-    session 9e8d8f11-…  pid 42164  tmux pane %121
+    session 9e8d8f11-…  pid 42164  tmux pane %121  on studio
+    idle, last active 12m ago
   feat-token-api
-    session c1d195bf-…  pid 42164  tmux pane %153
-    last active 4m ago
-    session 1e0c8e77-…  pid 42164  tmux pane %136
+    session c1d195bf-…  pid 42164  tmux pane %153  on studio
+    waiting, last active 4m ago
+    session 1e0c8e77-…  pid 42164  tmux pane %136  on studio
+    working, last active 1m ago
 ```
 
-`project show` carries the same thing in one word per task — `feat-token-api
-2 agents` — so every session already knows how crowded the project is without
-asking. A task can hold several agents, so this is task → *many*; a file with
-one line per task would silently lose one.
+Sessions from every machine with work in the project are listed, and each line says
+which. A task can hold several agents, so this is task → *many*. The project
+[master](#the-master-one-agent-whose-job-is-the-project) is listed as `(master)`
+rather than under a task, because it has none — and for the same reason it is not
+counted against one.
 
-A row also records the session's role. The project [master](#the-master-one-agent-whose-job-is-the-project)
-is listed as `(master)` rather than under a task, because it has none — and for
-the same reason it is not counted against one. The column is appended rather
-than inserted, so an `agents.tsv` written before masters existed keeps every
-field where it was and reads back as the task agents it recorded.
-
-Everything else in a row comes from the environment the hook already runs in
-(`CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID`, `TMUX_PANE`), plus `transcript_path`
+Everything in a session's record comes from the environment the hook already runs
+in (`CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID`, `TMUX_PANE`), plus `transcript_path`
 from the payload — pulled out with the same `sed` that reads the event name, so
 the hook still needs no JSON parser.
 
@@ -459,7 +515,7 @@ that nothing could reach.
 ### Joining the listing to something you can message
 
 ```bash
-iwork project agents --json    # one object per live session, with api_version
+iwork project agents --json    # one object per live session
 iwork project agents --tsv     # the same fields for awk, cut and fzf
 ```
 
@@ -470,41 +526,28 @@ on the tmux pane — and message the name that comes back.
 
 The session id is a join key, not an address. `--json` exists so the
 [master](#the-master-one-agent-whose-job-is-the-project) can do that join
-mechanically instead of by eye; the columns are `task`, `role`, `session`, `pid`,
-`pane`, `transcript`, `last_active_seconds`, and absent values are `null` rather
-than `""` so a consumer testing for a pane does not have to know that an empty
-string means there is none. `api_version` is there for the reason any
-out-of-process consumer needs one — to detect skew rather than guess.
+mechanically instead of by eye; each object has `session`, `task`, `role`, `pid`,
+`pane`, `transcript`, `server` (the machine), `state` and `unknown`, which is true
+when that machine has stopped reporting and the session may not be live at all.
 
 There is deliberately no `iwork say <task> "..."`. Typing into another agent's
 pane is not safe, and iwork already knows it: `open_task_window` refuses to
 deliver `-m` into a window that is already open, because the pane may be sitting
-at a shell rather than at an agent. `agents.tsv` is better evidence than that
-path has — a registered session, a pid `kill -0` confirms, a transcript whose
-mtime shows activity — but none of it says the pane is at a prompt rather than
+at a shell rather than at an agent. The server's session list is better evidence
+than that path has — a registered session, a pid the server confirms, a state the
+hooks report — but none of it says the pane is at a prompt rather than
 mid-tool-call, and a stray Enter into a permission dialog answers it. The join
 above goes through the harness, which knows.
 
-**Liveness is derived, never stored** — the same rule the rest of the project
-memory follows. `agents.tsv` is an append-only log of registrations and
-departures; `project agents` reduces it to the last row per session, drops the
-ones that said they were leaving, and then drops the ones that never got the
-chance:
+**Liveness is checked, never assumed.** A session is a row that said it started;
+the server drops the ones that said they were leaving, and ends the ones that never
+got the chance by checking the pid. So a killed pane, a crash or a `kill -9` costs
+nothing: the row stops being an answer. Pids are reused, so a row can in principle
+outlive its session until something inherits its number — the pane exists precisely
+so the authoritative live-session list gets the final say.
 
-```bash
-kill -0 "$pid"   # the same tell project_lock uses for a dead lock holder
-```
-
-So a killed pane, a crash or a `kill -9` costs nothing: the row stays on disk
-and stops being an answer. Pids are reused, so a row can in principle outlive
-its session until something inherits its number — the pane exists precisely so
-the authoritative live-session list gets the final say.
-
-A project created before this existed has no `agents.tsv`; the first
-registration writes the header itself, so there is no migration step.
-
-Reading from the project directory itself now works without naming it, which is
-where a session coordinating the others would be run:
+Reading from the project's workspace itself works without naming the project, which
+is where a session coordinating the others would be run:
 
 ```bash
 cd ~/dev/projects/projects/auth-rewrite
@@ -513,8 +556,8 @@ iwork project show
 ```
 
 Standing in the project beats `IWORK_PROJECT` for the same reason a task's
-`.project` link does: an env var exported once in a shell profile must not
-quietly redirect the thing in front of you.
+marker does: an env var exported once in a shell profile must not quietly redirect
+the thing in front of you.
 
 ### Culling: how a master tears down its own tasks
 
@@ -548,6 +591,9 @@ Branches survive, exactly as they do under `rm`, so a culled task comes back:
 ```bash
 iwork feat/login-bug --from feat/login-bug -r backend-api
 ```
+
+A culled task is closed in the server, like a removed one: its log entries, report and
+documents stay, and `iwork report <task>` still reads what it found.
 
 **Committed-but-unpushed work is deliberately not a blocker.** The branch still
 has those commits once the worktree is gone. An earlier version refused on it,
@@ -592,17 +638,17 @@ session list to know whether anything in that project wants you. Started from
 outside tmux it builds the session in the background and tells you how to reach
 it. `project delete` takes the session with it.
 
-Its cwd is the project directory, which is what makes it cheap: every project
-verb already resolves the project from where you are standing, so `iwork project
-show`, `project agents`, `todo` and `decided` all work there with no arguments.
+Its cwd is the project's workspace, which is what makes it cheap: the `.iwork/project`
+marker there tells every project verb which project it is, so `iwork context`,
+`project agents`, `todo` and `decided` all work there with no arguments.
 
 **Stacked PRs are the case it earns its keep on.** `--from` already builds the
 chain; nothing knew the chain existed. The master does, because it chose the
 split — that task B branched off A, that B's PR targets A's branch rather than
 main, that when A merges the rest need rebasing. What it decides goes into the
 log as it goes, so the chain survives the session that planned it. The base a
-task was stacked on is recorded in `history.tsv` too, which is what lets the
-stack be reconstructed after the task folders are gone.
+task was stacked on is recorded with the task in the server too, which is what
+lets the stack be reconstructed after the task folders are gone.
 
 Standing in the project directory changes three things, so the master never has
 to spell them out:
@@ -618,19 +664,17 @@ is there to catch the accident. The reason it cannot rely on the usual
 confirmation is that `confirm()` reads `/dev/tty`, which a tmux pane running an
 agent has: the prompt would be answered by the agent it was meant to stop.
 
-**The master's instructions come from the `SessionStart` hook**, not from a
-`CLAUDE.md` in the project directory. That is deliberate. A file would have to be
-named `CLAUDE.md` to be loaded at all, and `.project` symlinks the project into
-every task — so a task agent that opened it would inherit instructions telling it
-to spawn tasks. Delivering the role through the hook removes that path instead of
-mitigating it, and leaves nothing hand-edited for `project delete` to take with
-it. The cost is that `install-hooks` is not optional here: without it the master
-comes up as an ordinary agent in a directory of markdown, and says so rather than
-looking fine.
+**The master's instructions come from the `SessionStart` hook.** The workspace
+does hold a generated `CLAUDE.md` / `AGENTS.md`, but it only says whose workspace
+this is and where the memory lives. What a master is, and which commands are its
+own, arrive through the hook, rendered from the `master-session` template (a task
+agent gets `task-session` instead), so the role never reaches a task agent: tasks
+do not run in the workspace. The cost is that `install-hooks` is not optional here:
+without it the master comes up as an ordinary agent in a folder with only a marker
+in it, and says so rather than looking fine.
 
-`project agents` marks it as `(master)` and `project show` carries one line for
-it, so every task agent can see whether a coordinator is live. It is not counted
-against any task: its row has no task, by definition.
+`project agents` lists it as `(master)`, so anyone can see whether a coordinator is
+live. It is not counted against any task: its session has no task, by definition.
 
 ### Reaching a master from your phone
 
@@ -670,7 +714,7 @@ tell you *which* session is which:
 4. `ListAgents` again — that session should have flipped to working
 
 ```
-agents.tsv     session 1e0c8e77-…                        tmux pane %136
+iwork          session 1e0c8e77-…                        tmux pane %136
 the harness    feat-project-memory-9c [1e0c8e] · idle ·  tmux tasks:@55.%136
 ```
 
@@ -695,7 +739,7 @@ iwork --detach -m "rebase onto feat-zero, the shape changed" claude feat-token-a
 **For anything that should outlive the conversation, use the log.** `iwork
 decided` and `iwork todo` are read by every session on the way in, which is a
 guarantee no message queue offers. iwork briefly had one — `say`/`reply`/`inbox`,
-backed by an append-only `inbox.tsv` and delivered by the hooks — and it was cut
+delivered by the hooks — and it was cut
 before it shipped. Every case it covered was already covered better: a live agent
 by `SendMessage`, one that is not running by `claude -m`, and anything durable by
 the project log it duplicated.
@@ -716,15 +760,16 @@ iwork project delete -rf auth-rewrite                # and every task still atta
 the one thing in iwork that cannot be rebuilt from git. `-r` takes them with it:
 
 ```
-This deletes ~/dev/projects/projects/auth-rewrite and everything in it:
-  PROJECT.md, LOG.md, TODO.md, history.tsv, agents.tsv, notes/
+This deletes project 'auth-rewrite' from iwork, for every machine:
+  its brief, log, todos, notes, handoffs, every task's brief and report,
+  and its workspace ~/dev/projects/projects/auth-rewrite
 
 and these tasks, with every worktree in them:
   - feat-token-api
   - feat-session-store  (HOLDS UNCOMMITTED WORK, which -f drops)
 
 Branches are kept, as always, so a task here comes back with
-'iwork <branch> --from <branch>'. The project memory does not.
+'iwork <branch> --from <branch>'. The project's memory does not.
 ```
 
 Both halves have to be spelled out — `-r` without `-f` is still refused, and `-f`
@@ -732,15 +777,12 @@ without `-r` still stops at the attached tasks. Every task is named one per line
 before anything happens, and one holding uncommitted work is called out, since
 `-f` is what drops it. The confirmation says so too.
 
-Tasks go first, because removing one writes its closing row to the `history.tsv`
-that lives in the project directory. Their branches survive exactly as under
-`rm`, so the worktrees are re-creatable; the memory is not, which is the whole
-reason this is gated twice.
+Tasks go first. Their branches survive exactly as under `rm`, so the worktrees are
+re-creatable; the memory is not, which is the whole reason this is gated twice.
 
 A task belongs to exactly one project. Attaching it to a second one refuses rather
 than silently relinking, which would leave its history stranded in the first.
-`iwork park <task> -p <project>` works too. Detaching is recorded in
-`history.tsv`, so a task you detached does not keep showing up as still open.
+`iwork park <task> -p <project>` works too.
 
 The task name can be left out. `project add`, `project rm` and `add-repo` act on
 the task whose directory you are standing in — the same inference `iwork todo`
@@ -790,24 +832,126 @@ bring a repo in on a branch of its own, which is how a task ends up mixed in the
 first place. It applies to `add-repo` only; when creating a task the branch is
 the first argument.
 
-`project add` hits the same wall, because a project records one branch per task.
+`project add` hits the same wall, because a task records one branch.
 There `-b` does not apply: put the worktrees on one branch first, or attach a
 task that already is.
 
-A `~/.config/iwork/task-context.md.tmpl` created before the marker blocks
-existed has no `<!-- iwork:repos -->` markers, and the template is never
-overwritten — so `add-repo` had no block to refresh and the repo list in tasks
-built from it stayed wrong forever. The next task creation now adds the markers
-around the template's `{{REPOS}}` line and says that it did. The markers are
-structural rather than content, so this is a repair rather than an opinion:
-every line you wrote stays where it was, and a template that already has them
-is left alone. A `{{REPOS}}` that is inlined in a sentence, or appears more than
-once, is not a shape worth guessing at — those are left to you, and `add-repo`
-still warns at the point it matters.
+`add-repo` records the new repos with the server and re-renders the task's
+`CLAUDE.md` / `AGENTS.md`, so the repo list there stays right. Only the marked
+block is rewritten; anything else you put in those files stays where it was.
 
-`iwork project cat` reads files inside the project only — a symlink pointing out
-of it is refused. `project grep` forwards its extra arguments to ripgrep,
-including paths, so that one is a convenience rather than a boundary.
+`iwork project cat <path>` prints a document, or `LOG.md`, `TODO.md`,
+`history.tsv` or `agents.tsv` as views the server renders from the log, todos and
+events. They are read-only; `iwork search` is the way to look for something.
+
+## The iwork server: one store, and a control panel
+
+Everything projects and tasks know lives in **iworkd**, a small Go server backed by
+SQLite. There is one per machine, and the `iwork` CLI talks only to its own, over
+HTTP on localhost (`127.0.0.1:7420`). It also serves a web panel: every project,
+live task, agent (working or waiting for you), todo, decision and document,
+updating as agents write, and a form that starts a task on this machine.
+
+```bash
+iwork server build       # go build into server/iworkd; needs Go, SQLite is compiled in
+iwork server install     # start at login (launchd on macOS, systemd on Linux)
+iwork server status
+open "$(iwork server url)"
+```
+
+Any command that needs the server starts it if it is down; the hooks never do
+(`IWORK_SERVER_AUTOSTART`). `start`, `stop` and `restart` are there for when you
+want to do it yourself, and `rename <name>` sets what this machine is called in the
+panel.
+
+The data is one SQLite file, `~/.local/share/iwork/iwork.db` (`IWORK_SERVER_DB`),
+with `iwork.db-wal` and `iwork.db-shm` beside it while the server runs; they belong
+to it. It survives restarts and crashes; a power cut can lose the last second of
+writes, not the database. Nothing backs it up for you apart from a copy before each
+schema upgrade, so make sure your own backups cover `~/.local/share`. For a copy,
+use `iwork export <new-directory>`, which writes plain files anyone can read, or
+`sqlite3 iwork.db .backup`.
+
+To move it, stop the server, move all three files together, and point iwork at the
+new place. `iwork server install` writes the path into the login service, so run it
+again if you installed one:
+
+```bash
+iwork server stop
+mv ~/.local/share/iwork/iwork.db* /new/place/
+iwork config set IWORK_SERVER_DB /new/place/iwork.db
+iwork server install    # only if it starts at login
+``` Never put the database on a network drive or
+a synced folder: SQLite's locking does not hold there, and iworkd refuses to open a
+database on a network filesystem it can detect.
+
+Each server registers itself in the database, and every project, task and agent
+session records the machine that made it. The panel shows which machine each task's
+worktrees and each agent are on. Several machines sharing one database is the
+planned next step and is not built yet: it means swapping the file for libSQL, and
+the schema and the change log are already shaped for it. See
+[docs/server.md](docs/server.md#storage).
+
+By default iworkd answers only on localhost, and anyone who can reach localhost on
+the machine can use it. On a machine shared with other users, set
+`IWORK_SERVER_TOKEN`.
+
+### What agents are given
+
+The text in a task's or project's `CLAUDE.md` / `AGENTS.md`, and what a session is
+told as it starts, is rendered by the server from five templates, so every
+machine gives its agents the same words: `task-context`, `project-context`,
+`task-session`, `master-session` and `agent-guide` (what `iwork guide` prints).
+The defaults are compiled in. Edit one in the panel or with
+`iwork template set <name> -f <file>`, go back with `iwork template reset <name>`,
+and rewrite existing folders afterwards with `iwork refresh-context --all`.
+Only the marked block in those files is rewritten; anything else in them stays.
+
+### Longer writing
+
+Agents have somewhere to put longer writing other than loose files in a task
+folder. Those files used to block `cull` and vanished with the worktrees.
+
+```bash
+iwork doc put notes/design.md -f design.md    # any file, kept with the project
+iwork report -f report.md                     # this task's findings
+iwork handoff -f handoff.md                   # a master's handoff; 'iwork context' names the newest
+iwork feat/x -r api --brief brief.md          # a task whose brief is waiting for its agent
+iwork brief                                   # ...which reads it here
+```
+
+A document is replaced whole and the server keeps every earlier version.
+
+### Moving over from an older iwork
+
+Before the server, a project's memory was files in `IWORK_PROJECTS_DIR` (`LOG.md`,
+`TODO.md`, `history.tsv`, `agents.tsv`, `PROJECT.md`, `notes/`), and a task was tied
+to its project by a `.project` symlink. Until a project is moved in, commands that
+touch it say so and name `iwork migrate`.
+
+```bash
+iwork server build       # once
+iwork migrate --dry-run  # what would be imported; reads only
+iwork migrate            # import, register every task, verify, move the old files aside
+```
+
+Agents can keep running while it runs. The first `iwork` command each one makes
+afterwards uses the server; nothing needs restarting. Re-run `iwork install-hooks`
+once to add the hook that points out stray files. Everything is verified against
+the files first, and nothing is deleted: the old files go to
+`IWORK_PROJECTS_DIR/.before-server-<time>/`. It is safe to run again, and `-p <project>` limits a run to the projects named. `migrate` runs on the machine that
+holds the database. [docs/migrate.md](docs/migrate.md) has the details.
+
+### Upgrades
+
+Several releases can meet one database. A newer iworkd upgrades the schema when it
+opens the database, after copying the file to `iwork.db.bak-v<N>-<time>`. A CLI
+and a server too far apart each say which one to update ("update iwork", or
+restart the server after a build).
+
+- [docs/server.md](docs/server.md): running iworkd, the panel, security, upgrades, and the API
+- [docs/agents.md](docs/agents.md): the guide to hand an agent working in iwork (`iwork guide`)
+- [docs/migrate.md](docs/migrate.md): moving an older iwork's projects in, and back out
 
 ## Skills from the worktrees
 
@@ -1102,11 +1246,10 @@ Two things to know:
   (`git rebase feat/step-one`) if you need to catch up.
 - **Agents are told.** A stacked task's `CLAUDE.md`/`AGENTS.md` says what it was
   branched from, so the agent knows that work is already in its history and
-  shouldn't be built again. No template change needed: iwork appends a short
-  `## Base` section. If you'd rather place it yourself, put `{{BASE}}` in
-  `~/.config/iwork/task-context.md.tmpl` — e.g. ``all on branch `{{BRANCH}}`,
-  branched from {{BASE}}:`` — and the appended section is skipped. Tasks without
-  `--from` get no `## Base` section at all.
+  shouldn't be built again. The server records the base with the task and the
+  default `task-context` template prints it; if you edit that template, keep
+  the `.Task.Base` line (see [What agents are given](#what-agents-are-given)).
+  Tasks without `--from` say nothing about a base.
 
 ## Starting the agent with a prompt
 
@@ -1213,8 +1356,8 @@ The rule is a function of the task, which is what keeps it predictable:
 
 ### Moving an existing setup over
 
-Nothing on disk changes: project directories, `.project` links, `history.tsv`,
-`agents.tsv` and the task folders are untouched by this. The only thing that
+Nothing in the server or on disk changes: the projects, the tasks and their
+folders are untouched by this. The only thing that
 drifts is live tmux windows, and one command per project settles it:
 
 ```bash
@@ -1461,14 +1604,15 @@ Everything else comes back as an ordinary window.
 
 A master is a standing agent holding its project's brief, so starting a batch of
 them for projects that never had one is not a restore. `resurrect` restarts the
-masters whose window is there, and reopens the window of one the server took
-with it: a project that has had a master (`agents.tsv` says so) and still has
+masters whose window is there, and reopens the window of one a dead tmux server
+took with it: a project that has had a master (the iwork server has a master
+session recorded for it, and it did not end with `/exit` or a logout) and still has
 tasks gets its first window back running `claude --continue` in the project
 directory. A project that never had a master, or whose tasks are all gone, is
 only named, so you can start one yourself with `iwork master <project>`.
 
-Before this, a dead server meant no master came back at all: there was no window
-left to restart, which is the one case `resurrect` exists for.
+Before this, a dead tmux server meant no master came back at all: there was no
+window left to restart, which is the one case `resurrect` exists for.
 
 ### Session state without renaming
 
@@ -1574,7 +1718,8 @@ iwork rm -f feat-login-bug               # don't ask, and drop uncommitted work
 repo) and, when no `-r` is given, the generated agent context (`CLAUDE.md`,
 `AGENTS.md`, `.claude/`), anything else left in the task folder, the folder
 itself, and the task's tmux window or session. It shows what it is about to do —
-every one of those, by name — and asks for confirmation first.
+every one of those, by name — and asks for confirmation first. In the server the
+task is closed, not deleted: its log entries, report and documents stay.
 
 Things it will not do:
 
@@ -1651,14 +1796,12 @@ overrides.
 |---|---|---|
 | `IWORK_REPO_DIR` | — (required) | Directory whose direct children are your git repos |
 | `IWORK_TASKS_DIR` | `$IWORK_REPO_DIR/tasks` | Where task folders are created |
-| `IWORK_PROJECTS_DIR` | `$IWORK_REPO_DIR/projects` | Where project memory lives (see [Projects](#projects-memory-across-many-tasks)) |
+| `IWORK_PROJECTS_DIR` | `$IWORK_REPO_DIR/projects` | Where each project's workspace folder is: the folder its master runs in. The memory itself is in the server (see [Projects](#projects-memory-across-many-tasks)). Must not be inside `IWORK_TASKS_DIR` |
 | `IWORK_TMUX_SESSION` | `tasks` | tmux session for tasks that belong to no project, and the prefix for a `--big` task's own session (`tasks-<task>`) |
 | `IWORK_PROJECTS_TMUX_SESSION` | `projects` | prefix for the session each project owns (`projects-<project>`), holding its master and its tasks (see [The master](#the-master-one-agent-whose-job-is-the-project)) |
 | `IWORK_REPOS_TMUX_SESSION` | `repos` | tmux session with a window per repo (see [The repos session](#the-repos-session-a-window-per-repo)); may not be or start with the task or project session prefixes |
-| `IWORK_CONTEXT_TEMPLATE` | `~/.config/iwork/task-context.md.tmpl` | Template for the generated `CLAUDE.md`/`AGENTS.md` (seeded with a default on first use, then yours to edit) |
-| `IWORK_PROJECT_TEMPLATE` | `~/.config/iwork/project-context.md.tmpl` | Template for the project block injected into those files (same deal: seeded once, then yours) |
-| `IWORK_PROJECT` | unset | Fallback project for `todo`/`log`/`decided`/`done`/`drop`. A task's own `.project` link always wins over it; `-p` wins over both |
-| `IWORK_ENTRY_MAX_CHARS` | `800` | Longest `todo`/`log`/`decided` entry. Anything longer is truncated with a marker, since `project show` prints entries back and the `SessionStart` hook injects them into every session |
+| `IWORK_PROJECT` | unset | Fallback project for `todo`/`log`/`decided`/`done`/`drop`/`context`/`search` when you are in neither a task nor a project workspace. `-p` wins over everything, then the folder you are standing in |
+| `IWORK_ENTRY_MAX_CHARS` | `800` | Longest `todo`/`log`/`decided` entry. Anything longer is truncated with a marker, since `iwork context` prints entries back and the `SessionStart` hook injects them into every session |
 | `IWORK_REPO_GROUP_<NAME>` | none | A repo combination usable as `-r @<name>`, e.g. `IWORK_REPO_GROUP_CLAIMS="rent-api accounting-api"` |
 | `IWORK_AGENT` | `claude` | The CLI a new task starts. `claude` or `codex`; `--agent <cli>` overrides it per invocation |
 | `IWORK_AGENT_ARGS_CLAUDE`, `IWORK_AGENT_ARGS_CODEX` | empty | Params handed to that CLI every time iwork starts it |
@@ -1666,16 +1809,24 @@ overrides.
 | `IWORK_RESUME_CLAUDE`, `IWORK_RESUME_CODEX` | per agent | How that agent is told to resume. Defaults to `claude --continue` and `codex resume --last` |
 | `IWORK_MASTER_REMOTE_CONTROL` | `off` | `on` starts a claude master with Remote Control, named `<project> (master)` — see [Reaching a master from your phone](#reaching-a-master-from-your-phone) |
 | `IWORK_SESSION_MARKERS` | `off` | **Unstable.** `on` writes the agent marker into session *names* as well as window names. Makes session names unstable for every other tool — see [Session state without renaming](#session-state-without-renaming) |
-| `IWORK_SHOW_LOG_LINES` | `12` | How many log entries and past tasks `iwork project show` prints. Must be a positive integer; anything else warns and falls back to 12 |
 | `IWORK_EDITOR` | `nvim` | Editor started in each repo window under `--big`; run as a command line with the worktree appended |
 | `IWORK_NO_TMUX` | unset | Set to skip all tmux handling (same as the `--no-tmux` flag) |
 | `IWORK_NO_CONTEXT` | unset | Set to skip writing task context files (same as `--no-context`) |
 | `IWORK_DETACH` | unset | Set to never switch to the task window (same as `--detach`) |
 | `IWORK_BIG` | unset | Set to give every task its own session (same as `--big`) |
 | `IWORK_ASSUME_YES` | unset | Set to `1` to skip confirmation prompts (`install-hooks`, `rm`, creating a project) |
+| `IWORK_SERVER_URL` | `http://127.0.0.1:7420` | Where this machine's iwork server listens. It must name this machine for `server start` and `migrate` |
+| `IWORK_SERVER_DB` | `~/.local/share/iwork/iwork.db` | The SQLite database. Never on a network drive or a synced folder |
+| `IWORK_SERVER_BIN` | `iworkd` on `PATH`, else `server/iworkd` | The server binary (see [The iwork server](#the-iwork-server-one-store-and-a-control-panel)) |
+| `IWORK_SERVER_AUTOSTART` | `on` | Commands that find the server down start it. Hooks never do |
+| `IWORK_SERVER_TOKEN` | empty | Bearer token for the server; needed to serve anything beyond localhost. Not carried into the service `iwork server install` writes |
 
 Leading flags `--no-tmux`, `--no-context`, `--detach` and `--big` apply
 per-invocation, e.g. `iwork --no-tmux claude feat-login-bug`.
+
+The text of the generated `CLAUDE.md` / `AGENTS.md` is not configured here: it is
+rendered by the server from templates you edit with `iwork template` (see
+[What agents are given](#what-agents-are-given)).
 
 ## `iwork config`: the settings, without opening the file
 
@@ -1763,23 +1914,69 @@ KEEP=1 tests/run.sh     # leave the sandbox behind to poke at
 ```
 
 Every test builds a throwaway tree under `$TMPDIR`: fake repos with local
-`origin` remotes, a fake tasks dir, a fake projects dir, a fake `HOME`, and — for
-the tmux tests — a tmux server on its own socket via `TMUX_TMPDIR`. Nothing can
-reach your real `IWORK_REPO_DIR`, your real `~/.config`, or a live tmux session,
+`origin` remotes, a fake tasks dir, a fake projects dir, a fake `HOME`, a real
+`iworkd` with its database in the sandbox, and — for the tmux tests — a tmux server
+on its own socket via `TMUX_TMPDIR`. Nothing can reach your real `IWORK_REPO_DIR`,
+your real `~/.config`, your real iwork server and database, or a live tmux session,
 and the harness refuses to start unless every sandbox path is under `$TMPDIR`.
 
-No test framework, no dependencies: it is the same bash the tool is written in.
-100 tests, roughly a minute. A watchdog turns a hang into a named
+No test framework: it is the same bash the tool is written in. It does need Go,
+because the harness builds iworkd from `server/` once per run and starts one per
+sandbox on a port of its own. The server's own tests are
+`cd server && go test ./...`.
+About 280 tests, a few minutes. A watchdog turns a hang into a named
 failure (`SUITE_TIMEOUT` to tune it), which matters because `confirm()` reads
 `/dev/tty` — a test that forgets `-f` or `IWORK_ASSUME_YES` would otherwise block
 your terminal with no clue which one did it.
 
 ## Updating
 
+### From an iwork that kept project memory in files
+
+This is not opt-in. Once you pull a version with the iwork server, every command
+that touches memory needs it, including creating a task. Do these together, right
+after the pull:
+
 ```bash
-git -C /path/to/iwork pull
+iwork server build       # needs Go; SQLite is compiled in
+iwork migrate --dry-run  # what would be imported; reads only
+iwork migrate            # import, verify, move the old files aside
+iwork install-hooks      # adds the hook that points out stray files
+iwork server install     # optional: start the server at login
 ```
 
-The symlink points at the script in the repo, so a pull is all that's needed. If the
-completion output changed, open a new shell (or re-`source` your rc) to reload the
-wrapper.
+Until you have:
+
+- **Still works:** tmux windows and sessions, `list`, `cd`, `repos`, `resurrect`,
+  `skills` and `update-agents`. `rm` removes the task and warns that it could not
+  tell the server. Running agents keep running.
+- **Stops, before changing anything:** creating a task, `add-repo`, `park`,
+  `project`, `todo`, `decided`, `log`, `context`, `search` and `doc`. Each says
+  what to run: `iwork server build`, or `iwork migrate` for a project still in
+  files.
+- **Agents in tasks not yet migrated** get no memory at session start, and their
+  memory commands fail with the same message. After `migrate`, their next command
+  works without a restart.
+
+Nothing is deleted: the old files are kept in a hidden folder inside your projects
+folder, `IWORK_PROJECTS_DIR/.before-server-<time>-<pid>/` (by default
+`$IWORK_REPO_DIR/projects/.before-server-…`), one subfolder per project and
+`_tasks/<task>/` for files that were left in task folders. Delete it once you are
+satisfied. If you never used projects, `migrate`
+still registers your task folders. A new install has nothing to migrate: see
+[Setup](#setup). [docs/migrate.md](docs/migrate.md) has the details.
+
+### Every other update
+
+```bash
+git -C /path/to/iwork pull
+iwork server build      # when server/ changed
+iwork server restart
+```
+
+The symlink points at the script in the repo, so a pull updates the CLI. The server
+is a binary built from the same checkout, so rebuild it when `server/` changed and
+restart it. A newer iworkd upgrades the database's schema itself the first time it
+opens it, after copying the file to `iwork.db.bak-v<N>-<time>`; a CLI and a server
+too far apart each say which one to update. If the completion output changed, open
+a new shell (or re-`source` your rc) to reload the wrapper.

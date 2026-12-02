@@ -1,0 +1,10 @@
+{{define "content"}}
+<h1>Claude memories</h1>
+<p class="note">Claude Code keeps these per working directory on this machine and reads them from disk, so they are shown here read-only. A master's are under its project; a task agent's under its task.</p>
+{{range .Sets}}
+<section class="card">
+  <h2><a href="{{.Link}}">{{.Label}}</a> <span class="badge">{{.Kind}}</span></h2>
+  <ul class="docs">{{$slug := .Slug}}{{range .Files}}<li><a href="/memories/{{$slug}}/{{.Name}}">{{.Name}}</a> <span class="muted small">{{bytes .Size}} · {{ago .ModTime}}</span></li>{{end}}</ul>
+</section>
+{{else}}<p class="muted">No Claude memory for this machine's projects and tasks.</p>{{end}}
+{{end}}

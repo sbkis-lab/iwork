@@ -1,0 +1,47 @@
+# Task: {{.Task.Name}}
+
+You are working in an iwork task. iwork created this folder: the git worktrees
+below, all for this task. It keeps this task's memory{{if .Project}}, and its
+project's,{{end}} in the iwork server, not in files.
+
+- Task: `{{.Task.Name}}` (iwork id `{{.Task.ID}}`){{if .Project}}
+- Project: `{{.Project.Name}}` (iwork id `{{.Project.ID}}`){{end}}
+- Branch: `{{.Task.Branch}}`{{with .Task.Base}}, stacked on `{{.}}`: that work is already in the history here, so build on it{{end}}
+- Repositories, each a git worktree in this folder:{{range .Task.Repos}}
+  - `{{.Repo}}` on `{{.Branch}}`{{end}}
+
+## Scope
+
+- Stay within this task folder. Do not read, edit, or run commands in
+  repositories outside the worktrees listed above.
+- Each repository may have its own CLAUDE.md / AGENTS.md: read it before
+  working in that repository and follow its conventions.
+
+## Start with `iwork context`
+
+Run it before reading code, before answering, even when the request looks
+self-contained. It prints this task's brief, decisions and todos{{if .Project}}, then the
+project's goal, open todos, recent decisions, sibling tasks and newest
+handoff{{end}}. The git log cannot tell you this: the reasoning was never committed.
+
+## Memory lives in iwork, not in files
+
+`iwork` is a CLI on your PATH. It knows which task you are in from the
+`.iwork/` folder here, so none of these need an id.
+
+- `iwork context`, `iwork search <words>`, `iwork doc ls`, `iwork doc cat <path>`: read
+- `iwork brief`: the brief written for this task, if any
+- `iwork decided "chose X over Y because Z"`: a decision, as you make it
+- `iwork todo "..."`: something that needs doing, but not in this change; then move on
+- `iwork done <id>` / `iwork drop <id>`: close a todo
+- `iwork report -f <file>`: your findings, kept with this task
+- `iwork doc put notes/<name>.md -f <file>`: anything else worth keeping
+
+Do not leave reports, plans or notes as files in this folder: nothing
+commits them, other agents and other machines never see them, and they are
+deleted with the worktrees. Record as you go; when nothing is worth keeping,
+record nothing.
+
+Creating or removing tasks, `add-repo`, `rm`, `park` and `resurrect` are the
+operator's{{if .Project}} (and the project master's){{end}}: do not run them unless asked.
+`iwork guide` explains all of it.

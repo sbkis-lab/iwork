@@ -1,0 +1,1129 @@
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type ServeConfig struct {
+	// The oldest CLI API this server accepts.
+	MinClientAPI int
+	Token        string
+	TasksDir     string
+	ProjectsDir  string
+	ClaudeDir    string
+	IworkBin     string
+	AllowSpawn   bool
+}
+
+type Server struct {
+	store      *Store
+	host       string
+	config     ServeConfig
+	mux        *http.ServeMux
+	streams    context.Context
+	EndStreams context.CancelFunc
+}
+
+func NewServer(store *Store, cfg ServeConfig) *Server {
+	s := &Server{store: store, config: cfg, mux: http.NewServeMux()}
+	s.streams, s.EndStreams = context.WithCancel(context.Background())
+	s.routes()
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Iwork-Api", strconv.Itoa(apiVersion))
+	if !s.sameOrigin(w, r) || !s.authorized(w, r) || !s.compatible(w, r) {
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+// sameOrigin stops another website from driving this one through the browser.
+// Without a token anything on localhost is trusted, so a page elsewhere could
+// otherwise POST /new and start an agent with a prompt of its choosing, or
+// rebind a hostname of its own to 127.0.0.1 and read the API.
+func (s *Server) sameOrigin(w http.ResponseWriter, r *http.Request) bool {
+	if s.config.Token == "" {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if host != "localhost" && host != "127.0.0.1" && host != "::1" && host != "[::1]" {
+			http.Error(w, "this server answers to localhost only; set a token to serve other names", http.StatusForbidden)
+			return false
+		}
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+		http.Error(w, "cross-site request refused", http.StatusForbidden)
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || u.Host != r.Host {
+			http.Error(w, "cross-origin request refused", http.StatusForbidden)
+			return false
+		}
+	}
+	return true
+}
+
+// authorized takes the token as a bearer header (the CLI), a cookie (the
+// browser), or once as ?token= on a page, which sets the cookie and redirects
+// so the token does not stay in the address bar or the history.
+func (s *Server) authorized(w http.ResponseWriter, r *http.Request) bool {
+	if s.config.Token == "" || r.URL.Path == "/api/health" || strings.HasPrefix(r.URL.Path, "/static/") {
+		return true
+	}
+	if tok := r.URL.Query().Get("token"); tok != "" && r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/api/") && s.tokenOK(tok) {
+		http.SetCookie(w, &http.Cookie{Name: "iwork_token", Value: tok, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		q := r.URL.Query()
+		q.Del("token")
+		u := *r.URL
+		u.RawQuery = q.Encode()
+		http.Redirect(w, r, u.String(), http.StatusSeeOther)
+		return false
+	}
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") && s.tokenOK(strings.TrimPrefix(h, "Bearer ")) {
+		return true
+	}
+	if c, err := r.Cookie("iwork_token"); err == nil && s.tokenOK(c.Value) {
+		return true
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		http.Error(w, "unauthorized: set IWORK_SERVER_TOKEN", http.StatusUnauthorized)
+	} else {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, "<!doctype html><title>iwork</title><p>This iwork server needs its token. Open it once with <code>?token=…</code>; <code>iwork server url</code> prints the link.</p>")
+	}
+	return false
+}
+
+func (s *Server) tokenOK(tok string) bool {
+	return subtle.ConstantTimeCompare([]byte(tok), []byte(s.config.Token)) == 1
+}
+
+// compatible turns version skew between a CLI and its server into one clear
+// message. A request without the header (curl, the browser) is served as is.
+func (s *Server) compatible(w http.ResponseWriter, r *http.Request) bool {
+	h := r.Header.Get("X-Iwork-Api")
+	if h == "" || r.URL.Path == "/api/health" {
+		return true
+	}
+	client, err := strconv.Atoi(h)
+	if err != nil {
+		writeText(w, http.StatusBadRequest, "X-Iwork-Api must be a number")
+		return false
+	}
+	minClient := max(s.config.MinClientAPI, 1)
+	switch {
+	case client > apiVersion:
+		writeText(w, http.StatusUpgradeRequired, fmt.Sprintf(
+			"this iwork speaks API v%d but its server knows only up to v%d; restart the server from this iwork ('iwork server build', then 'iwork server restart')", client, apiVersion))
+		return false
+	case client < minClient:
+		writeText(w, http.StatusUpgradeRequired, fmt.Sprintf(
+			"this server needs iwork API v%d or newer and your iwork speaks v%d; update iwork (git pull in its checkout)", minClient, client))
+		return false
+	}
+	return true
+}
+
+func (s *Server) routes() {
+	m := s.mux
+	m.HandleFunc("GET /api/health", s.health)
+	m.HandleFunc("GET /api/servers", s.listServers)
+	m.HandleFunc("POST /api/servers/self", s.renameSelf)
+
+	m.HandleFunc("GET /api/projects", s.listProjects)
+	m.HandleFunc("POST /api/projects", s.createProject)
+	m.HandleFunc("GET /api/projects/{ref}", s.getProject)
+	m.HandleFunc("DELETE /api/projects/{ref}", s.deleteProject)
+	m.HandleFunc("POST /api/projects/{ref}/workspace", s.registerWorkspace)
+	m.HandleFunc("GET /api/projects/{ref}/view/{name}", s.getView)
+
+	m.HandleFunc("GET /api/tasks", s.listTasks)
+	m.HandleFunc("POST /api/tasks", s.createTask)
+	m.HandleFunc("GET /api/tasks/{ref}", s.getTask)
+	m.HandleFunc("POST /api/tasks/{ref}/{action}", s.taskAction)
+
+	m.HandleFunc("GET /api/log", s.getLog)
+	m.HandleFunc("POST /api/log", s.postLog)
+	m.HandleFunc("GET /api/todos", s.getTodos)
+	m.HandleFunc("POST /api/todos", s.postTodo)
+	m.HandleFunc("POST /api/todos/{handle}/{action}", s.todoAction)
+	m.HandleFunc("GET /api/docs", s.listDocs)
+	m.HandleFunc("GET /api/doc", s.getDoc)
+	m.HandleFunc("PUT /api/doc", s.putDoc)
+	m.HandleFunc("DELETE /api/doc", s.deleteDoc)
+
+	m.HandleFunc("GET /api/context", s.getContext)
+	m.HandleFunc("GET /api/search", s.search)
+
+	m.HandleFunc("GET /api/sessions", s.listSessions)
+	m.HandleFunc("POST /api/sessions", s.startSession)
+	m.HandleFunc("POST /api/sessions/{id}/{action}", s.sessionAction)
+
+	m.HandleFunc("GET /api/templates", s.listTemplates)
+	m.HandleFunc("GET /api/templates/{name}", s.getTemplate)
+	m.HandleFunc("PUT /api/templates/{name}", s.putTemplate)
+	m.HandleFunc("DELETE /api/templates/{name}", s.resetTemplate)
+	m.HandleFunc("GET /api/render/{name}", s.renderTemplate)
+
+	m.HandleFunc("GET /api/repo-groups", s.listRepoGroups)
+	m.HandleFunc("PUT /api/repo-groups/{name}", s.putRepoGroup)
+	m.HandleFunc("DELETE /api/repo-groups/{name}", s.deleteRepoGroup)
+
+	m.HandleFunc("GET /api/events", s.eventStream)
+	s.uiRoutes()
+}
+
+func wantsJSON(r *http.Request) bool {
+	return r.URL.Query().Get("format") == "json" || strings.Contains(r.Header.Get("Accept"), "application/json")
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+func writeText(w http.ResponseWriter, status int, text string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	_, _ = io.WriteString(w, text)
+}
+
+// fail maps store errors onto statuses the CLI acts on; the body is a message
+// it prints as is.
+func fail(w http.ResponseWriter, err error, what string) {
+	var amb *AmbiguousError
+	switch {
+	case errors.As(err, &amb):
+		var lines []string
+		for _, d := range amb.Todos {
+			lines = append(lines, fmt.Sprintf("- [%s] (%s) %s — from %s", todoMark(d.Status), d.Handle, d.Text, unknownTask(d.TaskName)))
+		}
+		w.Header().Set("X-Iwork-Error", "ambiguous")
+		writeText(w, http.StatusConflict, strings.Join(lines, "\n"))
+	case errors.Is(err, ErrNotFound):
+		writeText(w, http.StatusNotFound, what+" not found")
+	case errors.Is(err, ErrExists):
+		writeText(w, http.StatusConflict, what+" already exists")
+	case errors.Is(err, ErrConflict):
+		writeText(w, http.StatusConflict, strings.TrimPrefix(err.Error(), ErrConflict.Error()+": "))
+	case errors.Is(err, ErrInvalid):
+		writeText(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": "))
+	default:
+		writeText(w, http.StatusInternalServerError, "iworkd: "+err.Error())
+	}
+}
+
+// scope resolves the project and task a request names (by id, name or id
+// prefix) and the agent session it comes from. A task given without a
+// project brings its own.
+func (s *Server) scope(w http.ResponseWriter, r *http.Request) (Scope, *Project, *Task, bool) {
+	ctx := r.Context()
+	var sc Scope
+	var proj *Project
+	var task *Task
+	if ref := r.FormValue("task"); ref != "" {
+		t, err := s.store.ResolveTask(ctx, ref)
+		if err != nil {
+			fail(w, err, "task '"+ref+"'")
+			return sc, nil, nil, false
+		}
+		task, sc.TaskID, sc.ProjectID = &t, t.ID, t.ProjectID
+	}
+	if ref := r.FormValue("project"); ref != "" {
+		p, err := s.store.ResolveProject(ctx, ref)
+		if err != nil {
+			fail(w, err, "project '"+ref+"'")
+			return sc, nil, nil, false
+		}
+		if task != nil && task.ProjectID != "" && task.ProjectID != p.ID {
+			writeText(w, http.StatusConflict, fmt.Sprintf("task '%s' belongs to project '%s', not '%s'", task.Name, task.ProjectName, p.Name))
+			return sc, nil, nil, false
+		}
+		proj, sc.ProjectID = &p, p.ID
+	} else if sc.ProjectID != "" {
+		p, err := s.store.Project(ctx, sc.ProjectID)
+		if err == nil {
+			proj = &p
+		}
+	}
+	if id := strings.TrimSpace(r.Header.Get("X-Iwork-Session")); id != "" {
+		var n int
+		_ = s.store.db.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE id = ?`, id).Scan(&n)
+		if n > 0 {
+			sc.SessionID = id
+		}
+	}
+	return sc, proj, task, true
+}
+
+func (s *Server) requireScope(w http.ResponseWriter, r *http.Request) (Scope, *Project, *Task, bool) {
+	sc, p, t, ok := s.scope(w, r)
+	if ok && sc.ProjectID == "" && sc.TaskID == "" {
+		writeText(w, http.StatusBadRequest, "name a project or a task")
+		return sc, p, t, false
+	}
+	return sc, p, t, ok
+}
+
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	self, _ := s.store.Server(r.Context(), s.store.Self)
+	writeJSON(w, map[string]any{"ok": true, "api_version": apiVersion, "min_client_api": max(s.config.MinClientAPI, 1),
+		"schema_version": s.store.SchemaVersion(r.Context()), "version": version, "server": self})
+}
+
+func (s *Server) listServers(w http.ResponseWriter, r *http.Request) {
+	ss, err := s.store.Servers(r.Context())
+	if err != nil {
+		fail(w, err, "servers")
+		return
+	}
+	if wantsJSON(r) {
+		writeJSON(w, map[string]any{"api_version": apiVersion, "servers": ss})
+		return
+	}
+	var b strings.Builder
+	for _, x := range ss {
+		state := "offline"
+		if x.Online {
+			state = "online"
+		}
+		if x.Self {
+			state = "this machine"
+		}
+		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\n", x.Name, x.ID, state, x.Version, x.LastSeenAt)
+	}
+	writeText(w, http.StatusOK, b.String())
+}
+
+func (s *Server) renameSelf(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.RenameServer(r.Context(), s.store.Self, r.FormValue("name")); err != nil {
+		fail(w, err, "server")
+		return
+	}
+	writeText(w, http.StatusOK, "")
+}
+
+func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
+	var ps []Project
+	var err error
+	if r.URL.Query().Get("server") == "self" {
+		ps, err = s.store.LocalProjects(r.Context())
+	} else {
+		ps, err = s.store.Projects(r.Context(), r.URL.Query().Get("archived") == "1")
+	}
+	if err != nil {
+		fail(w, err, "projects")
+		return
+	}
+	if wantsJSON(r) {
+		writeJSON(w, map[string]any{"api_version": apiVersion, "projects": ps})
+		return
+	}
+	var b strings.Builder
+	for _, p := range ps {
+		fmt.Fprintf(&b, "%s\t%s\n", p.Name, p.ID)
+	}
+	writeText(w, http.StatusOK, b.String())
+}
+
+func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
+	sc, _, _, _ := s.scope(w, r)
+	p, err := s.store.CreateProject(r.Context(), r.FormValue("name"), sc.SessionID)
+	if err != nil {
+		fail(w, err, "project '"+r.FormValue("name")+"'")
+		return
+	}
+	writeText(w, http.StatusCreated, p.ID+"\t"+p.Name)
+}
+
+func (s *Server) projectRef(w http.ResponseWriter, r *http.Request) (Project, bool) {
+	p, err := s.store.ResolveProject(r.Context(), r.PathValue("ref"))
+	if err != nil {
+		fail(w, err, "project '"+r.PathValue("ref")+"'")
+		return p, false
+	}
+	return p, true
+}
+
+func (s *Server) getProject(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.projectRef(w, r)
+	if !ok {
+		return
+	}
+	if wantsJSON(r) {
+		sum, err := s.projectSummary(r, p)
+		if err != nil {
+			fail(w, err, "project")
+			return
+		}
+		writeJSON(w, map[string]any{"api_version": apiVersion, "project": sum})
+		return
+	}
+	writeText(w, http.StatusOK, p.ID+"\t"+p.Name)
+}
+
+func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.projectRef(w, r)
+	if !ok {
+		return
+	}
+	if err := s.store.DeleteProject(r.Context(), p.ID); err != nil {
+		fail(w, err, "project")
+		return
+	}
+	writeText(w, http.StatusOK, "deleted "+p.Name)
+}
+
+func (s *Server) registerWorkspace(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.projectRef(w, r)
+	if !ok {
+		return
+	}
+	path := r.FormValue("path")
+	if path == "" {
+		writeText(w, http.StatusBadRequest, "path is required")
+		return
+	}
+	if err := s.store.RegisterWorkspace(r.Context(), p.ID, path); err != nil {
+		fail(w, err, "workspace")
+		return
+	}
+	writeText(w, http.StatusOK, "")
+}
+
+func (s *Server) getView(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.projectRef(w, r)
+	if !ok {
+		return
+	}
+	body, err := s.store.View(r.Context(), p.ID, r.PathValue("name"))
+	if err != nil {
+		fail(w, err, "'"+r.PathValue("name")+"'")
+		return
+	}
+	writeText(w, http.StatusOK, body)
+}
+
+func taskLine(t Task) string {
+	server, path := "", ""
+	if t.Location != nil {
+		server, path = t.Location.ServerName, t.Location.Path
+	}
+	return strings.Join([]string{t.Name, t.ID, t.Status, t.ProjectName, t.ProjectID, t.Branch, server, path}, "\t")
+}
+
+func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := TaskFilter{Status: q.Get("status")}
+	if ref := q.Get("project"); ref != "" {
+		p, err := s.store.ResolveProject(r.Context(), ref)
+		if err != nil {
+			fail(w, err, "project '"+ref+"'")
+			return
+		}
+		f.ProjectID = p.ID
+	}
+	if q.Get("server") == "self" {
+		f.ServerID = s.store.Self
+	}
+	ts, err := s.store.Tasks(r.Context(), f)
+	if err != nil {
+		fail(w, err, "tasks")
+		return
+	}
+	if wantsJSON(r) {
+		writeJSON(w, map[string]any{"api_version": apiVersion, "tasks": ts})
+		return
+	}
+	var b strings.Builder
+	for _, t := range ts {
+		b.WriteString(taskLine(t) + "\n")
+	}
+	writeText(w, http.StatusOK, b.String())
+}
+
+// parseRepos reads repo=<name>:<branch>[:<base>] fields.
+func parseRepos(r *http.Request) ([]TaskRepo, error) {
+	var out []TaskRepo
+	for _, v := range r.Form["repo"] {
+		parts := strings.SplitN(v, ":", 3)
+		repo := TaskRepo{Repo: parts[0]}
+		if len(parts) > 1 {
+			repo.Branch = parts[1]
+		}
+		if len(parts) > 2 {
+			repo.Base = parts[2]
+		}
+		if !ValidName(repo.Repo) {
+			return nil, invalidf("invalid repo %q", repo.Repo)
+		}
+		out = append(out, repo)
+	}
+	return out, nil
+}
+
+func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
+	sc, _, _, ok := s.scope(w, r)
+	if !ok {
+		return
+	}
+	repos, err := parseRepos(r)
+	if err != nil {
+		fail(w, err, "repos")
+		return
+	}
+	n := NewTask{Name: r.FormValue("name"), ProjectID: sc.ProjectID, Branch: r.FormValue("branch"), BaseRef: r.FormValue("base_ref"),
+		Repos: repos, Path: r.FormValue("path"), SessionID: sc.SessionID}
+	for i := range n.Repos {
+		if n.Repos[i].Branch == "" {
+			n.Repos[i].Branch = n.Branch
+		}
+	}
+	if ref := r.FormValue("base_task"); ref != "" {
+		if bt, err := s.store.ResolveTask(r.Context(), ref); err == nil {
+			n.BaseTaskID = bt.ID
+		}
+	}
+	t, err := s.store.CreateTask(r.Context(), n)
+	if err != nil {
+		fail(w, err, "task '"+n.Name+"'")
+		return
+	}
+	writeText(w, http.StatusCreated, t.ID+"\t"+t.ProjectID)
+}
+
+func (s *Server) taskRef(w http.ResponseWriter, r *http.Request) (Task, bool) {
+	t, err := s.store.ResolveTask(r.Context(), r.PathValue("ref"))
+	if err != nil {
+		fail(w, err, "task '"+r.PathValue("ref")+"'")
+		return t, false
+	}
+	return t, true
+}
+
+func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.taskRef(w, r)
+	if !ok {
+		return
+	}
+	if wantsJSON(r) {
+		sessions, _ := s.store.LiveSessions(r.Context(), SessionFilter{TaskID: t.ID})
+		writeJSON(w, map[string]any{"api_version": apiVersion, "task": t, "sessions": sessions})
+		return
+	}
+	writeText(w, http.StatusOK, taskLine(t))
+}
+
+func (s *Server) taskAction(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.taskRef(w, r)
+	if !ok {
+		return
+	}
+	sc, _, _, ok := s.scope(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	var err error
+	switch r.PathValue("action") {
+	case "attach":
+		ref := r.FormValue("to")
+		p, perr := s.store.ResolveProject(ctx, ref)
+		if perr != nil {
+			fail(w, perr, "project '"+ref+"'")
+			return
+		}
+		err = s.store.AttachTask(ctx, t.ID, p.ID, sc.SessionID)
+	case "detach":
+		err = s.store.DetachTask(ctx, t.ID, sc.SessionID)
+	case "repos":
+		var repos []TaskRepo
+		repos, err = parseRepos(r)
+		if err == nil {
+			for i := range repos {
+				if repos[i].Branch == "" {
+					repos[i].Branch = t.Branch
+				}
+			}
+			err = s.store.AddRepos(ctx, t.ID, repos, sc.SessionID)
+		}
+	case "unrepo":
+		err = s.store.RemoveRepos(ctx, t.ID, r.Form["repo"], sc.SessionID)
+	case "close":
+		err = s.store.CloseTask(ctx, t.ID, r.FormValue("reason"), sc.SessionID)
+	case "move":
+		err = s.store.MoveTask(ctx, t.ID, r.FormValue("path"), sc.SessionID)
+	default:
+		writeText(w, http.StatusNotFound, "no such task action")
+		return
+	}
+	if err != nil {
+		fail(w, err, "task '"+t.Name+"'")
+		return
+	}
+	t, _ = s.store.Task(ctx, t.ID)
+	writeText(w, http.StatusOK, taskLine(t))
+}
+
+func (s *Server) getLog(w http.ResponseWriter, r *http.Request) {
+	sc, _, _, ok := s.requireScope(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	f := LogFilter{ProjectID: sc.ProjectID, Kind: q.Get("kind"), Query: q.Get("q"), Limit: limit}
+	if q.Get("only_task") == "1" || sc.ProjectID == "" {
+		f.TaskID = sc.TaskID
+	}
+	es, err := s.store.Log(r.Context(), f)
+	if err != nil {
+		fail(w, err, "log")
+		return
+	}
+	writeJSON(w, map[string]any{"api_version": apiVersion, "entries": es})
+}
+
+func (s *Server) postLog(w http.ResponseWriter, r *http.Request) {
+	sc, _, _, ok := s.requireScope(w, r)
+	if !ok {
+		return
+	}
+	text := r.FormValue("text")
+	// The PostToolUse hook may see one 'gh pr create' more than once.
+	if r.FormValue("once") == "1" {
+		es, err := s.store.Log(r.Context(), LogFilter{ProjectID: sc.ProjectID, TaskID: sc.TaskID, Query: oneline(text)})
+		if err == nil {
+			for _, e := range es {
+				if e.Text == oneline(text) {
+					writeText(w, http.StatusOK, "already recorded")
+					return
+				}
+			}
+		}
+	}
+	e, err := s.store.AppendLog(r.Context(), sc, r.FormValue("kind"), text)
+	if err != nil {
+		fail(w, err, "log entry")
+		return
+	}
+	writeText(w, http.StatusCreated, strconv.FormatInt(e.ID, 10))
+}
+
+func (s *Server) getTodos(w http.ResponseWriter, r *http.Request) {
+	sc, _, _, ok := s.requireScope(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	f := TodoFilter{ProjectID: sc.ProjectID, Status: q.Get("status")}
+	if q.Get("only_task") == "1" || sc.ProjectID == "" {
+		f.TaskID = sc.TaskID
+	}
+	if f.Status == "" {
+		f.Status = "open"
+	}
+	ts, err := s.store.Todos(r.Context(), f)
+	if err != nil {
+		fail(w, err, "todos")
+		return
+	}
+	writeJSON(w, map[string]any{"api_version": apiVersion, "todos": ts})
+}
+
+func (s *Server) postTodo(w http.ResponseWriter, r *http.Request) {
+	sc, _, _, ok := s.requireScope(w, r)
+	if !ok {
+		return
+	}
+	t, err := s.store.AddTodo(r.Context(), sc, r.FormValue("text"))
+	if err != nil {
+		fail(w, err, "todo")
+		return
+	}
+	writeText(w, http.StatusCreated, t.Handle)
+}
+
+func (s *Server) todoAction(w http.ResponseWriter, r *http.Request) {
+	sc, _, _, ok := s.requireScope(w, r)
+	if !ok {
+		return
+	}
+	status := map[string]string{"done": "done", "drop": "dropped", "reopen": "open"}[r.PathValue("action")]
+	if status == "" {
+		writeText(w, http.StatusBadRequest, "action is done, drop or reopen")
+		return
+	}
+	nth := 0
+	if v := r.FormValue("nth"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			writeText(w, http.StatusBadRequest, "--nth needs a positive number")
+			return
+		}
+		nth = n
+	}
+	t, err := s.store.SetTodoStatus(r.Context(), sc, r.PathValue("handle"), status, nth)
+	if err != nil {
+		fail(w, err, "todo with id '"+r.PathValue("handle")+"'")
+		return
+	}
+	writeText(w, http.StatusOK, t.Handle)
+}
+
+// docScope reads a document address: within a project, tasks/<task>/<path>
+// is that task's own document.
+func (s *Server) docScope(w http.ResponseWriter, r *http.Request) (Scope, string, bool) {
+	sc, _, _, ok := s.requireScope(w, r)
+	if !ok {
+		return sc, "", false
+	}
+	p, ok := CleanDocPath(r.FormValue("path"))
+	if !ok {
+		writeText(w, http.StatusBadRequest, "path must be relative and must not contain '..'")
+		return sc, "", false
+	}
+	if rest, found := strings.CutPrefix(p, "tasks/"); found && sc.ProjectID != "" && r.FormValue("task") == "" {
+		name, rel, ok := strings.Cut(rest, "/")
+		if ok && ValidName(name) {
+			ts, err := s.store.queryTasks(r.Context(), `WHERE t.name = ? AND t.project_id = ? ORDER BY t.status = 'active' DESC, t.created_at DESC LIMIT 1`, name, sc.ProjectID)
+			if err != nil {
+				fail(w, err, "task")
+				return sc, "", false
+			}
+			if len(ts) == 1 {
+				sc.TaskID, p = ts[0].ID, rel
+			}
+		}
+	}
+	return sc, p, true
+}
+
+func (s *Server) listDocs(w http.ResponseWriter, r *http.Request) {
+	sc, _, _, ok := s.requireScope(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	f := DocFilter{ProjectID: sc.ProjectID, Prefix: q.Get("prefix"), Kind: q.Get("kind")}
+	switch {
+	case q.Get("scope") == "task" || sc.ProjectID == "":
+		f.TaskID = sc.TaskID
+	case q.Get("scope") == "all":
+		f.WithTasks = true
+	}
+	ds, err := s.store.Docs(r.Context(), f)
+	if err != nil {
+		fail(w, err, "documents")
+		return
+	}
+	if wantsJSON(r) {
+		writeJSON(w, map[string]any{"api_version": apiVersion, "documents": ds})
+		return
+	}
+	var b strings.Builder
+	for _, d := range ds {
+		fmt.Fprintf(&b, "%s\t%s\t%d\t%s\n", d.FullPath(), d.Kind, d.Size, d.UpdatedAt)
+	}
+	writeText(w, http.StatusOK, b.String())
+}
+
+func (s *Server) getDoc(w http.ResponseWriter, r *http.Request) {
+	sc, p, ok := s.docScope(w, r)
+	if !ok {
+		return
+	}
+	if sc.TaskID == "" && sc.ProjectID != "" && isView(p) {
+		body, err := s.store.View(r.Context(), sc.ProjectID, p)
+		if err != nil {
+			fail(w, err, "'"+p+"'")
+			return
+		}
+		writeText(w, http.StatusOK, body)
+		return
+	}
+	d, err := s.store.Doc(r.Context(), sc, p)
+	if err != nil {
+		fail(w, err, "'"+p+"'")
+		return
+	}
+	w.Header().Set("Content-Type", d.Mime)
+	// A stored page is someone's HTML: render it in a sandbox with no access to
+	// this origin, so it cannot read the token cookie or call the API.
+	w.Header().Set("Content-Security-Policy", "sandbox allow-scripts")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(d.Body)
+}
+
+func (s *Server) putDoc(w http.ResponseWriter, r *http.Request) {
+	// The body is the document. A form body would be read as fields by the
+	// FormValue calls below, and the document saved empty.
+	if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "application/x-www-form-urlencoded" || ct == "multipart/form-data" {
+		writeText(w, http.StatusUnsupportedMediaType, "send the document as the request body (Content-Type: application/octet-stream), with path and kind in the query")
+		return
+	}
+	sc, p, ok := s.docScope(w, r)
+	if !ok {
+		return
+	}
+	if isView(p) && sc.TaskID == "" {
+		writeText(w, http.StatusConflict, p+" is assembled from the project's entries; record with iwork log / todo / decided")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxDocumentBytes+1))
+	if err != nil {
+		fail(w, err, "body")
+		return
+	}
+	d, err := s.store.PutDoc(r.Context(), sc, p, r.URL.Query().Get("kind"), body)
+	if err != nil {
+		fail(w, err, "'"+p+"'")
+		return
+	}
+	writeText(w, http.StatusOK, d.FullPath())
+}
+
+func (s *Server) deleteDoc(w http.ResponseWriter, r *http.Request) {
+	sc, p, ok := s.docScope(w, r)
+	if !ok {
+		return
+	}
+	if err := s.store.DeleteDoc(r.Context(), sc, p); err != nil {
+		fail(w, err, "'"+p+"'")
+		return
+	}
+	writeText(w, http.StatusOK, "deleted "+p)
+}
+
+func (s *Server) getContext(w http.ResponseWriter, r *http.Request) {
+	sc, _, task, ok := s.requireScope(w, r)
+	if !ok {
+		return
+	}
+	n, _ := strconv.Atoi(r.URL.Query().Get("n"))
+	var text string
+	var err error
+	if task != nil {
+		text, err = s.store.TaskContext(r.Context(), task.ID, n)
+	} else {
+		text, err = s.store.ProjectContext(r.Context(), sc.ProjectID, "", n)
+	}
+	if err != nil {
+		fail(w, err, "context")
+		return
+	}
+	writeText(w, http.StatusOK, text)
+}
+
+func (s *Server) search(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := SearchFilter{Source: q.Get("source")}
+	f.Limit, _ = strconv.Atoi(q.Get("limit"))
+	if q.Get("all") != "1" {
+		sc, _, _, ok := s.scope(w, r)
+		if !ok {
+			return
+		}
+		f.ProjectID = sc.ProjectID
+		if q.Get("only_task") == "1" || sc.ProjectID == "" {
+			f.TaskID = sc.TaskID
+		}
+	}
+	hits, err := s.store.Search(r.Context(), q.Get("q"), f)
+	if err != nil {
+		fail(w, err, "search")
+		return
+	}
+	if wantsJSON(r) {
+		writeJSON(w, map[string]any{"api_version": apiVersion, "hits": hits})
+		return
+	}
+	var b strings.Builder
+	for _, h := range hits {
+		where := h.ProjectName
+		if h.TaskName != "" {
+			where = strings.TrimPrefix(where+"/"+h.TaskName, "/")
+		}
+		fmt.Fprintf(&b, "[%s %s] %s: %s\n", h.Source, h.Title, where, h.Snippet)
+	}
+	writeText(w, http.StatusOK, b.String())
+}
+
+func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
+	sc, _, _, ok := s.scope(w, r)
+	if !ok {
+		return
+	}
+	f := SessionFilter{ProjectID: sc.ProjectID}
+	if sc.ProjectID == "" {
+		f.TaskID = sc.TaskID
+	}
+	ss, err := s.store.LiveSessions(r.Context(), f)
+	if err != nil {
+		fail(w, err, "sessions")
+		return
+	}
+	if ss == nil {
+		ss = []Session{}
+	}
+	if wantsJSON(r) {
+		writeJSON(w, agentsJSON(sc, ss))
+		return
+	}
+	var b strings.Builder
+	for _, x := range ss {
+		age := ""
+		if t, err := time.Parse(time.RFC3339, x.StateAt); err == nil {
+			age = strconv.Itoa(int(time.Since(t).Seconds()))
+		}
+		pid := ""
+		if x.PID > 0 {
+			pid = strconv.Itoa(x.PID)
+		}
+		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%t\n", x.TaskName, x.Role, x.ID, pid, x.Pane, x.Transcript, age, x.ServerName, x.State, x.Unknown)
+	}
+	writeText(w, http.StatusOK, b.String())
+}
+
+// agentsJSON is 'iwork project agents --json': the shape masters join on, with
+// null rather than "" for what is absent, so a consumer testing for a pane
+// does not have to know that an empty string means there is none.
+func agentsJSON(sc Scope, ss []Session) map[string]any {
+	orNull := func(v string) any {
+		if v == "" {
+			return nil
+		}
+		return v
+	}
+	agents := []map[string]any{}
+	project := ""
+	for _, x := range ss {
+		project = x.ProjectName
+		var pid any
+		if x.PID > 0 {
+			pid = x.PID
+		}
+		var age any
+		if t, err := time.Parse(time.RFC3339, x.StateAt); err == nil {
+			age = int(time.Since(t).Seconds())
+		}
+		agents = append(agents, map[string]any{
+			"task": orNull(x.TaskName), "task_id": orNull(x.TaskID), "role": x.Role, "session": x.ID, "pid": pid,
+			"pane": orNull(x.Pane), "transcript": orNull(x.Transcript), "last_active_seconds": age,
+			"server": x.ServerName, "state": x.State, "unknown": x.Unknown,
+		})
+	}
+	return map[string]any{"api_version": apiVersion, "project": orNull(project), "project_id": orNull(sc.ProjectID), "agents": agents}
+}
+
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
+	sc, _, _, ok := s.requireScope(w, r)
+	if !ok {
+		return
+	}
+	pid, _ := strconv.Atoi(r.FormValue("pid"))
+	n := NewSession{ID: r.FormValue("id"), Agent: r.FormValue("agent"), Role: r.FormValue("role"), TaskID: sc.TaskID,
+		ProjectID: sc.ProjectID, PID: pid, Pane: r.FormValue("pane"), Transcript: r.FormValue("transcript")}
+	if err := s.store.StartSession(r.Context(), n); err != nil {
+		fail(w, err, "session")
+		return
+	}
+	writeText(w, http.StatusCreated, n.ID)
+}
+
+func (s *Server) sessionAction(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var err error
+	switch r.PathValue("action") {
+	case "end":
+		err = s.store.EndSession(r.Context(), id, r.FormValue("reason"))
+	case "state":
+		err = s.store.SetSessionState(r.Context(), id, r.FormValue("state"))
+	default:
+		writeText(w, http.StatusNotFound, "no such session action")
+		return
+	}
+	if err != nil {
+		fail(w, err, "session '"+id+"'")
+		return
+	}
+	writeText(w, http.StatusOK, "")
+}
+
+func (s *Server) templateProject(w http.ResponseWriter, r *http.Request) (string, bool) {
+	ref := r.URL.Query().Get("project")
+	if ref == "" {
+		return "", true
+	}
+	p, err := s.store.ResolveProject(r.Context(), ref)
+	if err != nil {
+		fail(w, err, "project '"+ref+"'")
+		return "", false
+	}
+	return p.ID, true
+}
+
+func (s *Server) listTemplates(w http.ResponseWriter, r *http.Request) {
+	projectID, ok := s.templateProject(w, r)
+	if !ok {
+		return
+	}
+	var b strings.Builder
+	for _, n := range TemplateNames {
+		_, source, err := s.store.Template(r.Context(), n, projectID)
+		if err != nil {
+			fail(w, err, "template")
+			return
+		}
+		fmt.Fprintf(&b, "%s\t%s\n", n, source)
+	}
+	writeText(w, http.StatusOK, b.String())
+}
+
+func (s *Server) getTemplate(w http.ResponseWriter, r *http.Request) {
+	projectID, ok := s.templateProject(w, r)
+	if !ok {
+		return
+	}
+	body, source, err := s.store.Template(r.Context(), r.PathValue("name"), projectID)
+	if err != nil {
+		fail(w, err, "template")
+		return
+	}
+	w.Header().Set("X-Iwork-Template-Source", source)
+	writeText(w, http.StatusOK, body)
+}
+
+func (s *Server) putTemplate(w http.ResponseWriter, r *http.Request) {
+	projectID, ok := s.templateProject(w, r)
+	if !ok {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		fail(w, err, "body")
+		return
+	}
+	sc, _, _, _ := s.scope(w, r)
+	if err := s.store.SetTemplate(r.Context(), r.PathValue("name"), projectID, string(body), sc.SessionID); err != nil {
+		fail(w, err, "template")
+		return
+	}
+	writeText(w, http.StatusOK, "")
+}
+
+func (s *Server) resetTemplate(w http.ResponseWriter, r *http.Request) {
+	projectID, ok := s.templateProject(w, r)
+	if !ok {
+		return
+	}
+	if err := s.store.ResetTemplate(r.Context(), r.PathValue("name"), projectID); err != nil {
+		fail(w, err, "template")
+		return
+	}
+	writeText(w, http.StatusOK, "")
+}
+
+// render fills a template for a task or project: what goes into a CLAUDE.md,
+// or what a session hook prints.
+func (s *Server) renderTemplate(w http.ResponseWriter, r *http.Request) {
+	_, proj, task, ok := s.requireScope(w, r)
+	if !ok {
+		return
+	}
+	text, err := s.store.Render(r.Context(), r.PathValue("name"), task, proj)
+	if err != nil {
+		fail(w, err, "template")
+		return
+	}
+	writeText(w, http.StatusOK, text)
+}
+
+func (s *Server) listRepoGroups(w http.ResponseWriter, r *http.Request) {
+	gs, err := s.store.RepoGroups(r.Context())
+	if err != nil {
+		fail(w, err, "repo groups")
+		return
+	}
+	var b strings.Builder
+	for _, g := range gs {
+		fmt.Fprintf(&b, "%s\t%s\n", g.Name, g.Repos)
+	}
+	writeText(w, http.StatusOK, b.String())
+}
+
+func (s *Server) putRepoGroup(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.SetRepoGroup(r.Context(), r.PathValue("name"), r.FormValue("repos")); err != nil {
+		fail(w, err, "repo group")
+		return
+	}
+	writeText(w, http.StatusOK, "")
+}
+
+func (s *Server) deleteRepoGroup(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.DeleteRepoGroup(r.Context(), r.PathValue("name")); err != nil {
+		fail(w, err, "repo group '"+r.PathValue("name")+"'")
+		return
+	}
+	writeText(w, http.StatusOK, "")
+}
+
+// eventStream is Server-Sent Events: one 'change' per row of the changes
+// table, whichever server wrote it, and a comment every 20s so proxies and
+// the browser keep the connection open.
+func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	ch := s.store.events.Subscribe()
+	defer s.store.events.Unsubscribe(ch)
+	fmt.Fprint(w, "retry: 3000\n\n")
+	flusher.Flush()
+	tick := time.NewTicker(20 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-s.streams.Done():
+			return
+		case e := <-ch:
+			b, _ := json.Marshal(e)
+			fmt.Fprintf(w, "event: change\ndata: %s\n\n", b)
+			flusher.Flush()
+		case <-tick.C:
+			fmt.Fprint(w, ": keepalive\n\n")
+			flusher.Flush()
+		}
+	}
+}

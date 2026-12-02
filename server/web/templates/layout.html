@@ -1,0 +1,61 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · iwork</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/htmx.min.js"></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body data-project="{{with .Project}}{{.}}{{end}}">
+<header class="top">
+  <a class="brand" href="/">iwork</a>
+  <nav>
+    <a href="/">Overview</a>
+    <a href="/todos">Todos</a>
+    <a href="/search">Search</a>
+    {{if .Memories}}<a href="/memories">Memories</a>{{end}}
+    <a href="/templates">Templates</a>
+    {{if .Spawn}}<a href="/new{{with .Project}}?project={{query .}}{{end}}">New task</a>{{end}}
+  </nav>
+  <form class="quicksearch" action="/search"><input name="q" placeholder="Search everything" aria-label="Search"></form>
+  {{with .Me}}<span class="machine" title="This panel's machine">{{.Name}}</span>{{end}}
+  <span id="live" class="live" title="Live updates">offline</span>
+</header>
+<main id="main"{{if .Live}} hx-get="{{.Self}}" hx-trigger="iwork:changed from:body throttle:750ms" hx-select="#main" hx-swap="outerHTML"{{end}}>
+{{template "content" .}}
+</main>
+</body>
+</html>{{end}}
+
+{{define "state"}}{{if eq . "waiting"}}<span class="badge waiting" title="Waiting for you">waiting</span>{{else if eq . "working"}}<span class="badge working">working</span>{{else if eq . "idle"}}<span class="badge idle">idle</span>{{end}}{{end}}
+
+{{define "server"}}<span class="server-tag" title="Server">{{.}}</span>{{end}}
+
+{{define "session"}}{{template "state" .State}} {{if eq .Role "master"}}<a href="/p/{{.ProjectID}}"><strong>{{.ProjectName}}</strong> master</a>{{else}}<a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{if .ProjectName}} <span class="muted small">in {{.ProjectName}}</span>{{end}}{{end}}
+  <div class="muted small">{{template "server" .ServerName}}{{if .Pane}} · pane {{.Pane}}{{end}} · since {{ago .StartedAt}}{{if .Unknown}} · <span class="warn">machine not reporting</span>{{end}}</div>{{end}}
+
+{{define "logline"}}<li class="entry">
+  <time title="{{.At}}">{{ago .At}}</time>
+  <span class="kind k-{{.Kind}}">{{.Kind}}</span>
+  {{if .TaskID}}<a class="task" href="/t/{{.TaskID}}">{{.TaskName}}</a>{{else}}<span class="task muted">project</span>{{end}}
+  <span class="text">{{.Text}}{{with .ServerName}} <span class="muted small">· {{.}}</span>{{end}}</span>
+</li>{{end}}
+
+{{define "todo"}}<li class="todo s-{{.Status}}">
+  <code class="id">{{.Handle}}</code>
+  <span class="text">{{.Text}}</span>
+  <span class="meta">{{if .TaskID}}<a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{else}}project{{end}} · {{ago .CreatedAt}}{{with .ServerName}} · {{.}}{{end}}{{if .Supersedes}} · supersedes <code>{{.Supersedes}}</code>{{end}}{{if .ClosedBy}} · closed by {{.ClosedBy}}{{end}}</span>
+  <span class="actions">
+  {{if eq .Status "open"}}
+    <form method="post" action="/todos/{{.ID}}/done"><button title="Mark done">done</button></form>
+    <form method="post" action="/todos/{{.ID}}/drop"><button class="quiet" title="Drop it">drop</button></form>
+  {{else}}
+    <span class="badge">{{.Status}}</span>
+    <form method="post" action="/todos/{{.ID}}/reopen"><button class="quiet">reopen</button></form>
+  {{end}}
+  </span>
+</li>{{end}}
+
+{{define "docs"}}<ul class="docs">{{range .}}<li><a href="{{docURL .}}">{{.Path}}</a> <span class="badge kind-{{.Kind}}">{{.Kind}}</span> <span class="muted small">{{bytes .Size}} · {{ago .UpdatedAt}}{{with .ServerName}} · {{.}}{{end}}</span></li>{{else}}<li class="muted">None.</li>{{end}}</ul>{{end}}

@@ -1,0 +1,103 @@
+{{define "content"}}
+{{$p := .P}}
+<div class="page-head">
+  <div>
+    <h1>{{$p.Name}} <span class="muted small id">{{short $p.ID}}</span></h1>
+    <p class="goal">{{.Summary.Goal}}</p>
+    <p class="muted small">created on {{$p.CreatedOnName}} {{ago $p.CreatedAt}}{{range .Summary.Workspaces}} · workspace on {{.ServerName}}{{end}}</p>
+  </div>
+  <div class="head-meta">
+    {{with .Summary.Master}}<span class="badge master">master on {{.ServerName}}</span> {{template "state" .State}}{{else}}<span class="badge">master not running</span>{{end}}
+    <a href="/doc?project={{$p.ID}}&path=PROJECT.md">PROJECT.md</a>
+    {{if .Spawn}}<a class="button" href="/new?project={{query $p.Name}}">New task</a>{{end}}
+  </div>
+</div>
+
+<div class="columns">
+<div class="col-main">
+  <section class="card">
+    <h2>Live tasks</h2>
+    {{if .LiveTasks}}
+    <table class="tasks">
+      <thead><tr><th>Task</th><th>State</th><th>Machine</th><th>Branch</th><th>Repos</th><th>Opened</th></tr></thead>
+      <tbody>
+      {{range .LiveTasks}}<tr>
+        <td><a href="/t/{{.Task.ID}}">{{.Task.Name}}</a>{{with .Task.Base}}<div class="muted small">on {{.}}</div>{{end}}</td>
+        <td>{{template "state" .State}} {{with .Sessions}}<span class="muted small">{{len .}} agent{{if ne (len .) 1}}s{{end}}</span>{{end}}</td>
+        <td>{{with .Task.Location}}{{template "server" .ServerName}}{{if not .Online}} <span class="warn small">offline</span>{{end}}{{end}}</td>
+        <td><code>{{.Task.Branch}}</code></td>
+        <td>{{range .Task.Repos}}<span class="repo">{{.Repo}}</span>{{end}}</td>
+        <td class="muted">{{ago .Task.CreatedAt}}<div class="small">on {{.Task.CreatedOnName}}</div></td>
+      </tr>{{end}}
+      </tbody>
+    </table>
+    {{else}}<p class="muted">No task is running in this project.</p>{{end}}
+  </section>
+
+  <section class="card" id="todos">
+    <div class="section-head"><h2>Open todos <span class="count">{{len .Todos}}</span></h2><a href="/todos?project={{$p.ID}}&status=closed">closed</a></div>
+    <ul class="todos">{{range .Todos}}{{template "todo" .}}{{else}}<li class="muted">Nothing open.</li>{{end}}</ul>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>Log</h2>
+      <form class="filters" method="get">
+        <select name="kind">
+          <option value="">every kind</option>
+          {{range (list "decision" "note" "shipped" "checkpoint")}}<option{{if eq2 . $.Filter.Kind}} selected{{end}}>{{.}}</option>{{end}}
+        </select>
+        <input name="task" value="{{.TaskFilter}}" placeholder="task">
+        <input name="q" value="{{.Filter.Query}}" placeholder="contains">
+        <button>Filter</button>
+      </form>
+    </div>
+    <ul class="log">{{range .Log}}{{template "logline" .}}{{else}}<li class="muted">No entries match.</li>{{end}}</ul>
+    {{if .Older}}<p><a href="?kind={{query .Filter.Kind}}&task={{query .TaskFilter}}&q={{query .Filter.Query}}&before={{.Older}}">Older entries</a></p>{{end}}
+  </section>
+</div>
+
+<aside class="col-side">
+  <section class="card">
+    <h2>Record</h2>
+    <form method="post" action="/p/{{$p.ID}}/capture" class="capture">
+      <select name="kind"><option value="decision">decision</option><option value="note">note</option><option value="shipped">shipped</option><option value="todo">todo</option></select>
+      <textarea name="text" rows="3" required placeholder="What you settled, shipped or noticed"></textarea>
+      <button>Add</button>
+    </form>
+  </section>
+
+  {{if .Handoffs}}
+  <section class="card">
+    <h2>Handoffs</h2>
+    <ul class="docs">{{range $i, $d := .Handoffs}}<li{{if eq $i 0}} class="newest"{{end}}><a href="{{docURL .}}">{{base .Path}}</a>{{if eq $i 0}} <span class="badge">newest</span>{{end}}</li>{{end}}</ul>
+  </section>
+  {{end}}
+
+  <section class="card">
+    <h2>Documents</h2>
+    {{template "docs" .Notes}}
+    <p class="small muted">Views: <a href="/doc?project={{$p.ID}}&path=LOG.md">LOG.md</a> · <a href="/doc?project={{$p.ID}}&path=TODO.md">TODO.md</a> · <a href="/doc?project={{$p.ID}}&path=history.tsv">history.tsv</a> · <a href="/doc?project={{$p.ID}}&path=agents.tsv">agents.tsv</a></p>
+  </section>
+
+  <section class="card">
+    <h2>Agents</h2>
+    <ul class="agents">{{range .Summary.Sessions}}<li>{{template "session" .}}</li>{{else}}<li class="muted">No live sessions.</li>{{end}}</ul>
+  </section>
+
+  {{if .MemoryFiles}}
+  <section class="card">
+    <h2>Master's Claude memory</h2>
+    <ul class="docs">{{range .MemoryFiles}}<li><a href="/memories/{{$.MemorySlug}}/{{.Name}}">{{.Name}}</a></li>{{end}}</ul>
+  </section>
+  {{end}}
+
+  {{if .PastTasks}}
+  <section class="card">
+    <h2>Past tasks</h2>
+    <ul class="docs">{{range .PastTasks}}<li><a href="/t/{{.ID}}">{{.Name}}</a> <span class="muted small">{{.CloseReason}} {{ago .ClosedAt}}</span></li>{{end}}</ul>
+  </section>
+  {{end}}
+</aside>
+</div>
+{{end}}

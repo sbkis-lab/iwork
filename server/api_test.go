@@ -1,0 +1,323 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+type client struct {
+	t       *testing.T
+	base    string
+	token   string
+	session string
+}
+
+func (c client) do(method, path string, form url.Values, hdr map[string]string) (int, string) {
+	c.t.Helper()
+	var body io.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	}
+	req, _ := http.NewRequest(method, c.base+path, body)
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	if c.session != "" {
+		req.Header.Set("X-Iwork-Session", c.session)
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
+}
+
+func (c client) put(path, body string) (int, string) {
+	c.t.Helper()
+	req, _ := http.NewRequest("PUT", c.base+path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
+}
+
+func newTestServer(t *testing.T, cfg ServeConfig) (*Store, client) {
+	t.Helper()
+	s := newStore(t)
+	srv := httptest.NewServer(NewServer(s, cfg))
+	t.Cleanup(srv.Close)
+	return s, client{t: t, base: srv.URL, token: cfg.Token}
+}
+
+func field(line string, i int) string {
+	f := strings.Split(strings.TrimSpace(line), "\t")
+	if i < len(f) {
+		return f[i]
+	}
+	return ""
+}
+
+// The calls the CLI makes, in the order an operator and an agent make them.
+func TestAPIWhatTheCLIDoes(t *testing.T) {
+	_, c := newTestServer(t, ServeConfig{})
+	code, out := c.do("POST", "/api/projects", url.Values{"name": {"billing"}}, nil)
+	if code != 201 {
+		t.Fatalf("create project: %d %s", code, out)
+	}
+	pid := field(out, 0)
+	if code, _ := c.do("POST", "/api/projects/"+pid+"/workspace", url.Values{"path": {"/tmp/billing"}}, nil); code != 200 {
+		t.Fatalf("workspace: %d", code)
+	}
+	code, out = c.do("POST", "/api/tasks", url.Values{"name": {"feat-x"}, "branch": {"feat/x"}, "project": {"billing"},
+		"repo": {"api", "web:feat/x-web"}, "path": {"/tmp/feat-x"}}, nil)
+	if code != 201 || field(out, 1) != pid {
+		t.Fatalf("create task: %d %s", code, out)
+	}
+	tid := field(out, 0)
+	if code, out := c.do("POST", "/api/tasks", url.Values{"name": {"feat-x"}, "branch": {"feat/x"}}, nil); code != 409 || !strings.Contains(out, "already exists") {
+		t.Fatalf("a second live feat-x: %d %s", code, out)
+	}
+	_, out = c.do("GET", "/api/tasks/feat-x", nil, nil)
+	if field(out, 1) != tid || field(out, 3) != "billing" || field(out, 7) != "/tmp/feat-x" {
+		t.Fatalf("task line: %q", out)
+	}
+
+	if code, out := c.do("POST", "/api/sessions", url.Values{"id": {"s1"}, "role": {"task"}, "task": {tid}, "pid": {strconv.Itoa(os.Getpid())}, "pane": {"%3"}}, nil); code != 201 {
+		t.Fatalf("session: %d %s", code, out)
+	}
+	agent := c
+	agent.session = "s1"
+	if code, _ := agent.do("POST", "/api/log", url.Values{"task": {tid}, "kind": {"decision"}, "text": {"use cursors"}}, nil); code != 201 {
+		t.Fatalf("log: %d", code)
+	}
+	if code, out := agent.do("POST", "/api/log", url.Values{"task": {tid}, "kind": {"shipped"}, "text": {"https://x/pull/1"}, "once": {"1"}}, nil); code != 201 {
+		t.Fatalf("once: %d %s", code, out)
+	}
+	if code, out := agent.do("POST", "/api/log", url.Values{"task": {tid}, "kind": {"shipped"}, "text": {"https://x/pull/1"}, "once": {"1"}}, nil); code != 200 || !strings.Contains(out, "already") {
+		t.Fatalf("a PR is logged once: %d %s", code, out)
+	}
+	code, handle := agent.do("POST", "/api/todos", url.Values{"task": {tid}, "text": {"add backoff"}}, nil)
+	handle = strings.TrimSpace(handle)
+	if code != 201 || !handleRe.MatchString(handle) {
+		t.Fatalf("todo: %d %q", code, handle)
+	}
+	if code, out := agent.do("POST", "/api/todos/"+handle+"/done", url.Values{"task": {tid}}, nil); code != 200 {
+		t.Fatalf("done: %d %s", code, out)
+	}
+	if code, out := agent.do("POST", "/api/todos/tffffffff/done", url.Values{"task": {tid}}, nil); code != 404 {
+		t.Fatalf("an unknown todo: %d %s", code, out)
+	}
+	if code, out := c.put("/api/doc?project=billing&path=tasks/feat-x/BRIEF.md", "# Brief\nDo it, 100%.\n"); code != 200 || strings.TrimSpace(out) != "tasks/feat-x/BRIEF.md" {
+		t.Fatalf("a brief stored through the project, by task name: %d %s", code, out)
+	}
+	if code, out := c.do("GET", "/api/doc?task=feat-x&path=BRIEF.md", nil, nil); code != 200 || !strings.Contains(out, "100%") {
+		t.Fatalf("read back by the task: %d %s", code, out)
+	}
+	if code, _ := c.put("/api/doc?project=billing&path=LOG.md", "x"); code != 409 {
+		t.Fatalf("LOG.md is a view: %d", code)
+	}
+	if _, out := c.do("GET", "/api/doc?project=billing&path=LOG.md", nil, nil); !strings.Contains(out, "  feat-x  decision: use cursors") {
+		t.Fatalf("the LOG.md view: %q", out)
+	}
+	if _, out := c.do("GET", "/api/docs?project=billing&scope=all", nil, nil); !strings.Contains(out, "tasks/feat-x/BRIEF.md\tbrief\t") {
+		t.Fatalf("docs: %q", out)
+	}
+	_, out = c.do("GET", "/api/context?task=feat-x", nil, nil)
+	for _, want := range []string{"Task: feat-x", "Do it, 100%.", "decision: use cursors", "Project: billing"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("context lacks %q:\n%s", want, out)
+		}
+	}
+	if _, out := c.do("GET", "/api/search?q=cursors&task=feat-x", nil, nil); !strings.HasPrefix(out, "[log decision] billing/feat-x: use «cursors»") {
+		t.Fatalf("search: %q", out)
+	}
+	if _, out := c.do("GET", "/api/render/task-context?task=feat-x", nil, nil); !strings.Contains(out, tid) {
+		t.Fatalf("render: %q", out)
+	}
+	if code, _ := c.do("POST", "/api/sessions/s1/state", url.Values{"state": {"waiting"}}, nil); code != 200 {
+		t.Fatal("state")
+	}
+	_, out = c.do("GET", "/api/sessions?project=billing&format=json", nil, nil)
+	var listing struct {
+		APIVersion int              `json:"api_version"`
+		Agents     []map[string]any `json:"agents"`
+	}
+	_ = json.Unmarshal([]byte(out), &listing)
+	if listing.APIVersion != apiVersion || len(listing.Agents) != 1 || listing.Agents[0]["state"] != "waiting" ||
+		listing.Agents[0]["pane"] != "%3" || listing.Agents[0]["task"] != "feat-x" || listing.Agents[0]["session"] != "s1" {
+		t.Fatalf("agents json: %s", out)
+	}
+	if code, _ := c.do("POST", "/api/sessions/s1/end", url.Values{"reason": {"prompt_input_exit"}}, nil); code != 200 {
+		t.Fatal("end")
+	}
+	if code, out := c.do("POST", "/api/tasks/feat-x/close", url.Values{"reason": {"removed"}}, nil); code != 200 || field(out, 2) != "closed" {
+		t.Fatalf("close: %d %s", code, out)
+	}
+	if code, out := c.do("PUT", "/api/repo-groups/stack", url.Values{"repos": {"api web"}}, nil); code != 200 {
+		t.Fatalf("repo group: %d %s", code, out)
+	}
+	if _, out := c.do("GET", "/api/repo-groups", nil, nil); strings.TrimSpace(out) != "stack\tapi web" {
+		t.Fatalf("repo groups: %q", out)
+	}
+	if code, _ := c.do("DELETE", "/api/projects/billing", nil, nil); code != 200 {
+		t.Fatal("delete project")
+	}
+	if code, _ := c.do("GET", "/api/tasks/"+tid, nil, nil); code != 404 {
+		t.Fatal("its tasks go with it")
+	}
+}
+
+func TestAPIHandshakeAuthAndOrigin(t *testing.T) {
+	_, c := newTestServer(t, ServeConfig{Token: "secret"})
+	anon := client{t: t, base: c.base}
+	if code, _ := anon.do("GET", "/api/projects", nil, nil); code != 401 {
+		t.Fatalf("no token: %d", code)
+	}
+	if code, _ := anon.do("GET", "/api/health", nil, nil); code != 200 {
+		t.Fatalf("health is open: %d", code)
+	}
+	if code, out := c.do("GET", "/api/projects", nil, map[string]string{"X-Iwork-Api": strconv.Itoa(apiVersion + 1)}); code != 426 || !strings.Contains(out, "restart the server") {
+		t.Fatalf("a newer CLI: %d %s", code, out)
+	}
+	if code, _ := c.do("POST", "/api/projects", url.Values{"name": {"x"}}, map[string]string{"Origin": "https://evil.example"}); code != 403 {
+		t.Fatalf("cross-origin POST: %d", code)
+	}
+	_, strict := newTestServer(t, ServeConfig{MinClientAPI: apiVersion + 1})
+	if code, out := strict.do("GET", "/api/projects", nil, map[string]string{"X-Iwork-Api": strconv.Itoa(apiVersion)}); code != 426 || !strings.Contains(out, "update iwork") {
+		t.Fatalf("an older CLI: %d %s", code, out)
+	}
+	s := newStore(t)
+	h := NewServer(s, ServeConfig{})
+	req := httptest.NewRequest("GET", "/api/projects", nil)
+	req.Host = "attacker.example:7420"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 403 {
+		t.Fatalf("a rebound hostname: %d", rec.Code)
+	}
+}
+
+func TestPanelPagesRender(t *testing.T) {
+	ctx := context.Background()
+	projects, tasks := writeFixture(t)
+	claude := t.TempDir()
+	s, c := newTestServer(t, ServeConfig{ClaudeDir: claude})
+	if _, err := Import(ctx, s, ImportOptions{ProjectsDir: projects, TasksDir: tasks, WriteMarkers: true}); err != nil {
+		t.Fatal(err)
+	}
+	mem := filepath.Join(claude, claudeSlug(filepath.Join(projects, "billing")), "memory")
+	writeFiles(t, mem, map[string]string{"MEMORY.md": "- [habit](habit.md)\n", "habit.md": "# Habit\n\n<script>alert(1)</script>\n"})
+	p := mustProject(t, s, "billing")
+	two, _ := s.ResolveTask(ctx, "feat-two")
+	brief, _ := s.Doc(ctx, Scope{ProjectID: p.ID, TaskID: two.ID}, "BRIEF.md")
+	for _, page := range []struct{ path, want string }{
+		{"/", "billing"},
+		{"/", "Machines"},
+		{"/", "fix-alone"},
+		{"/p/billing", "Roll out paid plans."},
+		{"/p/" + p.ID + "?kind=decision", "spec converted to markdown"},
+		{"/t/feat-two", "Do the thing."},
+		{"/t/feat-two", "stacked on"},
+		{"/doc?id=" + brief.ID, "<h1>Brief</h1>"},
+		{"/doc?id=" + brief.ID + "&edit=1", "<textarea"},
+		{"/doc?project=billing&path=LOG.md", "A view of the project"},
+		{"/doc?project=billing&path=notes/diagram.png", "<img"},
+		{"/todos", "open one"},
+		{"/todos?status=closed", "closed one"},
+		{"/search?q=hvitibjorn", "Hvítibjörn"},
+		{"/memories", "billing"},
+		{"/memories/" + claudeSlug(filepath.Join(projects, "billing")) + "/habit.md", "<h1>Habit</h1>"},
+		{"/templates", "task-context"},
+		{"/templates/task-context", "iwork context"},
+		{"/new", "New task"},
+	} {
+		code, body := c.do("GET", page.path, nil, nil)
+		if code != 200 || !strings.Contains(body, page.want) {
+			t.Errorf("GET %s: %d, want %q", page.path, code, page.want)
+		}
+		if strings.Contains(body, "<script>alert(1)") {
+			t.Errorf("GET %s renders raw HTML from a document", page.path)
+		}
+	}
+	if code, _ := c.do("GET", "/memories/-etc/passwd.md", nil, nil); code == 200 {
+		t.Error("memory outside this machine's projects and tasks")
+	}
+	if code, _ := c.do("POST", "/p/billing/capture", url.Values{"kind": {"todo"}, "text": {"from the panel"}}, nil); code != 200 && code != 303 {
+		t.Fatalf("capture: %d", code)
+	}
+	if ts, _ := s.Todos(ctx, TodoFilter{ProjectID: p.ID, Query: "from the panel"}); len(ts) != 1 {
+		t.Fatal("capture from the panel")
+	}
+	if code, _ := c.do("POST", "/templates/task-session", url.Values{"body": {"edited {{.Task.Name}}"}}, nil); code != 200 && code != 303 {
+		t.Fatal("template save")
+	}
+	if _, src, _ := s.Template(ctx, "task-session", ""); src != "server" {
+		t.Fatal("the panel edits the server-wide template")
+	}
+}
+
+func TestPutDocTakesTheBodyAsTheDocument(t *testing.T) {
+	s, c := newTestServer(t, ServeConfig{})
+	p, _ := s.CreateProject(context.Background(), "billing", "")
+	if code, out := c.do("PUT", "/api/doc?project=billing&path=notes/a.md", url.Values{"text": {"x"}}, nil); code != 415 {
+		t.Fatalf("a form body: %d %s", code, out)
+	}
+	if code, out := c.put("/api/doc?project=billing&path=notes/a.md&kind=handoff", "a=b&c=d"); code != 200 {
+		t.Fatalf("put: %d %s", code, out)
+	}
+	d, err := s.Doc(context.Background(), Scope{ProjectID: p.ID}, "notes/a.md")
+	if err != nil || string(d.Body) != "a=b&c=d" || d.Kind != "handoff" {
+		t.Fatalf("stored as sent: %+v %q %v", d, d.Body, err)
+	}
+}
+
+func TestPanelEditorRefusesToOverwriteANewerVersion(t *testing.T) {
+	ctx := context.Background()
+	s, c := newTestServer(t, ServeConfig{})
+	p, _ := s.CreateProject(ctx, "billing", "")
+	opened, _ := s.PutDoc(ctx, Scope{ProjectID: p.ID}, "notes/a.md", "", []byte("first"))
+	if _, err := s.PutDoc(ctx, Scope{ProjectID: p.ID}, "notes/a.md", "", []byte("an agent's newer text")); err != nil {
+		t.Fatal(err)
+	}
+	code, out := c.do("POST", "/doc", url.Values{"id": {opened.ID}, "sha256": {opened.SHA}, "body": {"from the editor"}}, nil)
+	if code != 409 || !strings.Contains(out, "not saved") {
+		t.Fatalf("saving over a newer version: %d", code)
+	}
+	if d, _ := s.Doc(ctx, Scope{ProjectID: p.ID}, "notes/a.md"); string(d.Body) != "an agent's newer text" {
+		t.Fatalf("the newer text stays: %q", d.Body)
+	}
+	current, _ := s.Doc(ctx, Scope{ProjectID: p.ID}, "notes/a.md")
+	if code, _ := c.do("POST", "/doc", url.Values{"id": {current.ID}, "sha256": {current.SHA}, "body": {"from the editor"}}, nil); code != 200 && code != 303 {
+		t.Fatalf("saving over the version opened: %d", code)
+	}
+}
+
+func TestPanelErrorPagesKeepTheirSecurityHeaders(t *testing.T) {
+	s := newStore(t)
+	rec := httptest.NewRecorder()
+	NewServer(s, ServeConfig{}).ServeHTTP(rec, httptest.NewRequest("GET", "http://127.0.0.1/p/nothing", nil))
+	if rec.Code != 404 || rec.Header().Get("Content-Security-Policy") == "" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("an error page: %d %v", rec.Code, rec.Header())
+	}
+}

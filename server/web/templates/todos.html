@@ -1,0 +1,17 @@
+{{define "content"}}
+<div class="section-head">
+  <h1>Todos <span class="count">{{.Count}}</span></h1>
+  <form class="filters" method="get">
+    <select name="project"><option value="">every project</option>{{range .Projects}}<option value="{{.ID}}"{{if or (eq2 .ID $.ProjectRef) (eq2 .Name $.ProjectRef)}} selected{{end}}>{{.Name}}</option>{{end}}</select>
+    <select name="status">{{range (list "open" "closed" "done" "dropped" "all")}}<option{{if eq2 . $.Filter.Status}} selected{{end}}>{{.}}</option>{{end}}</select>
+    <input name="q" value="{{.Filter.Query}}" placeholder="contains">
+    <button>Filter</button>
+  </form>
+</div>
+{{range .Groups}}
+<section class="card">
+  <h2><a href="{{.Link}}">{{.Name}}</a> <span class="count">{{len .Todos}}</span></h2>
+  <ul class="todos">{{range .Todos}}{{template "todo" .}}{{end}}</ul>
+</section>
+{{else}}<p class="muted">Nothing matches.</p>{{end}}
+{{end}}

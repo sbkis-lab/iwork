@@ -1,0 +1,397 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+)
+
+// Every schema version that has shipped keeps a fixture: a database written at
+// that version (testdata/db/vN.db), what it exported then (vN-export/), and
+// every row of every table (vN-tables.txt). TestUpgradeFromEverySchemaVersion
+// opens a copy of each with today's binary, which migrates it, and requires the
+// export to be the same and every value that existed to be unchanged.
+//
+// Adding migration N: run
+//
+//	go test -run TestWriteSchemaFixture -write-schema-fixture
+//
+// to add vN.db, vN-export/ and vN-tables.txt, and commit them with the migration.
+var writeSchemaFixture = flag.Bool("write-schema-fixture", false, "write testdata/db/v<latest> from the current schema")
+
+func latestVersion(t *testing.T) int {
+	t.Helper()
+	ms, err := loadMigrations(migrationFS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ms[len(ms)-1].version
+}
+
+func mig(body string, compat int) *fstest.MapFile {
+	return &fstest.MapFile{Data: []byte(fmt.Sprintf("-- compatible-with: %d\n%s", compat, body))}
+}
+
+func TestMigrationsAreNumberedAndDeclareCompatibility(t *testing.T) {
+	latestVersion(t)
+	for name, fsys := range map[string]fstest.MapFS{
+		"a gap":            {"migrations/0001_a.sql": mig("CREATE TABLE a(x);", 1), "migrations/0003_c.sql": mig("CREATE TABLE c(x);", 2)},
+		"a misnamed file":  {"migrations/1_a.sql": mig("x", 1)},
+		"no compatibility": {"migrations/0001_a.sql": {Data: []byte("CREATE TABLE a(x);")}},
+		"compat too high":  {"migrations/0001_a.sql": mig("CREATE TABLE a(x);", 2)},
+	} {
+		if _, err := loadMigrations(fsys); err == nil {
+			t.Errorf("%s must be refused", name)
+		}
+	}
+}
+
+func openRaw(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func TestMigrateUpgradesAndKeepsABackup(t *testing.T) {
+	ctx := context.Background()
+	v1 := fstest.MapFS{"migrations/0001_init.sql": mig("CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT);", 1)}
+	v2 := fstest.MapFS{
+		"migrations/0001_init.sql":   v1["migrations/0001_init.sql"],
+		"migrations/0002_author.sql": mig("ALTER TABLE notes ADD COLUMN author TEXT NOT NULL DEFAULT '';", 1),
+	}
+	path := filepath.Join(t.TempDir(), "x.db")
+	db := openRaw(t, path)
+	ms1, _ := loadMigrations(v1)
+	if r, err := migrateDB(ctx, db, path, ms1, time.Now()); err != nil || r.From != 0 || r.To != 1 || r.Backup != "" {
+		t.Fatalf("fresh database: %+v %v", r, err)
+	}
+	if _, err := db.Exec(`INSERT INTO notes(body) VALUES('kept')`); err != nil {
+		t.Fatal(err)
+	}
+	ms2, _ := loadMigrations(v2)
+	r, err := migrateDB(ctx, db, path, ms2, time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC))
+	if err != nil || r.From != 1 || r.To != 2 || !strings.HasSuffix(r.Backup, "x.db.bak-v1-20270102T030405Z") {
+		t.Fatalf("upgrade: %+v %v", r, err)
+	}
+	if v, _ := schemaVersion(ctx, openRaw(t, r.Backup)); v != 1 {
+		t.Fatalf("the backup is the database as it was: v%d", v)
+	}
+	var author string
+	if err := db.QueryRow(`SELECT author FROM notes WHERE body = 'kept'`).Scan(&author); err != nil {
+		t.Fatalf("data survives and gains the column: %v", err)
+	}
+	if r, err := migrateDB(ctx, db, path, ms2, time.Now()); err != nil || r.From != 2 || r.Backup != "" {
+		t.Fatalf("an up-to-date database is left alone: %+v %v", r, err)
+	}
+
+	// An older machine on the same database: v2 only added a column and said
+	// v1 servers may keep running, so a v1 binary carries on.
+	r, err = migrateDB(ctx, db, path, ms1, time.Now())
+	if err != nil || !r.Newer {
+		t.Fatalf("a compatible newer database is used: %+v %v", r, err)
+	}
+	v3 := fstest.MapFS{
+		"migrations/0001_init.sql":   v2["migrations/0001_init.sql"],
+		"migrations/0002_author.sql": v2["migrations/0002_author.sql"],
+		"migrations/0003_drop.sql":   mig("ALTER TABLE notes DROP COLUMN body;", 3),
+	}
+	ms3, _ := loadMigrations(v3)
+	if _, err := migrateDB(ctx, db, path, ms3, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrateDB(ctx, db, path, ms2, time.Now()); !errors.Is(err, ErrSchemaTooNew) || !strings.Contains(err.Error(), "at least v3") {
+		t.Fatalf("a migration that breaks older readers stops them: %v", err)
+	}
+}
+
+func TestFailedMigrationChangesNothing(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "x.db")
+	db := openRaw(t, path)
+	ms1, _ := loadMigrations(fstest.MapFS{"migrations/0001_init.sql": mig("CREATE TABLE a(x);", 1)})
+	if _, err := migrateDB(ctx, db, path, ms1, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	broken, _ := loadMigrations(fstest.MapFS{
+		"migrations/0001_init.sql": mig("CREATE TABLE a(x);", 1),
+		"migrations/0002_ok.sql":   mig("CREATE TABLE b(x);", 1),
+		"migrations/0003_bad.sql":  mig("ALTER TABLE nowhere ADD COLUMN y;", 1),
+	})
+	_, err := migrateDB(ctx, db, path, broken, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "0003_bad.sql") || !strings.Contains(err.Error(), ".bak-v1-") {
+		t.Fatalf("the error names the migration and the backup: %v", err)
+	}
+	if v, _ := schemaVersion(ctx, db); v != 1 {
+		t.Fatalf("all or nothing: still v1, got v%d", v)
+	}
+}
+
+func TestOpenRefusesAForeignDatabase(t *testing.T) {
+	for _, table := range []string{"projects", "widgets"} {
+		path := filepath.Join(t.TempDir(), "other.db")
+		db := openRaw(t, path)
+		if _, err := db.Exec(`CREATE TABLE ` + table + `(x)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenStore(path, nil); err == nil || !strings.Contains(err.Error(), "not iwork's") {
+			t.Fatalf("a database with a table %q must be refused: %v", table, err)
+		}
+		var n int
+		_ = db.QueryRow(`SELECT count(*) FROM sqlite_master`).Scan(&n)
+		if n != 1 {
+			t.Fatalf("and nothing written into it: %d objects", n)
+		}
+	}
+}
+
+// The rebuild a later migration would do to change a column: with foreign
+// keys on, the DROP would cascade and empty every table that references it.
+func TestATableRebuildKeepsTheRowsThatReferenceIt(t *testing.T) {
+	ctx := context.Background()
+	projects, tasks := writeFixture(t)
+	s := newStore(t)
+	if _, err := Import(ctx, s, ImportOptions{ProjectsDir: projects, TasksDir: tasks}); err != nil {
+		t.Fatal(err)
+	}
+	var before int
+	_ = s.db.QueryRow(`SELECT count(*) FROM log_entries`).Scan(&before)
+	init, _ := fs.ReadFile(migrationFS, "migrations/0001_init.sql")
+	withRebuild, err := loadMigrations(fstest.MapFS{
+		"migrations/0001_init.sql": {Data: init},
+		"migrations/0002_rebuild.sql": mig(`
+CREATE TABLE projects_new(id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, created_on TEXT NOT NULL REFERENCES servers(id),
+	created_at TEXT NOT NULL, created_by TEXT REFERENCES sessions(id) ON DELETE SET NULL, archived_at TEXT, colour TEXT);
+INSERT INTO projects_new(id, name, created_on, created_at, created_by, archived_at)
+	SELECT id, name, created_on, created_at, created_by, archived_at FROM projects;
+DROP TABLE projects;
+ALTER TABLE projects_new RENAME TO projects;`, 1),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrateDB(ctx, s.db, s.Path, withRebuild, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var after, fk int
+	_ = s.db.QueryRow(`SELECT count(*) FROM log_entries`).Scan(&after)
+	_ = s.db.QueryRow(`PRAGMA foreign_keys`).Scan(&fk)
+	if after != before || before == 0 || fk != 1 {
+		t.Fatalf("log entries before %d, after the rebuild %d; foreign keys %d", before, after, fk)
+	}
+}
+
+func TestBackupsNeverOverwriteEachOther(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	first, _ := backupPath(filepath.Join(dir, "x.db"), 1, now)
+	_ = os.WriteFile(first, []byte("taken"), 0o600)
+	if second, _ := backupPath(filepath.Join(dir, "x.db"), 1, now); first == second {
+		t.Fatalf("the second backup reuses %s", first)
+	}
+}
+
+func fixtureVersions(t *testing.T) []int {
+	var out []int
+	for v := 1; v <= latestVersion(t); v++ {
+		out = append(out, v)
+	}
+	return out
+}
+
+func TestEverySchemaVersionHasAFixture(t *testing.T) {
+	for _, v := range fixtureVersions(t) {
+		for _, p := range []string{fmt.Sprintf("testdata/db/v%d.db", v), fmt.Sprintf("testdata/db/v%d-export", v), fmt.Sprintf("testdata/db/v%d-tables.txt", v)} {
+			if _, err := os.Stat(p); err != nil {
+				t.Errorf("schema v%d has no %s; run: go test -run TestWriteSchemaFixture -write-schema-fixture", v, p)
+			}
+		}
+	}
+}
+
+func TestUpgradeFromEverySchemaVersion(t *testing.T) {
+	defer inUTC()()
+	ctx := context.Background()
+	for _, v := range fixtureVersions(t) {
+		t.Run(fmt.Sprintf("v%d", v), func(t *testing.T) {
+			body, err := os.ReadFile(fmt.Sprintf("testdata/db/v%d.db", v))
+			if err != nil {
+				t.Skip("no fixture; TestEverySchemaVersionHasAFixture reports it")
+			}
+			path := filepath.Join(t.TempDir(), "iwork.db")
+			if err := os.WriteFile(path, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s, err := OpenStore(path, nil)
+			if err != nil {
+				t.Fatalf("opening a v%d database: %v", v, err)
+			}
+			defer s.Close()
+			if got := s.SchemaVersion(ctx); got != latestVersion(t) {
+				t.Fatalf("migrated to v%d, want v%d", got, latestVersion(t))
+			}
+			out := filepath.Join(t.TempDir(), "export")
+			if _, err := Export(ctx, s, out, nil); err != nil {
+				t.Fatal(err)
+			}
+			compareTrees(t, fmt.Sprintf("testdata/db/v%d-export", v), out)
+			want, err := os.ReadFile(fmt.Sprintf("testdata/db/v%d-tables.txt", v))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := dumpTables(t, s.db, dumpColumns(string(want))); got != string(want) {
+				t.Errorf("rows a v%d database held changed in the upgrade:\n%s", v, firstDiff(string(want), got))
+			}
+		})
+	}
+}
+
+// The guard on the guard: losing rows the export never shows must fail.
+func TestTableDumpCatchesRowsTheExportDoesNotShow(t *testing.T) {
+	want, err := os.ReadFile("testdata/db/v1-tables.txt")
+	if err != nil {
+		t.Skip("no v1 fixture")
+	}
+	body, _ := os.ReadFile("testdata/db/v1.db")
+	path := filepath.Join(t.TempDir(), "iwork.db")
+	_ = os.WriteFile(path, body, 0o600)
+	s, err := OpenStore(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.db.Exec(`DELETE FROM document_revisions`); err != nil {
+		t.Fatal(err)
+	}
+	if dumpTables(t, s.db, dumpColumns(string(want))) == string(want) {
+		t.Fatal("losing every revision went unnoticed")
+	}
+}
+
+func firstDiff(want, got string) string {
+	w, g := strings.Split(want, "\n"), strings.Split(got, "\n")
+	for i := 0; i < len(w) || i < len(g); i++ {
+		var a, b string
+		if i < len(w) {
+			a = w[i]
+		}
+		if i < len(g) {
+			b = g[i]
+		}
+		if a != b {
+			return fmt.Sprintf("line %d\n  was: %s\n  now: %s", i+1, a, b)
+		}
+	}
+	return ""
+}
+
+func compareTrees(t *testing.T, want, got string) {
+	t.Helper()
+	seen := map[string]bool{}
+	_ = filepath.WalkDir(want, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(want, p)
+		seen[rel] = true
+		a, _ := os.ReadFile(p)
+		b, err := os.ReadFile(filepath.Join(got, rel))
+		if err != nil || !bytes.Equal(a, b) {
+			t.Errorf("%s differs after the upgrade (%v)", rel, err)
+		}
+		return nil
+	})
+	_ = filepath.WalkDir(got, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(got, p)
+		if !seen[rel] {
+			t.Errorf("%s appeared after the upgrade", rel)
+		}
+		return nil
+	})
+}
+
+// Not a test unless asked: writes the newest schema's fixture from the import
+// fixture plus rows written the way the API writes them. Views print local
+// time, so it runs in UTC to be the same on every machine.
+func TestWriteSchemaFixture(t *testing.T) {
+	if !*writeSchemaFixture {
+		t.Skip("run with -write-schema-fixture to (re)write the newest version's fixture")
+	}
+	defer inUTC()()
+	ctx := context.Background()
+	projects, tasks := writeFixture(t)
+	s := newStore(t)
+	// The fixture is committed: it must not carry the identity of the machine
+	// that wrote it.
+	if _, err := s.db.Exec(`UPDATE servers SET name = 'fixture-machine', hostname = 'fixture-host',
+		fingerprint = NULL, os_user = 'fixture', platform = 'test/test', panel_url = NULL WHERE id = ?`, s.Self); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Import(ctx, s, ImportOptions{ProjectsDir: projects, TasksDir: tasks}); err != nil {
+		t.Fatal(err)
+	}
+	fixedClock(s)
+	p := mustProject(t, s, "billing")
+	two, _ := s.ResolveTask(ctx, "feat-two")
+	if err := s.StartSession(ctx, NewSession{ID: "sess-9", Role: "task", TaskID: two.ID, Pane: "%9"}); err != nil {
+		t.Fatal(err)
+	}
+	sc := Scope{ProjectID: p.ID, TaskID: two.ID, SessionID: "sess-9"}
+	if _, err := s.AppendLog(ctx, sc, "decision", "written through the API"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddTodo(ctx, sc, "a todo from the API"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutDoc(ctx, Scope{ProjectID: p.ID}, "notes/plan.md", "", []byte("# Plan\n\nRevised.\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTemplate(ctx, "task-session", "", "custom {{.Task.Name}}\n", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRepoGroup(ctx, "stack", "api web"); err != nil {
+		t.Fatal(err)
+	}
+	v := latestVersion(t)
+	db := fmt.Sprintf("testdata/db/v%d.db", v)
+	out := fmt.Sprintf("testdata/db/v%d-export", v)
+	_ = os.MkdirAll("testdata/db", 0o755)
+	_ = os.Remove(db)
+	_ = os.RemoveAll(out)
+	if _, err := s.db.Exec(`VACUUM INTO ?`, db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Export(ctx, s, out, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fmt.Sprintf("testdata/db/v%d-tables.txt", v), []byte(dumpTables(t, s.db, nil)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// inUTC pins local time while a test renders views, which print it.
+func inUTC() func() {
+	saved := time.Local
+	time.Local = time.UTC
+	return func() { time.Local = saved }
+}

@@ -1,0 +1,23 @@
+{{define "content"}}
+{{$d := .Doc}}
+<div class="page-head">
+  <div>
+    <p class="crumbs">{{if $d.ProjectID}}<a href="/p/{{$d.ProjectID}}">{{$d.ProjectName}}</a> / {{end}}{{if $d.TaskID}}<a href="/t/{{$d.TaskID}}">{{$d.TaskName}}</a> /{{end}}</p>
+    <h1>{{$d.Path}}</h1>
+    <p class="muted small"><span class="badge kind-{{$d.Kind}}">{{$d.Kind}}</span> {{bytes $d.Size}}{{if $d.UpdatedAt}} · updated {{ago $d.UpdatedAt}}{{end}}{{with $d.ServerName}} on {{.}}{{end}}{{if .Revisions}} · {{len .Revisions}} earlier version{{if ne (len .Revisions) 1}}s{{end}}{{end}}</p>
+  </div>
+  <div class="head-meta">
+    {{if $d.ID}}<a href="{{.Raw}}">raw</a>{{end}}
+    {{if and $d.ID (ne $d.Kind "archive") (ne .Kind "binary") (ne .Kind "image")}}<a class="button" href="/doc?id={{$d.ID}}&edit=1">Edit</a>{{end}}
+  </div>
+</div>
+{{if eq $d.Kind "view"}}<p class="note">A view of the project's entries. Change it with <code>iwork log</code>, <code>todo</code>, <code>done</code> or the forms on the project page.</p>{{end}}
+{{if eq $d.Kind "archive"}}<p class="note">The file as it was when it was imported, kept whole.</p>{{end}}
+<article class="card {{if eq .Kind "markdown"}}prose{{end}}">
+{{if eq .Kind "markdown"}}{{md .Body}}
+{{else if eq .Kind "text"}}<pre class="text">{{.Body}}</pre>
+{{else if eq .Kind "image"}}<img src="{{.Raw}}" alt="{{$d.Path}}">
+{{else if eq .Kind "html"}}<iframe class="html" sandbox="allow-scripts" src="{{.Raw}}"></iframe>
+{{else}}<p>Binary file ({{$d.Mime}}). <a href="{{.Raw}}">Download</a>.</p>{{end}}
+</article>
+{{end}}
