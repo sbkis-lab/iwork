@@ -119,7 +119,12 @@ type prSyncer struct {
 	// Commits found in no release yet, by repo, commit and tag: asked again
 	// only once a newer release appears.
 	notReleased map[string]bool
+	// Dormant PRs a lookup did not find (deleted, or out of this account's
+	// reach), by "owner/repo#N" in lower case: asked again a day later.
+	notFound map[string]time.Time
 }
+
+const dormantRetry = 24 * time.Hour
 
 // ConfigurePRSync sets up this server's PR sync; Background runs it.
 func (s *Store) ConfigurePRSync(cfg PRSyncConfig) {
@@ -133,7 +138,7 @@ func newPRSyncer(s *Store, cfg PRSyncConfig, gh ghRunner) *prSyncer {
 	if cfg.Days < 1 {
 		cfg.Days = 10
 	}
-	p := &prSyncer{store: s, cfg: cfg, gh: gh, notReleased: map[string]bool{}}
+	p := &prSyncer{store: s, cfg: cfg, gh: gh, notReleased: map[string]bool{}, notFound: map[string]time.Time{}}
 	p.status = PRSyncStatus{On: cfg.On, Interval: cfg.Interval.String(), Days: cfg.Days}
 	_ = s.RegisterTool(context.Background(), ghTool(cfg))
 	if !cfg.On {
@@ -152,16 +157,28 @@ func (s *Store) PRSyncStatus() PRSyncStatus {
 	return s.prSync.status
 }
 
-func (p *prSyncer) loop(ctx context.Context) {
-	if !p.cfg.On {
-		return
+const defaultSyncInterval = 90 * time.Second
+
+// syncLoop scans this machine's task folders for their branches, then syncs
+// PRs when that is on, every PR-sync interval. Linking by branch follows a
+// sync, or a scan that found something new when there is none.
+func (s *Store) syncLoop(ctx context.Context) {
+	interval := defaultSyncInterval
+	if s.prSync != nil {
+		interval = s.prSync.cfg.Interval
 	}
+	_, _ = s.LinkLoggedPRs(ctx)
 	for {
-		_ = p.round(ctx)
+		changed, _ := s.ScanWorktrees(ctx)
+		if s.prSync != nil && s.prSync.cfg.On {
+			_ = s.prSync.round(ctx)
+		} else if changed > 0 {
+			_, _ = s.LinkPRsByBranch(ctx)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(p.cfg.Interval):
+		case <-time.After(interval):
 		}
 	}
 }
@@ -183,14 +200,32 @@ func (p *prSyncer) failed(err error) error {
 // round is one sync: fetch, record, link by branch, then open the gates the
 // new state decides.
 func (p *prSyncer) round(ctx context.Context) error {
-	extra, err := p.store.prsToRefresh(ctx)
+	refs, dormant, err := p.store.prsToRefresh(ctx)
 	if err != nil {
 		return p.failed(err)
 	}
-	from := p.store.now().AddDate(0, 0, -p.cfg.Days).UTC().Format("2006-01-02")
+	now := p.store.now()
+	var extra []PRRef
+	for _, r := range refs {
+		if at, ok := p.notFound[strings.ToLower(r.String())]; !ok || now.Sub(at) >= dormantRetry {
+			extra = append(extra, r)
+		}
+	}
+	from := now.AddDate(0, 0, -p.cfg.Days).UTC().Format("2006-01-02")
 	prs, login, answered, err := p.fetch(ctx, "is:pr author:@me created:>="+from, extra)
 	if !answered {
 		return p.failed(err)
+	}
+	found := map[string]bool{}
+	for _, pr := range prs {
+		found[strings.ToLower(pr.Ref().String())] = true
+	}
+	for _, r := range extra {
+		if k := strings.ToLower(r.String()); dormant[k] && !found[k] {
+			p.notFound[k] = now
+		} else {
+			delete(p.notFound, k)
+		}
 	}
 	if _, err := p.store.UpsertPRs(ctx, prs); err != nil {
 		return p.failed(err)

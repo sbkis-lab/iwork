@@ -120,11 +120,26 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   gate. Ready follow-ups have a band beside Needs you; a project keeps its
   waiting todos in "Waiting on something", grouped by gate. Open `decide`
   todos are in Needs you.
+- **Branches.** `task_branches` keeps every branch a task has had, per repo
+  (named without its owner, in lower case): the CLI reports each repo's branch
+  when it creates a task or adds a repo, and every sync interval (whether or
+  not the PR sync is on) the server reads the worktrees in the folders of the
+  live tasks on its machine. It reads only each worktree's `.git`, `HEAD` and
+  `commondir` (the repo is the main repository's folder, so `rent-api-2` is
+  rent-api), never runs git or writes in a task folder, skips hidden folders,
+  symlinks and detached HEADs, and rereads a worktree only when its `HEAD`
+  changed. A round that finds nothing new writes nothing. A branch no longer
+  checked out stays, no longer current.
 - **Links.** `task_prs` links a PR to a task: by branch after every sync (a PR
-  whose head is the task's branch, or the branch recorded for that repo, in one
-  of its repos by name), by the PostToolUse hook when `gh pr create` prints its
-  URL, or by hand (`iwork pr <ref>`). A link may name a PR no sync has seen; the
-  next one looks it up. A link removed by hand stays removed by branch.
+  whose head is any branch the task has had in that repo, matched by name), by
+  the PostToolUse hook when `gh pr create` prints its URL, by a `shipped` log
+  entry that names a PR's URL (on its task, closed ones included; older
+  entries are linked when the server starts), or by hand (`iwork pr <ref>`).
+  A PR is linked by branch to one live task: when several had its branch, the
+  one created before the PR whose branch is checked out or was seen last. A
+  link may name a PR no sync has seen; the next one looks it up, in batches,
+  and one a closed task links that GitHub does not return is asked again a day
+  later. A link removed by hand stays removed by branch.
 - **Kinds.** A todo is `fix`, `improve`, `check` or `decide`, or has no kind
   (unsorted). The server never requires one, so an older iwork keeps working;
   this CLI does.

@@ -39,7 +39,9 @@
   </section>
   <section class="panel" id="repos">
     <div class="head"><h2>Repositories <span class="count">{{len .Repos}}</span></h2></div>
-    <ul class="repos">{{range .Repos}}<li><div class="repo-line"><strong>{{.Repo}}</strong>{{with .Branch}} <code class="muted" title="{{.}}">{{.}}</code>{{end}}{{if not .PRs}} <span class="muted small">no PR yet</span>{{end}}</div>
+    <ul class="repos">{{range .Repos}}<li><div class="repo-line"><strong>{{.Repo}}</strong>{{if not (or .Branches .PRs)}} <span class="muted small">no PR yet</span>{{end}}</div>
+      {{range .Branches}}<div class="branch-line{{if not .Current}} past{{end}}"><code title="{{.Name}}{{if not .Current}} (no longer checked out){{end}}">{{.Name}}</code>{{if and .Current (not .PRs)}} <span class="muted small">no PR yet</span>{{end}}</div>
+      {{with .PRs}}<ul class="prs">{{range .}}<li>{{template "prref" .}} {{template "prstate" .}} <span class="prtitle" title="{{.Title}}">{{.Title}}</span></li>{{end}}</ul>{{end}}{{end}}
       {{with .PRs}}<ul class="prs">{{range .}}<li>{{template "prref" .}} {{template "prstate" .}} <span class="prtitle" title="{{.Title}}">{{.Title}}</span></li>{{end}}</ul>{{end}}</li>{{end}}</ul>
     {{if .OtherPRs}}<h3>Other pull requests</h3>
     <ul class="prs">{{range .OtherPRs}}<li>{{template "prref" .}} {{template "prstate" .}} <span class="prtitle" title="{{.Title}}">{{.Title}}</span></li>{{end}}</ul>{{end}}

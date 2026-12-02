@@ -514,6 +514,9 @@ func (im *importer) history(text string) error {
 					if err := im.exec(`INSERT OR IGNORE INTO task_repos(task_id, repo, branch, base, added_at) VALUES(?,?,?,?,?)`, id, repo, branch, base, at); err != nil {
 						return err
 					}
+					if err := im.s.recordBranch(im.ctx, im.tx, id, repo, branch, repo, "cli", at); err != nil {
+						return err
+					}
 				}
 			}
 			if err := im.event(id, "created", at, map[string]any{"repos": names, "branch": branch, "base": base}); err != nil {
@@ -531,6 +534,9 @@ func (im *importer) history(text string) error {
 				continue
 			}
 			if err := im.exec(`UPDATE tasks SET status = 'closed', close_reason = 'removed', closed_at = ? WHERE id = ?`, at, id); err != nil {
+				return err
+			}
+			if err := im.exec(`UPDATE task_branches SET current = 0 WHERE task_id = ?`, id); err != nil {
 				return err
 			}
 			if err := im.event(id, "closed", at, map[string]any{"reason": "removed"}); err != nil {
@@ -562,13 +568,18 @@ func (im *importer) liveTask(t legacyTaskDir) error {
 		id = live
 	}
 	repos := map[string]string{}
+	heads := map[string]worktreeSeen{}
 	entries, _ := os.ReadDir(t.Path)
 	for _, e := range entries {
 		if !e.IsDir() || !ValidName(e.Name()) {
 			continue
 		}
-		if branch, ok := worktreeBranch(filepath.Join(t.Path, e.Name())); ok {
+		dir := filepath.Join(t.Path, e.Name())
+		if branch, ok := worktreeBranch(dir); ok {
 			repos[e.Name()] = branch
+		}
+		if w, ok := readWorktree(dir, worktreeSeen{}, false); ok && w.branch != "" {
+			heads[e.Name()] = w
 		}
 	}
 	branch := t.Name
@@ -603,6 +614,11 @@ func (im *importer) liveTask(t legacyTaskDir) error {
 	for repo, b := range repos {
 		if err := im.exec(`INSERT INTO task_repos(task_id, repo, branch, added_at) VALUES(?,?,?,?)
 			ON CONFLICT(task_id, repo) DO UPDATE SET branch = excluded.branch, removed_at = NULL`, id, repo, b, im.now); err != nil {
+			return err
+		}
+	}
+	for folder, w := range heads {
+		if err := im.s.recordBranch(im.ctx, im.tx, id, w.repo, w.branch, folder, "cli", im.now); err != nil {
 			return err
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeGH stands in for gh: it answers GraphQL queries from canned PRs and
@@ -308,5 +309,191 @@ func TestPRSyncRunsGH(t *testing.T) {
 	args, _ := os.ReadFile(filepath.Join(dir, "args"))
 	if !strings.HasPrefix(string(args), "api graphql -f query=") {
 		t.Fatalf("gh was run as: %s", args)
+	}
+}
+
+func at(s *Store, rfc string) {
+	t, _ := time.Parse(time.RFC3339, rfc)
+	s.now = func() time.Time { return t }
+}
+
+func linksOf(t *testing.T, s *Store, r PRRef) map[string]string {
+	t.Helper()
+	rows, err := s.db.Query(`SELECT t.name, l.linked_by FROM task_prs l JOIN tasks t ON t.id = l.task_id
+		WHERE l.repo = ? AND l.number = ? AND l.unlinked_at IS NULL`, r.Repo, r.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var name, by string
+		_ = rows.Scan(&name, &by)
+		out[name] = by
+	}
+	return out
+}
+
+func TestABranchPRIsLinkedToOneLiveTask(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	at(s, "2026-12-01T08:00:00Z")
+	a, err := s.CreateTask(ctx, NewTask{Name: "feat-a", Branch: "feat/x", Repos: []TaskRepo{{Repo: "api", Branch: "feat/x"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at(s, "2026-12-01T08:30:00Z")
+	b, err := s.CreateTask(ctx, NewTask{Name: "feat-b", Branch: "feat/x", Repos: []TaskRepo{{Repo: "api", Branch: "feat/x"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at(s, "2026-12-01T10:00:00Z")
+	pr := func(n int, head string) PullRequest {
+		return PullRequest{Repo: "Acme/API", Number: n, State: "open", HeadRef: head, Checks: "none", Review: "none", CreatedAt: "2026-12-01T09:00:00Z"}
+	}
+	if _, err := s.UpsertPRs(ctx, []PullRequest{pr(1, "feat/x")}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.LinkPRsByBranch(ctx); err != nil || n != 1 {
+		t.Fatalf("one link: %d %v", n, err)
+	}
+	if got := linksOf(t, s, PRRef{"acme/api", 1}); len(got) != 1 || got["feat-b"] != "branch" {
+		t.Fatalf("the task whose branch was seen last: %v", got)
+	}
+	if n, _ := s.LinkPRsByBranch(ctx); n != 0 {
+		t.Fatal("linked again")
+	}
+	if err := s.UnlinkPR(ctx, b.ID, PRRef{"acme/api", 1}); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := s.LinkPRsByBranch(ctx); n != 0 || len(linksOf(t, s, PRRef{"acme/api", 1})) != 0 {
+		t.Fatal("a link removed by hand comes back, or goes to the other task")
+	}
+
+	if err := s.RemoveRepos(ctx, b.ID, []string{"api"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.recordBranch(ctx, s.db, a.ID, "API", "feat/scanned", "api-2", "scan", s.at()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertPRs(ctx, []PullRequest{pr(2, "feat/x"), pr(3, "feat/scanned")}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.LinkPRsByBranch(ctx); err != nil || n != 2 {
+		t.Fatalf("two links: %d %v", n, err)
+	}
+	if got := linksOf(t, s, PRRef{"acme/api", 2}); len(got) != 1 || got["feat-a"] != "branch" {
+		t.Fatalf("the task that still has the branch checked out: %v", got)
+	}
+	if got := linksOf(t, s, PRRef{"acme/api", 3}); len(got) != 1 || got["feat-a"] != "branch" {
+		t.Fatalf("a branch only the scan saw: %v", got)
+	}
+	if _, err := s.LinkPR(ctx, b.ID, PRRef{"acme/api", 4}, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertPRs(ctx, []PullRequest{pr(4, "feat/scanned")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LinkPRsByBranch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := linksOf(t, s, PRRef{"acme/api", 4}); len(got) != 1 || got["feat-b"] != "agent" {
+		t.Fatalf("a PR a live task already links is not linked by branch to another: %v", got)
+	}
+}
+
+func TestShippedEntriesLinkTheirPRs(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	fixedClock(s)
+	live, _ := s.CreateTask(ctx, NewTask{Name: "feat-live", Branch: "feat/live"})
+	gone, _ := s.CreateTask(ctx, NewTask{Name: "feat-gone", Branch: "feat/gone"})
+	if err := s.CloseTask(ctx, gone.ID, "removed", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []struct{ task, kind, text, at string }{
+		{live.ID, "shipped", "https://github.com/acme/api/pull/5", "2026-10-01T00:00:00Z"},
+		{live.ID, "shipped", "again: https://github.com/Acme/Api/pull/5 and https://github.com/acme/web/pull/6/files", "2026-10-02T00:00:00Z"},
+		{gone.ID, "shipped", "https://github.com/acme/api/pull/7", "2026-10-03T00:00:00Z"},
+		{live.ID, "note", "see https://github.com/acme/api/pull/8", "2026-10-04T00:00:00Z"},
+	} {
+		if _, err := s.db.Exec(`INSERT INTO log_entries(task_id, kind, text, at) VALUES(?,?,?,?)`, e.task, e.kind, e.text, e.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.LinkLoggedPRs(ctx); err != nil || n != 3 {
+		t.Fatalf("linked %d: %v", n, err)
+	}
+	prs, _ := s.TaskPRs(ctx, live.ID)
+	if len(prs) != 2 || prs[0].LinkedBy != "agent" {
+		t.Fatalf("the live task's: %+v", prs)
+	}
+	for _, p := range prs {
+		if p.Number == 5 && p.LinkedAt != "2026-10-01T00:00:00Z" {
+			t.Fatalf("linked when it was logged: %+v", p)
+		}
+	}
+	if prs, _ := s.TaskPRs(ctx, gone.ID); len(prs) != 1 || prs[0].Number != 7 {
+		t.Fatalf("a closed task's: %+v", prs)
+	}
+	if err := s.UnlinkPR(ctx, live.ID, PRRef{"acme/web", 6}); err != nil {
+		t.Fatal(err)
+	}
+	before := totalChanges(t, s)
+	if n, err := s.LinkLoggedPRs(ctx); err != nil || n != 0 || totalChanges(t, s) != before {
+		t.Fatalf("a second run links nothing and writes nothing: %d %v", n, err)
+	}
+	if prs, _ := s.TaskPRs(ctx, live.ID); len(prs) != 1 {
+		t.Fatalf("a link removed by hand stays removed: %+v", prs)
+	}
+	if _, err := s.AppendLog(ctx, Scope{TaskID: live.ID}, "shipped", "https://github.com/acme/api/pull/9"); err != nil {
+		t.Fatal(err)
+	}
+	if got := linksOf(t, s, PRRef{"acme/api", 9}); got["feat-live"] != "agent" {
+		t.Fatalf("a shipped entry links as it is written: %v", got)
+	}
+}
+
+func TestDormantLinksAreLookedUpInBatchesAndNotEveryRound(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	fixedClock(s)
+	gone, _ := s.CreateTask(ctx, NewTask{Name: "feat-gone", Branch: "feat/gone"})
+	if err := s.CloseTask(ctx, gone.ID, "removed", ""); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeGH{login: "me", byNumber: map[string]map[string]any{}}
+	for n := 1; n <= 100; n++ {
+		if _, err := s.LinkPR(ctx, gone.ID, PRRef{"acme/api", n}, "agent"); err != nil {
+			t.Fatal(err)
+		}
+		if n%2 == 0 {
+			f.byNumber[fmt.Sprintf("acme/api#%d", n)] = ghNode("acme/api", n, "MERGED", "b", map[string]any{"mergeCommit": map[string]any{"oid": "abc"}})
+		}
+	}
+	sy := newSyncer(s, f)
+	if err := sy.round(ctx); err != nil || len(f.calls) != 3 {
+		t.Fatalf("100 lookups in 3 queries: %d calls, %v", len(f.calls), err)
+	}
+	synced := 0
+	prs, _ := s.TaskPRs(ctx, gone.ID)
+	for _, p := range prs {
+		if p.SyncedAt != "" {
+			synced++
+		}
+	}
+	if len(prs) != 100 || synced != 50 {
+		t.Fatalf("the found ones are filled in: %d of %d", synced, len(prs))
+	}
+	f.calls = nil
+	_ = sy.round(ctx)
+	if len(f.calls) != 1 || strings.Contains(strings.Join(f.calls[0], " "), "pullRequest(") {
+		t.Fatalf("found ones and missing ones are not asked again the same day: %v", f.calls)
+	}
+	s.now = func() time.Time { return time.Date(2026, 12, 3, 11, 0, 0, 0, time.UTC) }
+	f.calls = nil
+	_ = sy.round(ctx)
+	if len(f.calls) != 2 || strings.Count(strings.Join(f.calls[0], " ")+strings.Join(f.calls[1], " "), "pullRequest(") != 50 {
+		t.Fatalf("the missing ones a day later: %d calls", len(f.calls))
 	}
 }

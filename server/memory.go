@@ -96,12 +96,17 @@ func (s *Store) AppendLog(ctx context.Context, sc Scope, kind, text string) (Log
 }
 
 func (s *Store) insertLog(ctx context.Context, tx *sql.Tx, sc Scope, kind, text string) (int64, error) {
+	at := s.at()
 	res, err := tx.ExecContext(ctx, `INSERT INTO log_entries(project_id, task_id, session_id, server_id, kind, text, at) VALUES(?,?,?,?,?,?,?)`,
-		nullable(sc.ProjectID), nullable(sc.TaskID), nullable(sc.SessionID), nullable(s.Self), kind, text, s.at())
+		nullable(sc.ProjectID), nullable(sc.TaskID), nullable(sc.SessionID), nullable(s.Self), kind, text, at)
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err == nil && kind == "shipped" && sc.TaskID != "" {
+		_, err = s.linkPRsInText(ctx, tx, sc.TaskID, sc.ProjectID, text, at)
+	}
+	return id, err
 }
 
 func (s *Store) LogEntryByID(ctx context.Context, id int64) (LogEntry, error) {

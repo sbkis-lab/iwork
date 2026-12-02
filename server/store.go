@@ -75,6 +75,7 @@ type Store struct {
 	known  int
 	prSync *prSyncer
 	tools  toolSpecs
+	scan   worktreeScan
 }
 
 func OpenStore(dbPath string, events *Broker) (*Store, error) {

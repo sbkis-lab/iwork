@@ -350,44 +350,161 @@ func (s *Store) UnlinkPR(ctx context.Context, taskID string, r PRRef) error {
 	})
 }
 
-// LinkPRsByBranch links each live task to the PRs opened from its branch, in
-// one of its repos (matched by name, without the owner). A PR merged or closed
-// before the task existed is an older use of the same branch name.
+// LinkPRsByBranch links live tasks to the PRs opened from one of their
+// branches (any the CLI reported or the scan saw), in a repo matched by name
+// without its owner. A PR merged or closed before the task existed is an older
+// use of the same branch name. A PR is linked by branch to one live task only:
+// when several recorded its branch, the one created before the PR, with the
+// branch checked out or seen last, and created latest. A PR whose link someone
+// removed from one of those tasks is left alone.
 func (s *Store) LinkPRsByBranch(ctx context.Context) (int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT t.id, pr.repo, pr.number
-		FROM tasks t JOIN task_repos tr ON tr.task_id = t.id AND tr.removed_at IS NULL
-		JOIN pull_requests pr ON lower(substr(pr.repo, instr(pr.repo, '/') + 1)) = lower(tr.repo)
-			AND (pr.head_ref = tr.branch OR pr.head_ref = t.branch)
-		WHERE t.status = 'active' AND (pr.state = 'open' OR pr.created_at >= t.created_at)
-			AND NOT EXISTS (SELECT 1 FROM task_prs l WHERE l.task_id = t.id AND l.repo = pr.repo AND l.number = pr.number)`)
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id, coalesce(t.project_id, ''), pr.repo, pr.number, l.unlinked_at IS NOT NULL
+		FROM task_branches b JOIN tasks t ON t.id = b.task_id AND t.status = 'active'
+		JOIN pull_requests pr ON pr.head_ref = b.branch AND lower(substr(pr.repo, instr(pr.repo, '/') + 1)) = b.repo
+		LEFT JOIN task_prs l ON l.task_id = t.id AND l.repo = pr.repo AND l.number = pr.number
+		WHERE (pr.state = 'open' OR pr.created_at >= t.created_at)
+			AND NOT EXISTS (SELECT 1 FROM task_prs x JOIN tasks xt ON xt.id = x.task_id AND xt.status = 'active'
+				WHERE x.repo = pr.repo AND x.number = pr.number AND x.unlinked_at IS NULL)
+		ORDER BY pr.repo, pr.number, t.created_at <= coalesce(pr.created_at, '') DESC, b.current DESC, b.last_seen DESC, t.created_at DESC, t.id`)
 	if err != nil {
 		return 0, err
 	}
 	type link struct {
-		task string
+		task Task
 		ref  PRRef
 	}
-	var todo []link
+	var best []link
+	at := map[string]int{}
+	removed := map[string]bool{}
 	for rows.Next() {
 		var l link
-		if err := rows.Scan(&l.task, &l.ref.Repo, &l.ref.Number); err != nil {
+		var unlinked bool
+		if err := rows.Scan(&l.task.ID, &l.task.ProjectID, &l.ref.Repo, &l.ref.Number, &unlinked); err != nil {
 			rows.Close()
 			return 0, err
 		}
-		todo = append(todo, l)
+		key := strings.ToLower(l.ref.String())
+		if unlinked {
+			removed[key] = true
+		}
+		if _, seen := at[key]; !seen {
+			at[key] = len(best)
+			best = append(best, l)
+		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	var todo []link
+	for _, l := range best {
+		if !removed[strings.ToLower(l.ref.String())] {
+			todo = append(todo, l)
+		}
+	}
+	if len(todo) == 0 {
+		return 0, nil
+	}
 	n := 0
-	for _, l := range todo {
-		added, err := s.LinkPR(ctx, l.task, l.ref, "branch")
-		if err != nil && !errors.Is(err, ErrNotFound) {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		for _, l := range todo {
+			added, err := s.linkPR(ctx, tx, l.task, l.ref, "branch")
+			if err != nil {
+				return err
+			}
+			if added {
+				n++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+var prURLInTextRe = regexp.MustCompile(`https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]+)`)
+
+// linkPRsInText links each PR URL in a shipped entry's text to its task, as an
+// agent's link made when the entry was. A link removed by hand stays removed.
+func (s *Store) linkPRsInText(ctx context.Context, tx *sql.Tx, taskID, projectID, text, at string) (int, error) {
+	n := 0
+	for _, m := range prURLInTextRe.FindAllStringSubmatch(text, -1) {
+		num, err := strconv.Atoi(m[2])
+		if err != nil || num <= 0 {
+			continue
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO task_prs(task_id, repo, number, linked_by, linked_at) VALUES(?,?,?,'agent',?) ON CONFLICT DO NOTHING`,
+			taskID, m[1], num, at)
+		if err != nil {
 			return n, err
 		}
-		if added {
+		if k, _ := res.RowsAffected(); k > 0 {
 			n++
 		}
 	}
-	return n, nil
+	if n > 0 {
+		return n, s.change(ctx, tx, "pr", projectID, taskID)
+	}
+	return 0, nil
+}
+
+// LinkLoggedPRs links the PRs named in every task's shipped entries, closed
+// tasks' included, for those logged before entries were linked as they were
+// written. Running it again links nothing new.
+func (s *Store) LinkLoggedPRs(ctx context.Context) (int, error) {
+	linked := map[string]bool{}
+	rows, err := s.db.QueryContext(ctx, `SELECT task_id, repo, number FROM task_prs`)
+	if err != nil {
+		return 0, err
+	}
+	for rows.Next() {
+		var task string
+		var r PRRef
+		if err := rows.Scan(&task, &r.Repo, &r.Number); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		linked[task+" "+strings.ToLower(r.String())] = true
+	}
+	rows.Close()
+	rows, err = s.db.QueryContext(ctx, `SELECT e.task_id, coalesce(t.project_id, ''), e.text, e.at FROM log_entries e JOIN tasks t ON t.id = e.task_id
+		WHERE e.kind = 'shipped' AND e.status = 'active' AND e.text LIKE '%github.com/%/pull/%' ORDER BY e.id`)
+	if err != nil {
+		return 0, err
+	}
+	type entry struct{ task, project, text, at string }
+	var es []entry
+	for rows.Next() {
+		var e entry
+		if err := rows.Scan(&e.task, &e.project, &e.text, &e.at); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		for _, m := range prURLInTextRe.FindAllStringSubmatch(e.text, -1) {
+			if !linked[e.task+" "+strings.ToLower(m[1]+"#"+m[2])] {
+				es = append(es, e)
+				break
+			}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(es) == 0 {
+		return 0, err
+	}
+	n := 0
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		for _, e := range es {
+			k, err := s.linkPRsInText(ctx, tx, e.task, e.project, e.text, e.at)
+			if err != nil {
+				return err
+			}
+			n += k
+		}
+		return nil
+	})
+	return n, err
 }
 
 // livePRTasks maps each PR a live task links ("owner/repo#N", lower case)
@@ -412,25 +529,32 @@ func (s *Store) livePRTasks(ctx context.Context) map[string]Task {
 
 // prsToRefresh are the PRs a sync looks up by number because its search may
 // not reach them: linked to a live task, or named by the gate of an open
-// todo, and not merged or closed already.
-func (s *Store) prsToRefresh(ctx context.Context) ([]PRRef, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT repo, number FROM (
-			SELECT l.repo, l.number FROM task_prs l JOIN tasks t ON t.id = l.task_id WHERE t.status = 'active' AND l.unlinked_at IS NULL
-			UNION SELECT gate_repo, gate_number FROM todos WHERE status = 'open' AND gate_kind IN ('merge', 'deploy') AND gate_opened_at IS NULL) x
+// todo, and not merged or closed already; and those linked to a closed task
+// that no sync has seen yet. Those last are dormant: looked up until found,
+// but not every round.
+func (s *Store) prsToRefresh(ctx context.Context) (refs []PRRef, dormant map[string]bool, err error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT repo, number, max(live) FROM (
+			SELECT l.repo, l.number, 1 AS live FROM task_prs l JOIN tasks t ON t.id = l.task_id WHERE t.status = 'active' AND l.unlinked_at IS NULL
+			UNION ALL SELECT gate_repo, gate_number, 1 FROM todos WHERE status = 'open' AND gate_kind IN ('merge', 'deploy') AND gate_opened_at IS NULL
+			UNION ALL SELECT l.repo, l.number, 0 FROM task_prs l WHERE l.unlinked_at IS NULL) x
 		WHERE NOT EXISTS (SELECT 1 FROM pull_requests pr WHERE pr.repo = x.repo AND pr.number = x.number
-			AND (pr.state = 'closed' OR (pr.state = 'merged' AND pr.merge_commit IS NOT NULL)))
-		ORDER BY repo, number`)
+			AND (pr.state = 'closed' OR (pr.state = 'merged' AND pr.merge_commit IS NOT NULL) OR x.live = 0))
+		GROUP BY lower(repo), number ORDER BY repo, number`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
-	var out []PRRef
+	dormant = map[string]bool{}
 	for rows.Next() {
 		var r PRRef
-		if err := rows.Scan(&r.Repo, &r.Number); err != nil {
-			return nil, err
+		var live bool
+		if err := rows.Scan(&r.Repo, &r.Number, &live); err != nil {
+			return nil, nil, err
 		}
-		out = append(out, r)
+		refs = append(refs, r)
+		if !live {
+			dormant[strings.ToLower(r.String())] = true
+		}
 	}
-	return out, rows.Err()
+	return refs, dormant, rows.Err()
 }

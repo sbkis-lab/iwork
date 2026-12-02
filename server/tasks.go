@@ -307,7 +307,10 @@ func (s *Store) addRepoTx(ctx context.Context, tx *sql.Tx, taskID string, r Task
 	_, err := tx.ExecContext(ctx, `INSERT INTO task_repos(task_id, repo, branch, base, added_at) VALUES(?,?,?,?,?)
 		ON CONFLICT(task_id, repo) DO UPDATE SET branch = excluded.branch, base = excluded.base, removed_at = NULL`,
 		taskID, r.Repo, r.Branch, r.Base, s.at())
-	return err
+	if err != nil {
+		return err
+	}
+	return s.recordBranch(ctx, tx, taskID, r.Repo, r.Branch, r.Repo, "cli", s.at())
 }
 
 func (s *Store) AddRepos(ctx context.Context, taskID string, repos []TaskRepo, sessionID string) error {
@@ -336,6 +339,10 @@ func (s *Store) RemoveRepos(ctx context.Context, taskID string, repos []string, 
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		for _, r := range repos {
 			if _, err := tx.ExecContext(ctx, `UPDATE task_repos SET removed_at = ? WHERE task_id = ? AND repo = ? AND removed_at IS NULL`, s.at(), taskID, r); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE task_branches SET current = 0, last_seen = ? WHERE task_id = ? AND repo = ? AND current = 1`,
+				s.at(), taskID, canonRepo(r)); err != nil {
 				return err
 			}
 		}
@@ -435,6 +442,9 @@ func (s *Store) CloseTask(ctx context.Context, taskID, reason, sessionID string)
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE task_locations SET removed_at = ? WHERE task_id = ? AND removed_at IS NULL`, now, taskID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE task_branches SET current = 0, last_seen = ? WHERE task_id = ? AND current = 1`, now, taskID); err != nil {
 			return err
 		}
 		if err := s.taskEvent(ctx, tx, taskID, t.ProjectID, "closed", sessionID, map[string]any{"reason": reason}); err != nil {

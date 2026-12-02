@@ -192,38 +192,65 @@ func prURL(p PullRequest) string {
 	return "https://github.com/" + p.Repo + "/pull/" + strconv.Itoa(p.Number)
 }
 
-// shownBranch is the task's branch when its name does not already say it, as
-// iwork names a task after its branch with '/' made '-'.
-type repoCard struct {
-	Repo   string
-	Branch string // only when it differs from the task's branch
-	PRs    []PullRequest
+type branchLine struct {
+	Name    string
+	Current bool
+	PRs     []PullRequest
 }
 
-// repoCards puts each PR under the task repo it was opened in; a PR in a repo
-// the task does not have (linked by hand) is listed apart.
-func repoCards(t Task, prs []PullRequest) ([]repoCard, []PullRequest) {
-	cards := make([]repoCard, 0, len(t.Repos))
+type repoCard struct {
+	Repo     string
+	Branches []branchLine
+	// PRs from a branch the task never recorded.
+	PRs []PullRequest
+}
+
+// repoCards puts each PR under the branch and repo it was opened from. A PR
+// from a branch the task never recorded goes under its repo; one in a repo the
+// task does not have (linked by hand) is listed apart.
+func repoCards(t Task, branches []TaskBranch, prs []PullRequest) ([]repoCard, []PullRequest) {
+	var cards []repoCard
 	at := map[string]int{}
-	for _, r := range t.Repos {
-		c := repoCard{Repo: r.Repo}
-		if r.Branch != t.Branch {
-			c.Branch = r.Branch
+	card := func(name string) int {
+		key := canonRepo(name)
+		i, ok := at[key]
+		if !ok {
+			i = len(cards)
+			at[key] = i
+			cards = append(cards, repoCard{Repo: name})
 		}
-		at[strings.ToLower(r.Repo)] = len(cards)
-		cards = append(cards, c)
+		return i
+	}
+	for _, r := range t.Repos {
+		card(r.Repo)
+	}
+	for _, b := range branches {
+		i := card(b.Repo)
+		cards[i].Branches = append(cards[i].Branches, branchLine{Name: b.Branch, Current: b.Current})
 	}
 	var other []PullRequest
 	for _, p := range prs {
-		if i, ok := at[strings.ToLower(repoName(p.Repo))]; ok {
-			cards[i].PRs = append(cards[i].PRs, p)
-		} else {
+		i, ok := at[canonRepo(p.Repo)]
+		if !ok {
 			other = append(other, p)
+			continue
+		}
+		placed := false
+		for j := range cards[i].Branches {
+			if b := &cards[i].Branches[j]; b.Name == p.HeadRef {
+				b.PRs, placed = append(b.PRs, p), true
+				break
+			}
+		}
+		if !placed {
+			cards[i].PRs = append(cards[i].PRs, p)
 		}
 	}
 	return cards, other
 }
 
+// shownBranch is the task's branch when its name does not already say it, as
+// iwork names a task after its branch with '/' made '-'.
 func shownBranch(t Task) string {
 	if strings.ReplaceAll(t.Branch, "/", "-") == t.Name {
 		return ""
@@ -1123,7 +1150,8 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 		files = s.memoryFiles(slug)
 	}
 	prs, _ := s.store.TaskPRs(ctx, t.ID)
-	repos, otherPRs := repoCards(t, prs)
+	branches, _ := s.store.TaskBranches(ctx, t.ID)
+	repos, otherPRs := repoCards(t, branches, prs)
 	s.render(w, r, "task", pageData{
 		"Title": t.Name, "Project": t.ProjectID, "T": t, "Events": events, "Repos": repos, "OtherPRs": otherPRs, "Log": entries, "Todos": todos, "Docs": docs,
 		"Sessions": sessions, "Tiles": tiles, "Agents": agents, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body),

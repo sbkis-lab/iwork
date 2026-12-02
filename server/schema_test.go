@@ -472,6 +472,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 	writeQueueAndRevisions(t, s, sc)
 	writePRsAndGates(t, s, sc)
 	writeTools(t, s)
+	writeBranches(t, s, tasks)
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -615,6 +616,54 @@ func writeTools(t *testing.T, s *Store) {
 	}
 	if err := s.SetToolAccount(ctx, "gh", "fixture"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// writeBranches fills what schema v6 added: a branch only the scan saw, in a
+// second worktree of a repo, and the PR a shipped entry names linked to its task.
+func writeBranches(t *testing.T, s *Store, tasks string) {
+	t.Helper()
+	ctx := context.Background()
+	linkedWorktree(t, filepath.Join(filepath.Dir(tasks), "repos", "api"), filepath.Join(tasks, "feat-two", "api-2"), "feat-two-extra", true)
+	if _, err := s.ScanWorktrees(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LinkLoggedPRs(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 0006 records every repo a task has as a branch it has, checked out while the
+// repo is and the task is live; the first sync links what shipped entries name.
+func TestAV5DatabaseGetsItsBranchesAndShippedPRs(t *testing.T) {
+	body, err := os.ReadFile("testdata/db/v5.db")
+	if err != nil {
+		t.Skip("no v5 fixture")
+	}
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "iwork.db")
+	_ = os.WriteFile(path, body, 0o600)
+	s, err := OpenStore(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var repos, branches, mismatched int
+	_ = s.db.QueryRow(`SELECT count(*) FROM task_repos`).Scan(&repos)
+	_ = s.db.QueryRow(`SELECT count(*) FROM task_branches`).Scan(&branches)
+	_ = s.db.QueryRow(`SELECT count(*) FROM task_repos tr JOIN tasks t ON t.id = tr.task_id
+		LEFT JOIN task_branches b ON b.task_id = tr.task_id AND b.repo = lower(tr.repo) AND b.branch = tr.branch
+			AND b.source = 'cli' AND b.first_seen = tr.added_at AND b.current = (tr.removed_at IS NULL AND t.status = 'active')
+		WHERE b.task_id IS NULL`).Scan(&mismatched)
+	if repos == 0 || branches != repos || mismatched != 0 {
+		t.Fatalf("%d task repos, %d branches, %d without their row", repos, branches, mismatched)
+	}
+	two, _ := s.ResolveTask(ctx, "feat-two")
+	if n, err := s.LinkLoggedPRs(ctx); err != nil || n != 1 {
+		t.Fatalf("linked %d: %v", n, err)
+	}
+	if got := linksOf(t, s, PRRef{"example/repo", 1}); got[two.Name] != "agent" {
+		t.Fatalf("the shipped entry's PR: %v", got)
 	}
 }
 
