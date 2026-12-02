@@ -159,6 +159,35 @@ func TestReimportTakesOnlyWhatIsNew(t *testing.T) {
 	}
 }
 
+// A resumed session registers again with a new pid; the pid and the time it
+// was last seen alive must come from the same row, or the pid check reaps it.
+func TestImportTakesASessionsLatestRegistration(t *testing.T) {
+	ctx := context.Background()
+	projects := t.TempDir()
+	dir := filepath.Join(projects, "solo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := "2026-11-19T09:51:17+0000\tregistered\t\tsess-m\t18312\t%36\t/t.jsonl\tmaster\t\n" +
+		"2026-11-30T14:02:05+0000\tended\t\tsess-m\t18312\t%36\t/t.jsonl\tmaster\tother\n" +
+		"2026-12-02T11:56:39+0000\tregistered\t\tsess-m\t51933\t%12\t/t.jsonl\tmaster\t\n"
+	if err := os.WriteFile(filepath.Join(dir, "agents.tsv"), []byte(rows), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := newStore(t)
+	if _, err := Import(ctx, s, ImportOptions{ProjectsDir: projects}); err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	var stateAt, ended string
+	if err := s.db.QueryRow(`SELECT pid, state_at, coalesce(ended_at, '') FROM sessions WHERE id = 'sess-m'`).Scan(&pid, &stateAt, &ended); err != nil {
+		t.Fatal(err)
+	}
+	if pid != 51933 || stateAt != "2026-12-02T11:56:39Z" || ended != "" {
+		t.Fatalf("pid %d, last seen %s, ended %q", pid, stateAt, ended)
+	}
+}
+
 func TestImportLeavesHiddenDirectoriesAlone(t *testing.T) {
 	ctx := context.Background()
 	projects, tasks := writeFixture(t)

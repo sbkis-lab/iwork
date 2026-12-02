@@ -38,6 +38,21 @@ func pidAlive(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
+// sessionAlive is pidAlive for a pid recorded at the session's last activity.
+// After a reboot or a long while the pid can belong to some other process; that
+// process started after the session last did anything, the agent never does.
+func sessionAlive(pid int, lastActive string) bool {
+	if !pidAlive(pid) {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, lastActive)
+	if err != nil {
+		return true
+	}
+	start, ok := processStart(pid)
+	return !ok || !start.After(at.Add(2*time.Second))
+}
+
 func (s *Store) serverOnline(id, lastSeen string) bool {
 	if id == s.Self {
 		return true
@@ -210,7 +225,7 @@ func (s *Store) LiveSessions(ctx context.Context, f SessionFilter) ([]Session, e
 			return nil, err
 		}
 		if x.ServerID == s.Self {
-			if x.PID > 0 && !pidAlive(x.PID) {
+			if x.PID > 0 && !sessionAlive(x.PID, x.StateAt) {
 				continue
 			}
 		} else if !s.serverOnline(x.ServerID, seen) {

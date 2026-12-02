@@ -672,7 +672,8 @@ func (im *importer) agents(text string) error {
 				im.r.Sessions++
 			}
 			if err := im.exec(`INSERT INTO sessions(id, role, task_id, project_id, server_id, pid, pane, transcript, started_at, state_at)
-				VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET pid = excluded.pid, pane = excluded.pane, ended_at = NULL, end_reason = NULL`,
+				VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET pid = excluded.pid, pane = excluded.pane,
+				transcript = excluded.transcript, state_at = excluded.state_at, ended_at = NULL, end_reason = NULL`,
 				session, role, nullable(taskID), nullable(im.project), im.s.Self, p, nullable(pane), nullable(transcript), at, at); err != nil {
 				return err
 			}

@@ -341,6 +341,40 @@ func TestMachineIdentity(t *testing.T) {
 	}
 }
 
+func TestASessionWhosePidWasReusedIsNotLive(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	task, err := s.CreateTask(ctx, NewTask{Name: "feat-x", Branch: "feat/x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartSession(ctx, NewSession{ID: "s1", Role: "task", TaskID: task.ID, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if live, _ := s.LiveSessions(ctx, SessionFilter{TaskID: task.ID}); len(live) != 1 {
+		t.Fatalf("a session whose agent is running is live: %+v", live)
+	}
+	start, ok := processStart(os.Getpid())
+	if !ok {
+		t.Skip("no process start times on this platform")
+	}
+	if time.Since(start) < 0 || time.Since(start) > time.Hour {
+		t.Fatalf("this test's own start time is off: %v", start)
+	}
+	// As if the session went quiet before this process existed: the pid is now
+	// someone else's.
+	before := start.Add(-time.Hour).UTC().Format(time.RFC3339)
+	if _, err := s.db.Exec(`UPDATE sessions SET state_at = ? WHERE id = 's1'`, before); err != nil {
+		t.Fatal(err)
+	}
+	if live, _ := s.LiveSessions(ctx, SessionFilter{TaskID: task.ID}); len(live) != 0 {
+		t.Fatalf("a reused pid keeps the session live: %+v", live)
+	}
+	if n, err := s.Reap(ctx); err != nil || n != 1 {
+		t.Fatalf("reap ends it: %d %v", n, err)
+	}
+}
+
 func TestDeleteProjectKeepsWhatItsTasksWroteInAnotherProject(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
