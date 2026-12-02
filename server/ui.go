@@ -51,7 +51,12 @@ var templateFuncs = template.FuncMap{
 	"bytes":  humanBytes,
 	"base":   path.Base,
 	"eq2":    func(a, b string) bool { return a == b },
-	"list":   func(items ...string) []string { return items },
+	// hl escapes a search snippet, then turns its match markers into <mark>.
+	"hl": func(s string) template.HTML {
+		e := template.HTMLEscapeString(s)
+		return template.HTML(strings.NewReplacer(markStart, "<mark>", markEnd, "</mark>").Replace(e))
+	},
+	"list": func(items ...string) []string { return items },
 	"kinds": func() []string {
 		var out []string
 		for _, k := range TodoKinds {
@@ -1413,7 +1418,7 @@ func (s *Server) uiSearch(w http.ResponseWriter, r *http.Request) {
 	var errText string
 	if q != "" {
 		var err error
-		hits, err = s.store.Search(r.Context(), q, SearchFilter{Limit: 200})
+		hits, err = s.store.Search(r.Context(), q, SearchFilter{Limit: 200, Context: 48, Marks: true})
 		if err != nil {
 			errText = err.Error()
 		}

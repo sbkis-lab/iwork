@@ -384,7 +384,15 @@ a.si:hover, .np-item > .si:hover { background: var(--row); }
 .si.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .si.on .ico { color: var(--accent); }
 .si.cur > a { font-weight: 600; }
-.si.sub { padding-left: 30px; font-size: 12.5px; }
+.si.sub { padding-left: 8px; font-size: 12.5px; color: var(--muted); }
+.si.sub.on { color: var(--accent); }
+/* A project is a container: bold, with a square marker; its tasks hang off a guide line. */
+.np-item > .si > a .nm { font-weight: 600; }
+.np-item > .si .dot { border-radius: 2px; width: 8px; height: 8px; }
+.np-item + .np-item { margin-top: 2px; }
+.np-item.open { padding-bottom: 4px; }
+.np-item .kids { margin-left: 16px; padding-left: 4px; border-left: 1px solid var(--line); }
+.si.sub.master .nm { font: 600 10.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
 .si.more { color: var(--muted); font-size: 12px; margin: 0; }
 .nb { flex: none; font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 6px; border-radius: 8px; background: var(--wait-soft); color: var(--wait); }
 .np-item > .si { padding-left: 2px; }
@@ -534,3 +542,4 @@ a.nextw:hover { text-decoration: none; filter: brightness(1.05); }
 .sw-i[aria-selected=true] { background: var(--accent-soft); color: var(--accent); }
 .sw-foot { display: flex; flex-wrap: wrap; gap: 14px; padding: 6px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11.5px; }
 @media (max-width: 700px) { .sw-foot { display: none; } .switcher { padding-top: 8px; } }
+.snippet mark { background: var(--accent-soft); color: var(--text); font-weight: 600; border-radius: 3px; padding: 0 2px; box-shadow: inset 0 -1px 0 var(--accent); }

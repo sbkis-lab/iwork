@@ -21,7 +21,19 @@ type SearchFilter struct {
 	TaskID    string
 	Source    string
 	Limit     int
+	// Words of context around the match (FTS5 allows up to 64); 0 means 16.
+	Context int
+	// Marks keeps the match markers as markStart/markEnd for the panel to
+	// highlight; otherwise matches are shown as «match», as the CLI prints them.
+	Marks bool
 }
+
+// Private-use characters: they cannot come from anything typed into iwork in
+// practice, so the panel can turn them into <mark> after escaping the text.
+const (
+	markStart = "\uE000"
+	markEnd   = "\uE001"
+)
 
 // ftsQuery turns what someone typed into an FTS5 query: every word must
 // appear, each quoted so punctuation is a word and not syntax, and the last
@@ -59,13 +71,18 @@ func (s *Store) Search(ctx context.Context, q string, f SearchFilter) ([]SearchH
 	if f.Limit <= 0 {
 		f.Limit = 50
 	}
+	if f.Context <= 0 {
+		f.Context = 16
+	}
+	f.Context = min(f.Context, 64)
+	args = append([]any{markStart, markEnd, f.Context}, args...)
 	args = append(args, f.Limit)
 	// A revoked or replaced entry stays findable, labelled so it is not taken
 	// for a standing decision.
 	rows, err := s.db.QueryContext(ctx, `SELECT x.source, x.ref,
 		x.title || CASE WHEN le.kind = 'decision' OR le.status != 'active' THEN ' d' || le.id ELSE '' END
 			|| CASE WHEN le.status != 'active' THEN ', ' || le.status ELSE '' END,
-		snippet(search, 1, '«', '»', '…', 16),
+		snippet(search, 1, ?, ?, '…', ?),
 		coalesce(x.project_id, ''), coalesce(p.name, ''), coalesce(x.task_id, ''), coalesce(t.name, '')
 		FROM search x LEFT JOIN projects p ON p.id = x.project_id LEFT JOIN tasks t ON t.id = x.task_id
 		LEFT JOIN log_entries le ON x.source = 'log' AND le.id = CAST(x.ref AS INTEGER)
@@ -81,6 +98,9 @@ func (s *Store) Search(ctx context.Context, q string, f SearchFilter) ([]SearchH
 			return nil, err
 		}
 		h.Snippet = oneline(h.Snippet)
+		if !f.Marks {
+			h.Snippet = strings.NewReplacer(markStart, "«", markEnd, "»").Replace(h.Snippet)
+		}
 		out = append(out, h)
 	}
 	return out, rows.Err()

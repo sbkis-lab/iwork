@@ -14,7 +14,7 @@
 {{range .Hits}}<li class="row">
   <span class="badge">{{.Source}}</span>
   <div><a href="{{hitURL .}}" title="{{.Title}}">{{.Title}}</a> <span class="muted">{{.ProjectName}}{{with .TaskName}} / {{.}}{{end}}</span>
-  <div class="clamp snippet" data-key="s{{.Source}}{{.Ref}}">{{.Snippet}}</div></div>
+  <div class="clamp snippet" data-key="s{{.Source}}{{.Ref}}">{{hl .Snippet}}</div></div>
 </li>{{end}}
 </ul>
 </section>
