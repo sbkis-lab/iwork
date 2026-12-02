@@ -27,7 +27,7 @@ func usage() {
 
 Usage:
   iworkd serve  --db <file> [--addr 127.0.0.1:7420] [--state-dir <d>] [--token <t>]
-                [--projects-dir <d>] [--tasks-dir <d>] [--claude-dir <d>]
+                [--projects-dir <d>] [--tasks-dir <d>] [--claude-dir <d>] [--codex-dir <d>] [--context-windows <m=n,...>]
                 [--iwork <path>] [--allow-spawn] [--min-client-api N]
   iworkd import --db <file> --projects-dir <d> [--tasks-dir <d>] [--project <p>]...
                 [--dry-run] [--write-markers]
@@ -158,6 +158,8 @@ func cmdServe(args []string) error {
 	projectsDir := fs.String("projects-dir", "", "local project workspaces, for Claude memory lookup")
 	tasksDir := fs.String("tasks-dir", "", "task folders, to tell live tasks from closed ones")
 	claudeDir := fs.String("claude-dir", "~/.claude/projects", "Claude Code's per-directory state")
+	codexDir := fs.String("codex-dir", "~/.codex/sessions", "Codex's session files")
+	contextWindows := fs.String("context-windows", os.Getenv("IWORK_CONTEXT_WINDOWS"), "model context sizes overriding the built-in ones: model=tokens,model=tokens")
 	iworkBin := fs.String("iwork", "", "the iwork CLI, used to start tasks from the UI")
 	allowSpawn := fs.Bool("allow-spawn", false, "let the UI start tasks by running iwork on this machine")
 	minClient := fs.Int("min-client-api", 1, "refuse iwork CLIs that speak an older API than this")
@@ -201,7 +203,7 @@ func cmdServe(args []string) error {
 	_, _ = store.Reap(ctx)
 	handler := NewServer(store, ServeConfig{
 		Token: *token, TasksDir: expandHome(*tasksDir), ProjectsDir: expandHome(*projectsDir),
-		ClaudeDir: expandHome(*claudeDir), IworkBin: *iworkBin, AllowSpawn: *allowSpawn, MinClientAPI: *minClient,
+		ClaudeDir: expandHome(*claudeDir), CodexDir: expandHome(*codexDir), ContextWindows: *contextWindows, IworkBin: *iworkBin, AllowSpawn: *allowSpawn, MinClientAPI: *minClient,
 	})
 	// Requests do not inherit ctx, so a signal lets in-flight writes finish.
 	// Open event streams would hold Shutdown until its timeout; they end as it starts.

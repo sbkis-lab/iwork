@@ -92,7 +92,11 @@
     markLong(document);
     pinTiles(document);
   });
-  document.addEventListener("DOMContentLoaded", function () { markLong(document); pinTiles(document); });
+  document.addEventListener("DOMContentLoaded", function () {
+    markLong(document);
+    pinTiles(document);
+    if (document.querySelector(".fullbody")) window.scrollTo(0, document.body.scrollHeight);
+  });
 
   document.addEventListener("change", function (e) {
     var b = e.target;

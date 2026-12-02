@@ -23,8 +23,12 @@ type ServeConfig struct {
 	TasksDir     string
 	ProjectsDir  string
 	ClaudeDir    string
-	IworkBin     string
-	AllowSpawn   bool
+	CodexDir     string
+	// ContextWindows overrides the built-in model context sizes, as
+	// "model=tokens,model=tokens".
+	ContextWindows string
+	IworkBin       string
+	AllowSpawn     bool
 }
 
 type Server struct {

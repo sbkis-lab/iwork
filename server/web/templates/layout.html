@@ -35,7 +35,7 @@
 
 {{define "agent"}}<tr>
   <td>{{template "state" .State}}</td>
-  <td>{{if eq .Role "master"}}<a href="/p/{{.ProjectID}}" title="The project's master session"><strong>master</strong></a>{{else}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{end}}</td>
+  <td>{{if eq .Role "master"}}<a href="/p/{{.ProjectID}}" title="The project's master session"><strong>master</strong></a>{{else}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{end}}{{with .Info.Short}} <span class="muted am">{{.}}</span>{{end}}</td>
   <td class="c-proj">{{if .ProjectName}}<a href="/p/{{.ProjectID}}" title="{{.ProjectName}}">{{.ProjectName}}</a>{{else}}<span class="muted">no project</span>{{end}}</td>
   <td title="{{.Last.Text}}">{{if .Last.Text}}<span class="muted">{{ago .Last.At}}</span> <span class="kind k-{{.Last.Kind}}">{{.Last.Kind}}</span> {{.Last.Text}}{{else}}<span class="muted">nothing recorded yet</span>{{end}}</td>
   {{if multi}}<td class="muted" title="{{.ServerName}}">{{.ServerName}}{{if .Pane}} · {{.Pane}}{{end}}</td>{{end}}
@@ -116,10 +116,22 @@
     {{with .Branch}}<code class="muted" title="{{.}}">{{.}}</code>{{end}}
     {{if multi}}<span class="muted">{{.ServerName}}</span>{{end}}
     {{if .Unknown}}<span class="warn" title="Its machine stopped reporting">?</span>{{end}}
-    {{if .TaskID}}<a class="open" href="/t/{{.TaskID}}">task</a>{{end}}
+    <a class="open" href="/s/{{.ID}}" title="The whole conversation, with earlier turns">full</a>
+    {{if .TaskID}}<a href="/t/{{.TaskID}}">task</a>{{end}}
   </header>
+  <div class="tile-info" id="info-{{.ID}}">{{template "infoinner" .Info}}</div>
   <div class="tile-body" id="tile-{{.ID}}"{{if ne .State "ended"}} hx-get="/s/{{.ID}}/tail" hx-trigger="every 3s" hx-swap="innerHTML"{{end}}>{{template "tilebody" .Items}}</div>
 </article>{{end}}
+
+{{define "infoinner"}}{{if or .Line .Subagents}}<div class="tm"><span class="muted" title="{{.Product}}{{with .Version}} {{.}}{{end}}{{with .Permission}}, {{.}} mode{{end}}">{{.Line}}</span>{{with .Running}}<span class="sub-run">{{.}} subagent{{if ne . 1}}s{{end}} running</span>{{end}}</div>{{template "subagents" .Subagents}}{{end}}{{end}}
+
+{{define "subagents"}}{{if .}}<div class="sas">{{range .}}<div class="sa {{.State}}" title="{{.Tip}}"><span class="d">{{.Description}}</span><span class="m">{{.Label}}</span><span class="e">{{.StateLabel}}</span></div>{{end}}</div>{{end}}{{end}}
+
+{{define "tilepoll"}}{{template "tilebody" .Items}}<div id="info-{{.ID}}" hx-swap-oob="innerHTML">{{template "infoinner" .Info}}</div>{{end}}
+
+{{define "earlier"}}{{if .Before}}<div class="earlier"><button class="mini" hx-get="/s/{{.ID}}?before={{.Before}}" hx-target="closest .earlier" hx-swap="outerHTML">Load earlier</button></div>{{end}}{{end}}
+
+{{define "pagefrag"}}{{template "earlier" .}}{{if .Items}}{{template "tilebody" .Items}}{{end}}{{end}}
 
 {{define "tilebody"}}{{range .}}{{if eq .Kind "assistant"}}<div class="ti assistant prose">{{md .Text}}</div>
 {{else if eq .Kind "user"}}<div class="ti user"><div class="clamp6">{{.Text}}</div></div>

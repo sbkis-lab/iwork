@@ -6,24 +6,28 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
-	"time"
 )
 
 // Claude Code's session transcripts are JSONL files it writes for itself; the
 // format is undocumented and changes, so everything here reads defensively and
 // anything not understood is skipped rather than shown or failed on.
+//
+// They also grow to many megabytes, with single lines of up to a megabyte or
+// two (copies of whole requests) between the turns worth showing. So files are
+// read from the end in chunks that only look for line boundaries; a line is
+// read in full only when its first bytes say it can hold a conversation turn.
 
 const (
-	transcriptTailBytes = 256 << 10
-	transcriptMaxBytes  = 1 << 20
-	transcriptItems     = 40
-	transcriptEnough    = 12
+	transcriptItems = 80
+	scanChunk       = 512 << 10
+	scanBudget      = 32 << 20
+	maxLineBytes    = 8 << 20
+	appendLimit     = 8 << 20
 )
 
 type TranscriptItem struct {
@@ -33,80 +37,265 @@ type TranscriptItem struct {
 	Err  bool
 }
 
-// readTranscriptTail parses only the end of the file: transcripts grow to
-// many megabytes and tiles poll every few seconds. Claude Code also writes
-// request copies that can be 100 KB a line, so when the last window holds too
-// little conversation it looks further back, up to a cap.
-func readTranscriptTail(path string, window, max int64, n int) ([]TranscriptItem, error) {
+// scanBack walks the lines of f that end at or before before, newest first,
+// reading at most budget bytes. want sees a line's first bytes and its length
+// and decides whether visit gets the line, which is only valid during the call.
+// It returns the offset to continue from for older lines, 0 when the start of
+// the file was reached.
+func scanBack(f *os.File, before, budget int64, want func(prefix []byte, n int64) bool, visit func(start int64, line []byte) bool) (int64, error) {
+	buf := make([]byte, scanChunk)
+	var chunk []byte
+	var lo int64
+	lineEnd := before
+	emit := func(start int64) (bool, error) {
+		n := lineEnd - start
+		if n <= 0 {
+			return true, nil
+		}
+		hi := lo + int64(len(chunk))
+		var prefix []byte
+		if start >= lo && (hi-start >= 64 || lineEnd <= hi) {
+			prefix = chunk[start-lo:]
+			if len(prefix) > 64 {
+				prefix = prefix[:64]
+			}
+		} else {
+			prefix = make([]byte, min(n, 64))
+			if _, err := f.ReadAt(prefix, start); err != nil {
+				return false, err
+			}
+		}
+		if !want(prefix, n) {
+			return true, nil
+		}
+		var line []byte
+		if start >= lo && lineEnd <= hi {
+			line = chunk[start-lo : lineEnd-lo]
+		} else {
+			line = make([]byte, n)
+			if _, err := f.ReadAt(line, start); err != nil {
+				return false, err
+			}
+		}
+		return visit(start, line), nil
+	}
+	for pos := before; pos > 0; {
+		lo = max(pos-scanChunk, 0)
+		chunk = buf[:pos-lo]
+		if _, err := f.ReadAt(chunk, lo); err != nil {
+			return 0, err
+		}
+		rest := chunk
+		for {
+			i := bytes.LastIndexByte(rest, '\n')
+			if i < 0 {
+				break
+			}
+			start := lo + int64(i) + 1
+			more, err := emit(start)
+			if err != nil {
+				return 0, err
+			}
+			if !more {
+				return start, nil
+			}
+			lineEnd = lo + int64(i)
+			rest = rest[:i]
+		}
+		pos = lo
+		if pos > 0 && before-pos >= budget {
+			return lineEnd, nil
+		}
+	}
+	_, err := emit(0)
+	return 0, err
+}
+
+// eachLine is the forward counterpart of scanBack for bytes already in memory.
+func eachLine(data []byte, want func(prefix []byte, n int64) bool, fn func(line []byte)) {
+	for len(data) > 0 {
+		line := data
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			line, data = data[:i], data[i+1:]
+		} else {
+			data = nil
+		}
+		if len(line) == 0 {
+			continue
+		}
+		p := line
+		if len(p) > 64 {
+			p = p[:64]
+		}
+		if want(p, int64(len(line))) {
+			fn(line)
+		}
+	}
+}
+
+// lineType is the value of a leading "type" key; Claude Code's bookkeeping
+// lines start with one, its conversation lines with a parent id.
+func lineType(prefix []byte) (string, bool) {
+	rest, ok := bytes.CutPrefix(prefix, []byte(`{"type":"`))
+	if !ok {
+		return "", false
+	}
+	i := bytes.IndexByte(rest, '"')
+	if i < 0 {
+		return "", false
+	}
+	return string(rest[:i]), true
+}
+
+func conversationLine(prefix []byte, n int64) bool {
+	if n > maxLineBytes {
+		return false
+	}
+	if t, ok := lineType(prefix); ok {
+		return t == "user" || t == "assistant"
+	}
+	return true
+}
+
+func anyLine(_ []byte, n int64) bool { return n <= maxLineBytes }
+
+// scanItems collects at least n items going back from before, whole lines at
+// a time, oldest first, and says where to continue for earlier ones.
+func scanItems(f *os.File, before int64, n int, want func([]byte, int64) bool, parse func([]byte) []TranscriptItem) ([]TranscriptItem, int64, error) {
+	var groups [][]TranscriptItem
+	count := 0
+	reached, err := scanBack(f, before, scanBudget, want, func(_ int64, line []byte) bool {
+		if it := parse(line); len(it) > 0 {
+			groups = append(groups, it)
+			count += len(it)
+		}
+		return count < n
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	items := make([]TranscriptItem, 0, count)
+	for i := len(groups) - 1; i >= 0; i-- {
+		items = append(items, groups[i]...)
+	}
+	return items, reached, nil
+}
+
+// pageItems is one page of a file's conversation ending before the byte
+// offset before (0 for the end of the file).
+func pageItems(path string, before int64, n int, want func([]byte, int64) bool, parse func([]byte) []TranscriptItem) ([]TranscriptItem, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	for {
-		off := st.Size() - window
-		if off < 0 {
-			off = 0
+	if before <= 0 || before > st.Size() {
+		before = st.Size()
+	}
+	return scanItems(f, before, n, want, parse)
+}
+
+type tailEntry[S any] struct {
+	mu     sync.Mutex
+	fi     os.FileInfo
+	parsed int64 // bytes of the file the state covers; -1 when it ended mid-line
+	state  S
+	ok     bool
+}
+
+// tailCache keeps what was derived from the end of each file. Transcripts only
+// grow, so a file that is the same one as last time and longer is brought up
+// to date from the appended bytes alone; anything else is read again from the
+// end. Tiles poll whether or not the agent wrote anything.
+type tailCache[S any] struct {
+	mu sync.Mutex
+	m  map[string]*tailEntry[S]
+}
+
+func (c *tailCache[S]) get(path string, rebuild func(f *os.File, size int64) (S, error), extend func(S, []byte) S) (S, error) {
+	var zero S
+	fi, err := os.Stat(path)
+	if err != nil {
+		return zero, err
+	}
+	c.mu.Lock()
+	if c.m == nil || len(c.m) >= 256 {
+		c.m = map[string]*tailEntry[S]{}
+	}
+	e := c.m[path]
+	if e == nil {
+		e = &tailEntry[S]{}
+		c.m[path] = e
+	}
+	c.mu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	size := fi.Size()
+	if e.ok && e.parsed >= 0 && size >= e.parsed && os.SameFile(e.fi, fi) {
+		if size == e.parsed {
+			return e.state, nil
 		}
-		buf := make([]byte, st.Size()-off)
-		if _, err := f.ReadAt(buf, off); err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
-		}
-		if off > 0 {
-			// The first line is cut where the read began.
-			if i := bytes.IndexByte(buf, '\n'); i >= 0 {
-				buf = buf[i+1:]
-			} else {
-				buf = nil
+		if size-e.parsed <= appendLimit {
+			f, err := os.Open(path)
+			if err != nil {
+				return zero, err
 			}
+			defer f.Close()
+			data := make([]byte, size-e.parsed)
+			if _, err := f.ReadAt(data, e.parsed); err != nil {
+				return zero, err
+			}
+			cut := bytes.LastIndexByte(data, '\n')
+			if cut < 0 {
+				return e.state, nil
+			}
+			e.state = extend(e.state, data[:cut+1])
+			e.parsed += int64(cut) + 1
+			e.fi = fi
+			return e.state, nil
 		}
-		items := parseTranscript(buf, n)
-		if len(items) >= transcriptEnough || off == 0 || window >= max {
-			return items, nil
-		}
-		window *= 2
 	}
+	f, err := os.Open(path)
+	if err != nil {
+		return zero, err
+	}
+	defer f.Close()
+	state, err := rebuild(f, size)
+	if err != nil {
+		return zero, err
+	}
+	e.state, e.fi, e.ok, e.parsed = state, fi, true, size
+	if size > 0 {
+		var last [1]byte
+		if _, err := f.ReadAt(last[:], size-1); err != nil || last[0] != '\n' {
+			e.parsed = -1
+		}
+	}
+	return state, nil
 }
 
-type transcriptCached struct {
-	size  int64
-	mod   time.Time
-	items []TranscriptItem
-}
+var itemsCache tailCache[[]TranscriptItem]
 
-// Tiles poll whether or not the agent wrote anything, so an unchanged file is
-// answered from memory.
-var transcriptCache = struct {
-	sync.Mutex
-	m map[string]transcriptCached
-}{m: map[string]transcriptCached{}}
-
-func cachedTranscript(path string) ([]TranscriptItem, error) {
-	st, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	transcriptCache.Lock()
-	c, ok := transcriptCache.m[path]
-	transcriptCache.Unlock()
-	if ok && c.size == st.Size() && c.mod.Equal(st.ModTime()) {
-		return c.items, nil
-	}
-	items, err := readTranscriptTail(path, transcriptTailBytes, transcriptMaxBytes, transcriptItems)
-	if err != nil {
-		return nil, err
-	}
-	transcriptCache.Lock()
-	if len(transcriptCache.m) >= 256 {
-		transcriptCache.m = map[string]transcriptCached{}
-	}
-	transcriptCache.m[path] = transcriptCached{st.Size(), st.ModTime(), items}
-	transcriptCache.Unlock()
-	return items, nil
+// tailItems is the newest transcriptItems items of the file.
+func tailItems(path string, want func([]byte, int64) bool, parse func([]byte) []TranscriptItem) ([]TranscriptItem, error) {
+	return itemsCache.get(path, func(f *os.File, size int64) ([]TranscriptItem, error) {
+		items, _, err := scanItems(f, size, transcriptItems, want, parse)
+		if len(items) > transcriptItems {
+			items = items[len(items)-transcriptItems:]
+		}
+		return items, err
+	}, func(items []TranscriptItem, added []byte) []TranscriptItem {
+		out := append([]TranscriptItem(nil), items...)
+		eachLine(added, want, func(line []byte) { out = append(out, parse(line)...) })
+		if len(out) > transcriptItems {
+			out = out[len(out)-transcriptItems:]
+		}
+		return out
+	})
 }
 
 type transcriptLine struct {
@@ -130,45 +319,51 @@ type transcriptBlock struct {
 func parseTranscript(data []byte, n int) []TranscriptItem {
 	var items []TranscriptItem
 	for _, line := range bytes.Split(data, []byte("\n")) {
-		var l transcriptLine
-		if len(bytes.TrimSpace(line)) == 0 || json.Unmarshal(line, &l) != nil {
-			continue
-		}
-		if (l.Type != "user" && l.Type != "assistant") || l.IsMeta || l.IsSidechain || len(l.Message) == 0 {
-			continue
-		}
-		var m struct {
-			Content json.RawMessage `json:"content"`
-		}
-		if json.Unmarshal(l.Message, &m) != nil {
-			continue
-		}
-		var text string
-		if json.Unmarshal(m.Content, &text) == nil {
-			if it, ok := promptItem(l.Type, text, l.Timestamp, l.IsSummary); ok {
-				items = append(items, it)
-			}
-			continue
-		}
-		var blocks []transcriptBlock
-		if json.Unmarshal(m.Content, &blocks) != nil {
-			continue
-		}
-		for _, b := range blocks {
-			switch b.Type {
-			case "text":
-				if it, ok := promptItem(l.Type, b.Text, l.Timestamp, l.IsSummary); ok {
-					items = append(items, it)
-				}
-			case "tool_use":
-				items = append(items, TranscriptItem{Kind: "tool", Text: toolLine(b.Name, b.Input), At: l.Timestamp})
-			case "tool_result":
-				items = append(items, TranscriptItem{Kind: "result", Text: oneLine(blockText(b.Content), 160), At: l.Timestamp, Err: b.IsError})
-			}
-		}
+		items = append(items, parseTranscriptLine(line)...)
 	}
 	if len(items) > n {
 		items = items[len(items)-n:]
+	}
+	return items
+}
+
+func parseTranscriptLine(line []byte) []TranscriptItem {
+	var l transcriptLine
+	if len(bytes.TrimSpace(line)) == 0 || json.Unmarshal(line, &l) != nil {
+		return nil
+	}
+	if (l.Type != "user" && l.Type != "assistant") || l.IsMeta || l.IsSidechain || len(l.Message) == 0 {
+		return nil
+	}
+	var m struct {
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(l.Message, &m) != nil {
+		return nil
+	}
+	var items []TranscriptItem
+	var text string
+	if json.Unmarshal(m.Content, &text) == nil {
+		if it, ok := promptItem(l.Type, text, l.Timestamp, l.IsSummary); ok {
+			items = append(items, it)
+		}
+		return items
+	}
+	var blocks []transcriptBlock
+	if json.Unmarshal(m.Content, &blocks) != nil {
+		return nil
+	}
+	for _, b := range blocks {
+		switch b.Type {
+		case "text":
+			if it, ok := promptItem(l.Type, b.Text, l.Timestamp, l.IsSummary); ok {
+				items = append(items, it)
+			}
+		case "tool_use":
+			items = append(items, TranscriptItem{Kind: "tool", Text: toolLine(b.Name, b.Input), At: l.Timestamp})
+		case "tool_result":
+			items = append(items, TranscriptItem{Kind: "result", Text: oneLine(blockText(b.Content), 160), At: l.Timestamp, Err: b.IsError})
+		}
 	}
 	return items
 }
@@ -200,7 +395,7 @@ func promptItem(kind, text, at string, summary bool) (TranscriptItem, bool) {
 func toolLine(name string, input json.RawMessage) string {
 	var in map[string]any
 	_ = json.Unmarshal(input, &in)
-	for _, k := range []string{"command", "file_path", "path", "pattern", "url", "query", "description", "skill", "prompt", "code"} {
+	for _, k := range []string{"command", "cmd", "file_path", "path", "pattern", "url", "query", "description", "skill", "prompt", "code"} {
 		if v, ok := in[k].(string); ok && strings.TrimSpace(v) != "" {
 			return name + ": " + oneLine(v, 140)
 		}
@@ -259,29 +454,13 @@ func insideDir(dir, p string) (string, bool) {
 	return real, true
 }
 
-func (s *Store) sessionTranscript(ctx context.Context, id string) (string, error) {
-	var path sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT transcript FROM sessions WHERE id = ?`, id).Scan(&path)
+// sessionFile is the agent harness and the transcript path recorded for a
+// session; the path is never taken from a request.
+func (s *Store) sessionFile(ctx context.Context, id string) (agent, path string, err error) {
+	var a, p sql.NullString
+	err = s.db.QueryRowContext(ctx, `SELECT agent, transcript FROM sessions WHERE id = ?`, id).Scan(&a, &p)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
+		return "", "", ErrNotFound
 	}
-	return path.String, err
-}
-
-// Transcript is what a session tile shows; nil when there is nothing that
-// may be shown.
-func (s *Server) Transcript(ctx context.Context, sessionID string) []TranscriptItem {
-	p, err := s.store.sessionTranscript(ctx, sessionID)
-	if err != nil {
-		return nil
-	}
-	real, ok := insideDir(s.config.ClaudeDir, p)
-	if !ok {
-		return nil
-	}
-	items, err := cachedTranscript(real)
-	if err != nil {
-		return nil
-	}
-	return items
+	return a.String, p.String, err
 }
