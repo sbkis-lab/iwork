@@ -6180,7 +6180,7 @@ JSON
 
   iw install-hooks --agent codex "$SB/codex/hooks.json" >/dev/null 2>&1
   assert_eq "a copy of the original" "$(cat "$SB/original.json")" "$(cat "$SB/codex/hooks.json.iwork-backup")"
-  assert_eq "the other tool's entries and keys are untouched, and iwork's are added" "other-tool register,other-tool done,keep=me,ev=PermissionRequest,PostToolUse,SessionStart,Stop,UserPromptSubmit,iwork=5" "$(python3 - "$SB/codex/hooks.json" <<'PY'
+  assert_eq "the other tool's entries and keys are untouched, and iwork's are added" "other-tool register,other-tool done,keep=me,ev=PermissionRequest,PostToolUse,SessionEnd,SessionStart,Stop,UserPromptSubmit,iwork=6" "$(python3 - "$SB/codex/hooks.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 h = d["hooks"]

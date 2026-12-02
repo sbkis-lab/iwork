@@ -3,7 +3,7 @@ set -euo pipefail
 
 SELF_PATH="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/$(basename "${BASH_SOURCE[0]:-$0}")"
 IWORK_CONFIG_FILE="${IWORK_CONFIG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/iwork/config}"
-IWORK_CONFIG_VARS=(IWORK_REPO_DIR IWORK_TASKS_DIR IWORK_PROJECTS_DIR IWORK_TMUX_SESSION IWORK_PROJECTS_TMUX_SESSION IWORK_REPOS_TMUX_SESSION IWORK_EDITOR IWORK_NO_TMUX IWORK_NO_CONTEXT IWORK_DETACH IWORK_BIG IWORK_ASSUME_YES IWORK_PROJECT IWORK_SHOW_LOG_LINES IWORK_SESSION_MARKERS IWORK_UPDATE_CLAUDE IWORK_UPDATE_CODEX IWORK_RESUME_CLAUDE IWORK_RESUME_CODEX IWORK_AGENT IWORK_AGENT_ARGS_CLAUDE IWORK_AGENT_ARGS_CODEX IWORK_MASTER_REMOTE_CONTROL IWORK_SERVER_URL IWORK_SERVER_TOKEN IWORK_SERVER_DB IWORK_SERVER_BIN IWORK_SERVER_AUTOSTART IWORK_PR_SYNC IWORK_PR_SYNC_INTERVAL IWORK_PR_SYNC_DAYS IWORK_GH)
+IWORK_CONFIG_VARS=(IWORK_REPO_DIR IWORK_TASKS_DIR IWORK_PROJECTS_DIR IWORK_TMUX_SESSION IWORK_PROJECTS_TMUX_SESSION IWORK_REPOS_TMUX_SESSION IWORK_EDITOR IWORK_NO_TMUX IWORK_NO_CONTEXT IWORK_DETACH IWORK_BIG IWORK_ASSUME_YES IWORK_PROJECT IWORK_SHOW_LOG_LINES IWORK_SESSION_MARKERS IWORK_UPDATE_CLAUDE IWORK_UPDATE_CODEX IWORK_RESUME_CLAUDE IWORK_RESUME_CODEX IWORK_AGENT IWORK_AGENT_ARGS_CLAUDE IWORK_AGENT_ARGS_CODEX IWORK_MASTER_REMOTE_CONTROL IWORK_SERVER_URL IWORK_SERVER_TOKEN IWORK_SERVER_DB IWORK_SERVER_BIN IWORK_SERVER_AUTOSTART IWORK_PR_SYNC IWORK_PR_SYNC_INTERVAL IWORK_PR_SYNC_DAYS IWORK_GH IWORK_CONTEXT_WINDOWS IWORK_CODEX_DIR)
 
 # Names that arrived from the environment rather than the config file, filled
 # in by load_config and read only by 'iwork config'.
@@ -6127,13 +6127,13 @@ check = sys.argv[4] == "check"
 # rest feed project memory to the agent, record PRs without being asked, and
 # keep the project's list of live agents current at both ends of a session.
 if agent == "codex":
-    # Codex has no Notification, SessionEnd or PreCompact: PermissionRequest is
-    # its "waiting for you", and a session is over when its process is gone.
+    # Codex has no Notification: PermissionRequest is its "waiting for you".
     events = [
         ("UserPromptSubmit", None),
         ("Stop", None),
         ("PermissionRequest", None),
         ("SessionStart", None),
+        ("SessionEnd", None),
         ("PostToolUse", "Bash"),
     ]
 else:
@@ -7472,9 +7472,9 @@ hook_pre_compact() {
   echo "Nothing worth keeping? Then record nothing — a padded log is worse."
 }
 
-# Codex hands its hooks no pid, and a session with none is never noticed to have
-# ended (it has no SessionEnd either), so the hook looks for the codex process
-# it is running under.
+# Codex hands its hooks no pid, and without one a session that dies before its
+# SessionEnd hook runs is never noticed to have ended, so the hook looks for the
+# codex process it is running under.
 hook_agent_pid() {
   local pid="$PPID"
   local depth=0
@@ -8918,11 +8918,13 @@ server_state_dir() {
 
 # Only the PR sync settings that differ from iworkd's defaults go on its command
 # line, so an iworkd from PATH that predates them still starts.
-SERVER_PR_SYNC_ARGS=()
-[[ "$IWORK_PR_SYNC" == "on" ]] || SERVER_PR_SYNC_ARGS+=(--pr-sync "$IWORK_PR_SYNC")
-[[ "$IWORK_PR_SYNC_INTERVAL" == "90s" ]] || SERVER_PR_SYNC_ARGS+=(--pr-sync-interval "$IWORK_PR_SYNC_INTERVAL")
-[[ "$IWORK_PR_SYNC_DAYS" == "10" ]] || SERVER_PR_SYNC_ARGS+=(--pr-sync-days "$IWORK_PR_SYNC_DAYS")
-[[ "$IWORK_GH" == "gh" ]] || SERVER_PR_SYNC_ARGS+=(--gh "$IWORK_GH")
+SERVER_EXTRA_ARGS=()
+[[ "$IWORK_PR_SYNC" == "on" ]] || SERVER_EXTRA_ARGS+=(--pr-sync "$IWORK_PR_SYNC")
+[[ "$IWORK_PR_SYNC_INTERVAL" == "90s" ]] || SERVER_EXTRA_ARGS+=(--pr-sync-interval "$IWORK_PR_SYNC_INTERVAL")
+[[ "$IWORK_PR_SYNC_DAYS" == "10" ]] || SERVER_EXTRA_ARGS+=(--pr-sync-days "$IWORK_PR_SYNC_DAYS")
+[[ "$IWORK_GH" == "gh" ]] || SERVER_EXTRA_ARGS+=(--gh "$IWORK_GH")
+[[ -z "${IWORK_CONTEXT_WINDOWS:-}" ]] || SERVER_EXTRA_ARGS+=(--context-windows "$IWORK_CONTEXT_WINDOWS")
+[[ -z "${IWORK_CODEX_DIR:-}" ]] || SERVER_EXTRA_ARGS+=(--codex-dir "$IWORK_CODEX_DIR")
 
 # Starts this machine's server in the background and waits for it to answer.
 # A schema upgrade (backup, then migrations) runs before it listens, so on a
@@ -8966,7 +8968,7 @@ server_start() {
   IWORK_SERVER_TOKEN="$IWORK_SERVER_TOKEN" nohup "$bin" serve --db "$IWORK_SERVER_DB" --addr "$addr" \
     --addr-file "$addr_file" --state-dir "${XDG_DATA_HOME:-$HOME/.local/share}/iwork" \
     --projects-dir "$PROJECTS_DIR" --tasks-dir "$TASKS_DIR" --iwork "$SELF_PATH" --allow-spawn \
-    ${SERVER_PR_SYNC_ARGS[@]+"${SERVER_PR_SYNC_ARGS[@]}"} </dev/null >>"$state/iworkd.log" 2>&1 &
+    ${SERVER_EXTRA_ARGS[@]+"${SERVER_EXTRA_ARGS[@]}"} </dev/null >>"$state/iworkd.log" 2>&1 &
   pid="$!"
   SERVER_AUTOSTARTED=1
   while ! server_request_once GET /api/health; do
@@ -9142,7 +9144,7 @@ server_install() {
   # its die cannot end the install.
   ( server_stop_pid ) >/dev/null 2>&1 || true
   args=("$bin" serve --db "$IWORK_SERVER_DB" --addr "$addr" --state-dir "$data"
-    --projects-dir "$PROJECTS_DIR" --tasks-dir "$TASKS_DIR" --iwork "$SELF_PATH" --allow-spawn ${SERVER_PR_SYNC_ARGS[@]+"${SERVER_PR_SYNC_ARGS[@]}"})
+    --projects-dir "$PROJECTS_DIR" --tasks-dir "$TASKS_DIR" --iwork "$SELF_PATH" --allow-spawn ${SERVER_EXTRA_ARGS[@]+"${SERVER_EXTRA_ARGS[@]}"})
   # The service starts with a bare PATH, and the iwork the panel spawns needs
   # git, tmux and the agents: it gets the PATH of whoever installed it.
   case "$(uname -s)" in
