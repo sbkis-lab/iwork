@@ -12,7 +12,7 @@
 <header class="top">
   <a class="brand" href="/">iwork</a>
   <nav>
-    <a href="/">Overview</a>
+    <a href="/">Now</a>
     <a href="/todos">Todos</a>
     <a href="/search">Search</a>
     {{if .Memories}}<a href="/memories">Memories</a>{{end}}
@@ -20,7 +20,7 @@
     {{if .Spawn}}<a href="/new{{with .Project}}?project={{query .}}{{end}}">New task</a>{{end}}
   </nav>
   <form class="quicksearch" action="/search"><input name="q" placeholder="Search everything" aria-label="Search"></form>
-  {{with .Me}}<span class="machine" title="This panel's machine">{{.Name}}</span>{{end}}
+  {{if multi}}{{with .Me}}<span class="machine" title="This panel's machine">{{.Name}}</span>{{end}}{{end}}
   <span id="live" class="live" title="Live updates">offline</span>
 </header>
 <main id="main"{{if .Live}} hx-get="{{.Self}}" hx-trigger="iwork:changed from:body throttle:750ms" hx-select="#main" hx-swap="outerHTML"{{end}}>
@@ -31,31 +31,58 @@
 
 {{define "state"}}{{if eq . "waiting"}}<span class="badge waiting" title="Waiting for you">waiting</span>{{else if eq . "working"}}<span class="badge working">working</span>{{else if eq . "idle"}}<span class="badge idle">idle</span>{{end}}{{end}}
 
-{{define "server"}}<span class="server-tag" title="Server">{{.}}</span>{{end}}
+{{define "agenthead"}}<colgroup><col class="w-state"><col class="w-task"><col class="w-proj"><col>{{if multi}}<col class="w-mach">{{end}}<col class="w-dur"></colgroup>{{end}}
 
-{{define "session"}}{{template "state" .State}} {{if eq .Role "master"}}<a href="/p/{{.ProjectID}}"><strong>{{.ProjectName}}</strong> master</a>{{else}}<a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{if .ProjectName}} <span class="muted small">in {{.ProjectName}}</span>{{end}}{{end}}
-  <div class="muted small">{{template "server" .ServerName}}{{if .Pane}} · pane {{.Pane}}{{end}} · since {{ago .StartedAt}}{{if .Unknown}} · <span class="warn">machine not reporting</span>{{end}}</div>{{end}}
+{{define "agent"}}<tr>
+  <td>{{template "state" .State}}</td>
+  <td>{{if eq .Role "master"}}<a href="/p/{{.ProjectID}}" title="The project's master session"><strong>master</strong></a>{{else}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{end}}</td>
+  <td class="c-proj">{{if .ProjectName}}<a href="/p/{{.ProjectID}}" title="{{.ProjectName}}">{{.ProjectName}}</a>{{else}}<span class="muted">no project</span>{{end}}</td>
+  <td title="{{.Last.Text}}">{{if .Last.Text}}<span class="muted">{{ago .Last.At}}</span> <span class="kind k-{{.Last.Kind}}">{{.Last.Kind}}</span> {{.Last.Text}}{{else}}<span class="muted">nothing recorded yet</span>{{end}}</td>
+  {{if multi}}<td class="muted" title="{{.ServerName}}">{{.ServerName}}{{if .Pane}} · {{.Pane}}{{end}}</td>{{end}}
+  <td class="num" title="{{.State}} since {{.StateAt}}{{if .Pane}}, pane {{.Pane}}{{end}}">{{if .Unknown}}<span class="warn" title="Its machine stopped reporting">?</span> {{end}}{{dur .StateAt}}</td>
+</tr>{{end}}
 
-{{define "logline"}}<li class="entry">
+{{define "agents"}}{{if .}}<table class="grid agents">{{template "agenthead"}}<tbody>{{range .}}{{template "agent" .}}{{end}}</tbody></table>{{end}}{{end}}
+
+{{define "where"}}{{if .TaskID}}<a class="chip" href="/t/{{.TaskID}}">{{.TaskName}}</a>{{end}}{{end}}
+
+{{define "entry"}}<li class="row">
   <time title="{{.At}}">{{ago .At}}</time>
-  <span class="kind k-{{.Kind}}">{{.Kind}}</span>
-  {{if .TaskID}}<a class="task" href="/t/{{.TaskID}}">{{.TaskName}}</a>{{else}}<span class="task muted">project</span>{{end}}
-  <span class="text">{{.Text}}{{with .ServerName}} <span class="muted small">· {{.}}</span>{{end}}</span>
+  <div class="clamp" data-key="e{{.ID}}">{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{.Text}}{{if multi}}{{with .ServerName}} <span class="muted">· {{.}}</span>{{end}}{{end}}</div>
+  {{template "entryacts" .}}
 </li>{{end}}
 
-{{define "todo"}}<li class="todo s-{{.Status}}">
-  <code class="id">{{.Handle}}</code>
-  <span class="text">{{.Text}}</span>
-  <span class="meta">{{if .TaskID}}<a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{else}}project{{end}} · {{ago .CreatedAt}}{{with .ServerName}} · {{.}}{{end}}{{if .Supersedes}} · supersedes <code>{{.Supersedes}}</code>{{end}}{{if .ClosedBy}} · closed by {{.ClosedBy}}{{end}}</span>
-  <span class="actions">
-  {{if eq .Status "open"}}
-    <form method="post" action="/todos/{{.ID}}/done"><button title="Mark done">done</button></form>
-    <form method="post" action="/todos/{{.ID}}/drop"><button class="quiet" title="Drop it">drop</button></form>
-  {{else}}
-    <span class="badge">{{.Status}}</span>
-    <form method="post" action="/todos/{{.ID}}/reopen"><button class="quiet">reopen</button></form>
-  {{end}}
-  </span>
+{{define "entry-here"}}<li class="row">
+  <time title="{{.At}}">{{ago .At}}</time>
+  <div class="clamp" data-key="e{{.ID}}">{{template "where" .}}{{.Text}}{{if multi}}{{with .ServerName}} <span class="muted">· {{.}}</span>{{end}}{{end}}</div>
+  {{template "entryacts" .}}
 </li>{{end}}
 
-{{define "docs"}}<ul class="docs">{{range .}}<li><a href="{{docURL .}}">{{.Path}}</a> <span class="badge kind-{{.Kind}}">{{.Kind}}</span> <span class="muted small">{{bytes .Size}} · {{ago .UpdatedAt}}{{with .ServerName}} · {{.}}{{end}}</span></li>{{else}}<li class="muted">None.</li>{{end}}</ul>{{end}}
+{{/* Phase 2: revoke / change buttons for a decision go in this slot. */}}
+{{define "entryacts"}}{{if eq .Kind "decision"}}<span class="acts" data-slot="decision-actions" data-id="{{.ID}}"></span>{{end}}{{end}}
+
+{{define "logline"}}<li class="row">
+  <time title="{{.At}}">{{ago .At}}</time>
+  <div class="clamp" data-key="e{{.ID}}"><span class="kind k-{{.Kind}}">{{.Kind}}</span>{{template "where" .}}{{.Text}}{{if multi}}{{with .ServerName}} <span class="muted">· {{.}}</span>{{end}}{{end}}</div>
+  {{template "entryacts" .}}
+</li>{{end}}
+
+{{define "todo"}}<li class="row todo s-{{.Status}}" title="{{.Handle}}">
+  <time title="{{.CreatedAt}}">{{ago .CreatedAt}}</time>
+  <div class="clamp" data-key="d{{.ID}}">{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{.Text}}</div>
+  {{template "todoacts" .}}
+</li>{{end}}
+
+{{define "todo-here"}}<li class="row todo s-{{.Status}}" title="{{.Handle}}">
+  <time title="{{.CreatedAt}}">{{ago .CreatedAt}}</time>
+  <div class="clamp" data-key="d{{.ID}}">{{template "where" .}}{{.Text}}</div>
+  {{template "todoacts" .}}
+</li>{{end}}
+
+{{/* Phase 2: queue / assign-to-task buttons for a todo join done and drop in this slot. */}}
+{{define "todoacts"}}<span class="acts" data-slot="todo-actions" data-id="{{.ID}}">
+  {{if eq .Status "open"}}<form method="post" action="/todos/{{.ID}}/done"><button class="mini" title="Mark done">done</button></form><form method="post" action="/todos/{{.ID}}/drop"><button class="mini quiet" title="Drop it">drop</button></form>
+  {{else}}<span class="badge">{{.Status}}</span><form method="post" action="/todos/{{.ID}}/reopen"><button class="mini quiet">reopen</button></form>{{end}}
+</span>{{end}}
+
+{{define "docs"}}<ul class="list">{{range .}}<li><a href="{{docURL .}}" title="{{.Path}}">{{.Path}}</a> <span class="muted">{{bytes .Size}} · {{ago .UpdatedAt}}{{if multi}}{{with .ServerName}} · {{.}}{{end}}{{end}}</span></li>{{else}}<li class="muted">None.</li>{{end}}</ul>{{end}}

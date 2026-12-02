@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/yuin/goldmark"
@@ -34,15 +35,23 @@ func init() {
 	}
 }
 
+// One process serves one database, so whether it holds several machines is
+// the same for every page; with one, naming it on every row is noise.
+var severalMachines atomic.Bool
+
 var templateFuncs = template.FuncMap{
-	"ago":   ago,
-	"md":    renderMarkdown,
-	"short": shortID,
-	"query": url.QueryEscape,
-	"bytes": humanBytes,
-	"base":  path.Base,
-	"eq2":   func(a, b string) bool { return a == b },
-	"list":  func(items ...string) []string { return items },
+	"ago":    ago,
+	"dur":    dur,
+	"multi":  severalMachines.Load,
+	"repos":  func(rs []TaskRepo) string { return strings.Join(repoNames(rs), ", ") },
+	"branch": shownBranch,
+	"md":     renderMarkdown,
+	"short":  shortID,
+	"query":  url.QueryEscape,
+	"bytes":  humanBytes,
+	"base":   path.Base,
+	"eq2":    func(a, b string) bool { return a == b },
+	"list":   func(items ...string) []string { return items },
 	"docURL": func(d Document) string {
 		v := url.Values{"path": {d.Path}}
 		if d.TaskID != "" {
@@ -58,7 +67,7 @@ var templateFuncs = template.FuncMap{
 			return "/doc?id=" + url.QueryEscape(h.Ref)
 		case "todo":
 			if h.ProjectID != "" {
-				return "/p/" + h.ProjectID + "#todos"
+				return "/todos?status=all&project=" + url.QueryEscape(h.ProjectID)
 			}
 			return "/t/" + h.TaskID
 		}
@@ -88,6 +97,33 @@ func ago(rfc string) string {
 	return t.Local().Format("2 Jan 2006")
 }
 
+// shownBranch is the task's branch when its name does not already say it, as
+// iwork names a task after its branch with '/' made '-'.
+func shownBranch(t Task) string {
+	if strings.ReplaceAll(t.Branch, "/", "-") == t.Name {
+		return ""
+	}
+	return t.Branch
+}
+
+// dur is how long ago rfc was, without the "ago", for "waiting 3h".
+func dur(rfc string) string {
+	t, err := time.Parse(time.RFC3339, rfc)
+	if err != nil {
+		return ""
+	}
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return "<1m"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours()/24))
+}
+
 // Raw HTML in a document is dropped (goldmark's default), so a note cannot
 // script the panel it is shown in.
 func renderMarkdown(src string) template.HTML {
@@ -110,6 +146,10 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, status int
 	data["Memories"] = s.config.ClaudeDir != ""
 	if me, err := s.store.Server(r.Context(), s.store.Self); err == nil {
 		data["Me"] = me
+	}
+	if servers, err := s.store.Servers(r.Context()); err == nil {
+		severalMachines.Store(len(servers) > 1)
+		data["Servers"] = servers
 	}
 	if _, ok := data["Live"]; !ok {
 		data["Live"] = true
@@ -153,6 +193,7 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("POST /p/{ref}/capture", s.uiCapture)
 	m.HandleFunc("POST /todos/{id}/{action}", s.uiTodo)
 	m.HandleFunc("GET /t/{ref}", s.uiTask)
+	m.HandleFunc("GET /s/{id}/tail", s.uiTile)
 	m.HandleFunc("GET /doc", s.uiDoc)
 	m.HandleFunc("POST /doc", s.uiSaveDoc)
 	m.HandleFunc("GET /raw", s.getDoc)
@@ -182,16 +223,22 @@ type ProjectSummary struct {
 }
 
 func (s *Server) projectSummary(r *http.Request, p Project) (ProjectSummary, error) {
-	ctx := r.Context()
-	sum := ProjectSummary{Project: p, Goal: s.store.ProjectGoal(ctx, p.ID)}
+	sessions, err := s.store.LiveSessions(r.Context(), SessionFilter{ProjectID: p.ID})
+	if err != nil {
+		return ProjectSummary{Project: p}, err
+	}
+	return s.summarize(r.Context(), p, sessions)
+}
+
+// summarize takes the project's live sessions from the caller, so the overview
+// pid-checks every session once rather than once per project.
+func (s *Server) summarize(ctx context.Context, p Project, sessions []Session) (ProjectSummary, error) {
+	sum := ProjectSummary{Project: p, Goal: s.store.ProjectGoal(ctx, p.ID), Sessions: sessions}
 	var err error
 	if sum.OpenTodos, sum.LastAt, err = s.store.ProjectActivity(ctx, p.ID); err != nil {
 		return sum, err
 	}
 	if sum.Live, err = s.store.Tasks(ctx, TaskFilter{ProjectID: p.ID, Status: "active"}); err != nil {
-		return sum, err
-	}
-	if sum.Sessions, err = s.store.LiveSessions(ctx, SessionFilter{ProjectID: p.ID}); err != nil {
 		return sum, err
 	}
 	sum.Workspaces, _ = s.store.Workspaces(ctx, p.ID)
@@ -223,6 +270,55 @@ func (s *Server) projectSummary(r *http.Request, p Project) (ProjectSummary, err
 	return sum, nil
 }
 
+type agentRow struct {
+	Session
+	Last LogEntry
+}
+
+// agentRows pairs each session with what its task, or for a master its
+// project, last recorded: the quickest answer to "what is it doing".
+func (s *Server) agentRows(ctx context.Context, ss []Session) []agentRow {
+	var tasks, projects []string
+	for _, x := range ss {
+		if x.TaskID != "" {
+			tasks = append(tasks, x.TaskID)
+		} else if x.ProjectID != "" {
+			projects = append(projects, x.ProjectID)
+		}
+	}
+	last, _ := s.store.LastEntries(ctx, tasks, projects)
+	rows := make([]agentRow, 0, len(ss))
+	for _, x := range ss {
+		key := x.TaskID
+		if key == "" {
+			key = "p:" + x.ProjectID
+		}
+		rows = append(rows, agentRow{x, last[key]})
+	}
+	return rows
+}
+
+// waitingAndWorking are the sessions that need the operator and the ones
+// busy, each most recently changed first, and how many are idle.
+func (s *Server) waitingAndWorking(ctx context.Context, ss []Session) (waiting, working []agentRow, idle int) {
+	var w, k []Session
+	for _, x := range ss {
+		switch x.State {
+		case "waiting":
+			w = append(w, x)
+		case "working":
+			k = append(k, x)
+		default:
+			idle++
+		}
+	}
+	for _, xs := range [][]Session{w, k} {
+		sort.SliceStable(xs, func(i, j int) bool { return xs[i].StateAt > xs[j].StateAt })
+	}
+	rows := s.agentRows(ctx, append(append([]Session{}, w...), k...))
+	return rows[:len(w)], rows[len(w):], idle
+}
+
 func (s *Server) uiOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	projects, err := s.store.Projects(ctx, false)
@@ -230,9 +326,18 @@ func (s *Server) uiOverview(w http.ResponseWriter, r *http.Request) {
 		s.uiError(w, r, 500, err.Error())
 		return
 	}
+	sessions, err := s.store.LiveSessions(ctx, SessionFilter{})
+	if err != nil {
+		s.uiError(w, r, 500, err.Error())
+		return
+	}
+	byProject := map[string][]Session{}
+	for _, x := range sessions {
+		byProject[x.ProjectID] = append(byProject[x.ProjectID], x)
+	}
 	var sums []ProjectSummary
 	for _, p := range projects {
-		sum, err := s.projectSummary(r, p)
+		sum, err := s.summarize(ctx, p, byProject[p.ID])
 		if err != nil {
 			s.uiError(w, r, 500, err.Error())
 			return
@@ -245,21 +350,12 @@ func (s *Server) uiOverview(w http.ResponseWriter, r *http.Request) {
 		}
 		return sums[i].LastAt > sums[j].LastAt
 	})
-	sessions, _ := s.store.LiveSessions(ctx, SessionFilter{})
-	var waiting, working []Session
-	for _, x := range sessions {
-		switch x.State {
-		case "waiting":
-			waiting = append(waiting, x)
-		case "working":
-			working = append(working, x)
-		}
-	}
+	waiting, working, idle := s.waitingAndWorking(ctx, sessions)
 	loose, _ := s.store.Tasks(ctx, TaskFilter{NoProject: true, Status: "active"})
-	servers, _ := s.store.Servers(ctx)
-	recent, _ := s.store.Log(ctx, LogFilter{Limit: 40})
-	s.render(w, r, "overview", pageData{"Title": "Overview", "Projects": sums, "Waiting": waiting, "Working": working,
-		"Loose": loose, "Servers": servers, "Recent": recent})
+	decisions, _ := s.store.Log(ctx, LogFilter{Kind: "decision", Limit: 15})
+	todos, _ := s.store.LatestTodos(ctx, 15)
+	s.render(w, r, "overview", pageData{"Title": "Now", "Projects": sums, "Waiting": waiting, "Working": working, "Idle": idle,
+		"Loose": loose, "Decisions": decisions, "Todos": todos})
 }
 
 func (s *Server) uiCreateProject(w http.ResponseWriter, r *http.Request) {
@@ -309,7 +405,12 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 	if len(entries) == f.Limit {
 		older = entries[len(entries)-1].ID
 	}
+	decisions, _ := s.store.Log(ctx, LogFilter{ProjectID: p.ID, Kind: "decision", Limit: 12})
 	todos, _ := s.store.Todos(ctx, TodoFilter{ProjectID: p.ID, Status: "open"})
+	topTodos := todos
+	if len(topTodos) > 12 {
+		topTodos = topTodos[:12]
+	}
 	docs, _ := s.store.Docs(ctx, DocFilter{ProjectID: p.ID})
 	var handoffs, notes []Document
 	for _, d := range docs {
@@ -323,28 +424,140 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.SliceStable(handoffs, func(i, j int) bool { return path.Base(handoffs[i].Path) > path.Base(handoffs[j].Path) })
 	past, _ := s.store.Tasks(ctx, TaskFilter{ProjectID: p.ID, Status: "closed"})
-	brief, _ := s.store.Doc(ctx, Scope{ProjectID: p.ID}, "PROJECT.md")
 	taskSessions := map[string][]Session{}
 	for _, x := range sum.Sessions {
 		if x.TaskID != "" {
 			taskSessions[x.TaskID] = append(taskSessions[x.TaskID], x)
 		}
 	}
+	var liveIDs []string
+	for _, t := range sum.Live {
+		liveIDs = append(liveIDs, t.ID)
+	}
+	last, _ := s.store.LastEntries(ctx, liveIDs, nil)
 	type liveRow struct {
 		Task     Task
 		State    string
 		Sessions []Session
+		Last     LogEntry
 	}
 	var live []liveRow
 	for _, t := range sum.Live {
-		live = append(live, liveRow{t, combineState(taskSessions[t.ID]), taskSessions[t.ID]})
+		live = append(live, liveRow{t, combineState(taskSessions[t.ID]), taskSessions[t.ID], last[t.ID]})
+	}
+	waiting, working, _ := s.waitingAndWorking(ctx, sum.Sessions)
+	var handoff string
+	if len(handoffs) > 0 {
+		if d, err := s.store.DocByID(ctx, handoffs[0].ID); err == nil {
+			handoff = excerpt(string(d.Body), 8)
+		}
 	}
 	memSlug, memFiles := s.projectMemory(sum.Workspaces)
 	s.render(w, r, "project", pageData{
 		"Title": p.Name, "Project": p.ID, "P": p, "Summary": sum, "Log": entries, "Older": older, "Filter": f, "TaskFilter": q.Get("task"),
-		"Todos": todos, "Handoffs": handoffs, "Notes": notes, "LiveTasks": live, "PastTasks": past, "Brief": brief,
+		"Decisions": decisions, "Todos": topTodos, "TodoCount": len(todos), "Waiting": waiting, "Working": working,
+		"Handoffs": handoffs, "Handoff": handoff, "DocGroups": groupDocs(notes), "LiveTasks": live, "PastTasks": past,
+		"Tiles": s.tiles(ctx, sum), "LogOpen": f.Kind != "" || f.Query != "" || f.TaskID != "" || before > 0,
 		"MemorySlug": memSlug, "MemoryFiles": memFiles,
 	})
+}
+
+type tile struct {
+	Session
+	Branch string
+	Items  []TranscriptItem
+}
+
+// tiles are the project's live sessions as the project page shows them: the
+// master first, then the ones waiting, working and idle, each with the tail of
+// its transcript.
+func (s *Server) tiles(ctx context.Context, sum ProjectSummary) []tile {
+	branches := map[string]string{}
+	for _, t := range sum.Live {
+		branches[t.ID] = shownBranch(t)
+	}
+	rank := map[string]int{"waiting": 0, "working": 1}
+	ss := append([]Session{}, sum.Sessions...)
+	sort.SliceStable(ss, func(i, j int) bool {
+		if (ss[i].Role == "master") != (ss[j].Role == "master") {
+			return ss[i].Role == "master"
+		}
+		ri, ok := rank[ss[i].State]
+		if !ok {
+			ri = 2
+		}
+		rj, ok := rank[ss[j].State]
+		if !ok {
+			rj = 2
+		}
+		if ri != rj {
+			return ri < rj
+		}
+		return ss[i].StateAt > ss[j].StateAt
+	})
+	out := make([]tile, 0, len(ss))
+	for _, x := range ss {
+		out = append(out, tile{x, branches[x.TaskID], s.Transcript(ctx, x.ID)})
+	}
+	return out
+}
+
+// uiTile is one tile's transcript, polled by the project page. It is addressed
+// by session id only: the path comes from the database, never the request.
+func (s *Server) uiTile(w http.ResponseWriter, r *http.Request) {
+	var b bytes.Buffer
+	if err := pages["project"].ExecuteTemplate(&b, "tilebody", s.Transcript(r.Context(), r.PathValue("id"))); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = b.WriteTo(w)
+}
+
+// excerpt is the first lines of a document that say something, for a preview.
+func excerpt(body string, lines int) string {
+	var out []string
+	for _, l := range strings.Split(body, "\n") {
+		if l = strings.TrimSpace(l); l == "" || l == "---" {
+			continue
+		}
+		out = append(out, l)
+		if len(out) == lines {
+			break
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+type docGroup struct {
+	Dir  string
+	Docs []Document
+}
+
+// groupDocs puts documents under their folder, top-level ones first, so a
+// project with many notes shows a handful of folders rather than a long list.
+func groupDocs(ds []Document) []docGroup {
+	var groups []docGroup
+	index := map[string]int{}
+	for _, d := range ds {
+		dir := path.Dir(d.Path)
+		i, ok := index[dir]
+		if !ok {
+			i = len(groups)
+			index[dir] = i
+			groups = append(groups, docGroup{Dir: dir})
+		}
+		groups[i].Docs = append(groups[i].Docs, d)
+	}
+	sort.SliceStable(groups, func(i, j int) bool {
+		if (groups[i].Dir == ".") != (groups[j].Dir == ".") {
+			return groups[i].Dir == "."
+		}
+		return groups[i].Dir < groups[j].Dir
+	})
+	return groups
 }
 
 func (s *Server) uiCapture(w http.ResponseWriter, r *http.Request) {
@@ -524,26 +737,7 @@ func (s *Server) uiTodos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	projects, _ := s.store.Projects(ctx, false)
-	type group struct {
-		Name, Link string
-		Todos      []Todo
-	}
-	var groups []group
-	index := map[string]int{}
-	for _, t := range todos {
-		key, name, link := t.ProjectID, t.ProjectName, "/p/"+t.ProjectID
-		if key == "" {
-			key, name, link = "t:"+t.TaskID, t.TaskName+" (task)", "/t/"+t.TaskID
-		}
-		i, ok := index[key]
-		if !ok {
-			i = len(groups)
-			index[key] = i
-			groups = append(groups, group{Name: name, Link: link})
-		}
-		groups[i].Todos = append(groups[i].Todos, t)
-	}
-	s.render(w, r, "todos", pageData{"Title": "Todos", "Groups": groups, "Filter": f, "ProjectRef": q.Get("project"), "Projects": projects, "Count": len(todos)})
+	s.render(w, r, "todos", pageData{"Title": "Todos", "Todos": todos, "Filter": f, "ProjectRef": q.Get("project"), "Projects": projects})
 }
 
 func (s *Server) uiSearch(w http.ResponseWriter, r *http.Request) {

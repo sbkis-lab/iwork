@@ -25,13 +25,69 @@
     });
   }
 
-  // Typing into a form must not be wiped by a refresh of the section it is in.
+  // Typing into a form must not be wiped by a refresh of the section it is in;
+  // a hidden tab need not poll transcripts.
   document.addEventListener("htmx:beforeRequest", function (e) {
     var active = document.activeElement;
     if (e.detail.elt.id === "main" && active && /INPUT|TEXTAREA|SELECT/.test(active.tagName) && active.value) {
       e.preventDefault();
     }
+    if (document.hidden && e.detail.elt.classList.contains("tile-body")) {
+      e.preventDefault();
+    }
   });
+
+  // A transcript tile follows its newest lines unless the reader scrolled up
+  // in it; that choice survives the tile's polling and the page's refreshes.
+  var scrolled = {};
+  document.addEventListener("scroll", function (e) {
+    var t = e.target;
+    if (!t.classList || !t.classList.contains("tile-body")) return;
+    scrolled[t.id] = t.scrollTop + t.clientHeight < t.scrollHeight - 24 ? t.scrollTop : null;
+  }, true);
+  function pinTiles(root) {
+    root.querySelectorAll(".tile-body").forEach(function (t) {
+      var at = scrolled[t.id];
+      t.scrollTop = at == null ? t.scrollHeight : at;
+    });
+  }
+
+  // What the reader opened (a clamped row, a folded section) stays open across
+  // the live refreshes, which would otherwise close it every few seconds.
+  var opened = {};
+  var folded = {};
+
+  function markLong(root) {
+    root.querySelectorAll(".clamp").forEach(function (c) {
+      if (opened[c.dataset.key]) c.classList.add("open");
+      if (c.scrollHeight > c.clientHeight + 1 || c.classList.contains("open")) c.classList.add("long");
+    });
+    root.querySelectorAll("details[id]").forEach(function (d) {
+      if (d.id in folded) d.open = folded[d.id];
+    });
+  }
+
+  document.addEventListener("click", function (e) {
+    var c = e.target.closest && e.target.closest(".clamp.long");
+    if (!c || e.target.closest("a") || window.getSelection().toString()) return;
+    c.classList.toggle("open");
+    opened[c.dataset.key] = c.classList.contains("open");
+  });
+
+  document.addEventListener("toggle", function (e) {
+    if (e.target.tagName === "DETAILS" && e.target.id) folded[e.target.id] = e.target.open;
+  }, true);
+
+  document.addEventListener("htmx:afterSettle", function (e) {
+    var t = e.detail.elt;
+    if (t.classList && t.classList.contains("tile-body")) {
+      pinTiles(t.parentNode);
+      return;
+    }
+    markLong(document);
+    pinTiles(document);
+  });
+  document.addEventListener("DOMContentLoaded", function () { markLong(document); pinTiles(document); });
 
   // A filter box narrows a list of checkboxes; ticked ones stay visible.
   document.addEventListener("input", function (e) {
