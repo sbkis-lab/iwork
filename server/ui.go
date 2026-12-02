@@ -726,6 +726,16 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 	todos, _ := s.store.Todos(ctx, TodoFilter{TaskID: t.ID})
 	docs, _ := s.store.Docs(ctx, DocFilter{ProjectID: t.ProjectID, TaskID: t.ID})
 	sessions, _ := s.store.LiveSessions(ctx, SessionFilter{TaskID: t.ID})
+	var tiles []tile
+	for _, x := range sessions {
+		tiles = append(tiles, tile{x, shownBranch(t), s.Transcript(ctx, x.ID)})
+	}
+	if len(tiles) == 0 {
+		if x, err := s.store.LastTaskSession(ctx, t.ID); err == nil {
+			x.TaskName = t.Name
+			tiles = append(tiles, tile{x, shownBranch(t), s.Transcript(ctx, x.ID)})
+		}
+	}
 	sc := Scope{ProjectID: t.ProjectID, TaskID: t.ID}
 	brief, _ := s.store.Doc(ctx, sc, "BRIEF.md")
 	report, _ := s.store.Doc(ctx, sc, "report.md")
@@ -736,7 +746,7 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 	}
 	s.render(w, r, "task", pageData{
 		"Title": t.Name, "Project": t.ProjectID, "T": t, "Events": events, "Log": entries, "Todos": todos, "Docs": docs,
-		"Sessions": sessions, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body),
+		"Sessions": sessions, "Tiles": tiles, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body),
 		"MemorySlug": slug, "MemoryFiles": files,
 	})
 }

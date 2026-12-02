@@ -173,6 +173,8 @@ table.tasks { width: 100%; border-collapse: collapse; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); grid-auto-rows: 340px; grid-auto-flow: dense; gap: 10px; margin-bottom: 12px; }
 .tile { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .tile.master { grid-column: span 2; grid-row: span 2; }
+.tiles.solo { grid-template-columns: 1fr; grid-auto-rows: minmax(320px, 62vh); }
+.tile.s-ended { opacity: .85; }
 @media (max-width: 900px) { .tile.master { grid-column: auto; } }
 .tile.s-waiting { border-color: var(--wait); box-shadow: inset 0 3px 0 var(--wait); }
 .tile.s-working { border-color: color-mix(in srgb, var(--work) 45%, var(--line)); }

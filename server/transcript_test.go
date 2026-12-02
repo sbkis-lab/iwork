@@ -139,3 +139,27 @@ func TestTranscriptOnlyFromTheClaudeDir(t *testing.T) {
 		t.Error("the project page shows the master's tile")
 	}
 }
+
+func TestTaskPageShowsItsSession(t *testing.T) {
+	claude := t.TempDir()
+	writeFiles(t, claude, map[string]string{"slug/a.jsonl": transcriptFixture})
+	ctx := context.Background()
+	s, c := newTestServer(t, ServeConfig{ClaudeDir: claude})
+	task, err := s.CreateTask(ctx, NewTask{Name: "feat-x", Branch: "feat/x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartSession(ctx, NewSession{ID: "s1", Role: "task", TaskID: task.ID, Transcript: filepath.Join(claude, "slug", "a.jsonl")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := c.do("GET", "/t/feat-x", nil, nil); !strings.Contains(body, "fix the flaky test") || !strings.Contains(body, `hx-get="/s/s1/tail"`) {
+		t.Error("a live session's transcript is on its task's page, polled")
+	}
+	if err := s.EndSession(ctx, "s1", "prompt_input_exit"); err != nil {
+		t.Fatal(err)
+	}
+	_, body := c.do("GET", "/t/feat-x", nil, nil)
+	if !strings.Contains(body, "fix the flaky test") || strings.Contains(body, `hx-get="/s/s1/tail"`) {
+		t.Error("with no agent running, the last session is shown, and not polled")
+	}
+}

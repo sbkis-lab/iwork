@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"strings"
 )
 
@@ -48,4 +50,21 @@ func (s *Store) LastEntries(ctx context.Context, taskIDs, projectIDs []string) (
 
 func placeholders(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")
+}
+
+// LastTaskSession is the task's most recent session, ended or not, so a task
+// with no agent running can still show what the last one did.
+func (s *Store) LastTaskSession(ctx context.Context, taskID string) (Session, error) {
+	var x Session
+	var ended string
+	err := s.db.QueryRowContext(ctx, `SELECT id, role, coalesce(task_id, ''), coalesce(ended_at, ''), coalesce(ended_at, state_at) FROM sessions
+		WHERE task_id = ? AND transcript IS NOT NULL ORDER BY coalesce(ended_at, state_at) DESC LIMIT 1`, taskID).Scan(&x.ID, &x.Role, &x.TaskID, &ended, &x.StateAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return x, ErrNotFound
+	}
+	x.State = "idle"
+	if ended != "" {
+		x.State = "ended"
+	}
+	return x, err
 }

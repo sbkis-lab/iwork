@@ -17,7 +17,8 @@
 
 <div class="cols">
 <div class="col-main">
-  {{if .Brief}}<details class="panel prose" id="brief" open><summary><h2>Brief</h2></summary>{{md .Brief}}</details>{{end}}
+  {{if .Tiles}}<div class="tiles solo">{{range .Tiles}}{{template "tile" .}}{{end}}</div>{{end}}
+  {{if .Brief}}<details class="panel prose" id="brief"{{if not .Tiles}} open{{end}}><summary><h2>Brief</h2></summary>{{md .Brief}}</details>{{end}}
   <div class="split">
     <section class="panel">
       <div class="head"><h2>Recorded by this task <span class="count">{{len .Log}}</span></h2></div>

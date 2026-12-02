@@ -23,7 +23,7 @@
   {{if multi}}{{with .Me}}<span class="machine" title="This panel's machine">{{.Name}}</span>{{end}}{{end}}
   <span id="live" class="live" title="Live updates">offline</span>
 </header>
-<main id="main"{{if .Live}} hx-get="{{.Self}}" hx-trigger="iwork:changed from:body throttle:750ms" hx-select="#main" hx-swap="outerHTML"{{end}}>
+<main id="main"{{if .Live}} hx-get="{{.Self}}" hx-trigger="iwork:changed from:body throttle:750ms" hx-select="#main" hx-swap="outerHTML" hx-disinherit="*"{{end}}>
 {{template "content" .}}
 </main>
 </body>
@@ -108,3 +108,22 @@
 </form>{{end}}
 
 {{define "docs"}}<ul class="list">{{range .}}<li><a href="{{docURL .}}" title="{{.Path}}">{{.Path}}</a> <span class="muted">{{bytes .Size}} · {{ago .UpdatedAt}}{{if multi}}{{with .ServerName}} · {{.}}{{end}}{{end}}</span></li>{{else}}<li class="muted">None.</li>{{end}}</ul>{{end}}
+
+{{define "tile"}}<article class="tile s-{{.State}}{{if eq .Role "master"}} master{{end}}">
+  <header>
+    {{if eq .Role "master"}}<strong>master</strong>{{else}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}"><strong>{{.TaskName}}</strong></a>{{end}}
+    {{template "state" .State}}<span class="muted" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span>
+    {{with .Branch}}<code class="muted" title="{{.}}">{{.}}</code>{{end}}
+    {{if multi}}<span class="muted">{{.ServerName}}</span>{{end}}
+    {{if .Unknown}}<span class="warn" title="Its machine stopped reporting">?</span>{{end}}
+    {{if .TaskID}}<a class="open" href="/t/{{.TaskID}}">task</a>{{end}}
+  </header>
+  <div class="tile-body" id="tile-{{.ID}}"{{if ne .State "ended"}} hx-get="/s/{{.ID}}/tail" hx-trigger="every 3s" hx-swap="innerHTML"{{end}}>{{template "tilebody" .Items}}</div>
+</article>{{end}}
+
+{{define "tilebody"}}{{range .}}{{if eq .Kind "assistant"}}<div class="ti assistant prose">{{md .Text}}</div>
+{{else if eq .Kind "user"}}<div class="ti user"><div class="clamp6">{{.Text}}</div></div>
+{{else if eq .Kind "compact"}}<details class="ti compact"><summary>context compacted (earlier conversation summarised)</summary><div class="summary">{{.Text}}</div></details>
+{{else if eq .Kind "tool"}}<div class="ti tool" title="{{.Text}}">{{.Text}}</div>
+{{else}}<div class="ti result{{if .Err}} err{{end}}" title="{{.Text}}">{{.Text}}</div>
+{{end}}{{else}}<p class="quiet-line">No transcript to show.</p>{{end}}{{end}}
