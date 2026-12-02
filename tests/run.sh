@@ -180,6 +180,7 @@ iw() {
     # agent tests would assert against whoever happened to be running them.
     CLAUDE_CODE_SESSION_ID="${WANT_SESSION_ID:-}"
     CLAUDE_PID="${WANT_CLAUDE_PID:-}"
+    CODEX_HOME="$SB_HOME/.codex"
     TMUX_PANE="${WANT_PANE:-}"
     # Never the real server or database: every test talks to the iworkd its
     # sandbox started. Port 9 (discard) is what "no server" looks like.
@@ -6117,6 +6118,152 @@ test_commands_racing_a_rebuild_leave_one_server() {
   assert_contains "on the new build" "$(cat "$CO/server/iworkd.build")" "$(sbcurl -s "$CO_URL/api/health")"
 }
 
+
+# --- setup and Codex hooks ------------------------------------------------------
+
+session_column() {
+  sqlite3 "$SB/iwork.db" "SELECT $2 FROM sessions WHERE id = '$1'" 2>/dev/null
+}
+
+test_hook_codex_registers_a_codex_session() {
+  command -v sqlite3 >/dev/null 2>&1 || { printf '    skip (no sqlite3)\n'; return 0; }
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local dir="$SB_TASKS/feat-one" out="" sid="019c0001-aaaa-7bbb-8ccc-000000000001"
+  local rollout="$SB_HOME/.codex/sessions/2026/12/02/rollout-2026-12-02T10-00-00-$sid.jsonl"
+  mkdir -p "$(dirname "$rollout")" && : > "$rollout"
+
+  # The environment's Claude session id must not leak into a Codex session.
+  local WANT_SESSION_ID="claude-sess-not-this-one"
+  out="$(printf '{"session_id":"%s","transcript_path":null,"cwd":"%s","hook_event_name":"SessionStart","model":"gpt-5","source":"startup"}' "$sid" "$dir" |
+    iw_in "$dir" --hook --agent codex 2>&1)"
+  assert_contains "the brief reaches the agent as it does for Claude" "myproj" "$out"
+  assert_eq "registered as codex" "codex" "$(session_column "$sid" agent)"
+  assert_eq "under the id in the payload" "" "$(session_column claude-sess-not-this-one agent)"
+  assert_eq "with the rollout file found by session id" "$rollout" "$(session_column "$sid" transcript)"
+  assert_eq "as a task session" "task" "$(session_column "$sid" role)"
+
+  printf '{"session_id":"%s","hook_event_name":"UserPromptSubmit","prompt":"hi"}' "$sid" | iw_in "$dir" --hook --agent codex >/dev/null 2>&1
+  assert_eq "a prompt means working" "working" "$(session_column "$sid" state)"
+  printf '{"session_id":"%s","hook_event_name":"PermissionRequest","tool_name":"Bash"}' "$sid" | iw_in "$dir" --hook --agent codex >/dev/null 2>&1
+  assert_eq "a permission request means waiting" "waiting" "$(session_column "$sid" state)"
+  printf '{"session_id":"%s","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}' "$sid" | iw_in "$dir" --hook --agent codex >/dev/null 2>&1
+  assert_eq "a finished tool call means working again" "working" "$(session_column "$sid" state)"
+  printf '{"session_id":"%s","hook_event_name":"Stop"}' "$sid" | iw_in "$dir" --hook --agent codex >/dev/null 2>&1
+  assert_eq "stop means waiting" "waiting" "$(session_column "$sid" state)"
+
+  printf '{"session_id":"%s","transcript_path":"/x/own.jsonl","hook_event_name":"SessionStart","source":"resume"}' "$sid" | iw_in "$dir" --hook --agent codex >/dev/null 2>&1
+  assert_eq "a transcript path in the payload wins" "/x/own.jsonl" "$(session_column "$sid" transcript)"
+
+  printf '{"session_id":"%s","hook_event_name":"SessionStart"}' "other-sess" | iw_in "$dir" --hook --agent bogus >/dev/null 2>&1
+  assert_eq "an unknown harness is ignored" "" "$(session_column other-sess agent)"
+}
+
+test_hook_codex_logs_a_pr_without_chatter() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local dir="$SB_TASKS/feat-one" out=""
+  out="$(printf '%s' '{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"gh pr create --fill"},"tool_response":"https://github.com/acme/api/pull/7"}' |
+    iw_in "$dir" --hook --agent codex 2>&1)"
+  assert_eq "nothing printed, which Codex may not expect from PostToolUse" "" "$out"
+  assert_grep "the PR is in the log" "acme/api/pull/7" "$(pf myproj LOG.md)"
+}
+
+test_install_hooks_for_codex_keeps_other_tools_and_a_backup() {
+  command -v python3 >/dev/null 2>&1 || { printf '    skip (no python3)\n'; return 0; }
+  mkdir -p "$SB/codex"
+  cat > "$SB/codex/hooks.json" <<'JSON'
+{"hooks":{"SessionStart":[{"matcher":"startup|resume|clear","hooks":[{"type":"command","command":"other-tool register"}]}],
+ "Stop":[{"hooks":[{"type":"command","command":"other-tool done"}]}]},"other":{"keep":"me"}}
+JSON
+  cp "$SB/codex/hooks.json" "$SB/original.json"
+
+  iw install-hooks --agent codex "$SB/codex/hooks.json" >/dev/null 2>&1
+  assert_eq "a copy of the original" "$(cat "$SB/original.json")" "$(cat "$SB/codex/hooks.json.iwork-backup")"
+  assert_eq "the other tool's entries and keys are untouched, and iwork's are added" "other-tool register,other-tool done,keep=me,ev=PermissionRequest,PostToolUse,SessionStart,Stop,UserPromptSubmit,iwork=5" "$(python3 - "$SB/codex/hooks.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+h = d["hooks"]
+other = [e["hooks"][0]["command"] for ev in ("SessionStart", "Stop") for e in h[ev] if "other-tool" in e["hooks"][0]["command"]]
+mine = sum(1 for ev in h.values() for e in ev for x in e["hooks"] if "--hook --agent codex" in x["command"])
+print(",".join(other), "keep=" + d["other"]["keep"], "ev=" + ",".join(sorted(h)), "iwork=%d" % mine, sep=",", end="")
+PY
+)"
+  assert_eq "SessionStart keeps the other tool's matcher" "startup|resume|clear" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["hooks"]["SessionStart"][0]["matcher"], end="")' "$SB/codex/hooks.json")"
+
+  cp "$SB/codex/hooks.json" "$SB/after-first.json"
+  iw install-hooks --agent codex "$SB/codex/hooks.json" >/dev/null 2>&1
+  assert_eq "a second run changes nothing" "$(cat "$SB/after-first.json")" "$(cat "$SB/codex/hooks.json")"
+  assert_eq "and the backup is still the original" "$(cat "$SB/original.json")" "$(cat "$SB/codex/hooks.json.iwork-backup")"
+  assert_fails "an unknown harness is refused" iw install-hooks --agent gemini "$SB/x.json"
+}
+
+test_setup_on_an_empty_machine_and_again() {
+  command -v python3 >/dev/null 2>&1 || { printf '    skip (no python3)\n'; return 0; }
+  rm -f "$SB/config"
+  mkdir -p "$SB_HOME/.claude" "$SB_HOME/.codex"
+  printf '%s\n' '{"model":"opus","statusLine":{"type":"command","command":"my-status"},"permissions":{"allow":["Bash(ls)"]}}' > "$SB_HOME/.claude/settings.json"
+  printf '%s\n' '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"other-tool register"}]}],"PostToolUse":[{"hooks":[{"type":"command","command":"other-tool working"}]}]}}' > "$SB_HOME/.codex/hooks.json"
+  local claude_before="" out=""
+  claude_before="$(cat "$SB_HOME/.claude/settings.json")"
+
+  out="$(iw setup --yes --skip login 2>&1)"
+  assert_eq "setup succeeds" "0" "$?"
+  assert_file "the config is written" "$SB/config"
+  assert_grep "with the repo dir" "IWORK_REPO_DIR=" "$SB/config"
+  assert_contains "the server is reported" "running at $SB_SERVER_URL" "$out"
+  assert_contains "claude is hooked" "hooks:    claude, codex" "$out"
+  assert_contains "the panel is linked" "panel:    $SB_SERVER_URL" "$out"
+  assert_contains "migration state is reported" "migrate:  nothing to move in" "$out"
+  assert_grep "claude's settings carry the hook" "iwork --hook" "$SB_HOME/.claude/settings.json"
+  assert_eq "claude's other settings are as they were" "opus,my-status,Bash(ls)" "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["model"], d["statusLine"]["command"], d["permissions"]["allow"][0], sep=",", end="")' "$SB_HOME/.claude/settings.json")"
+  assert_file "the original claude settings were kept" "$SB_HOME/.claude/settings.json.iwork-backup"
+  assert_eq "and are what they were" "$claude_before" "$(cat "$SB_HOME/.claude/settings.json.iwork-backup")"
+  assert_grep "codex has iwork's entries" "hook --agent codex" "$SB_HOME/.codex/hooks.json"
+  assert_grep "and the other tool's survive" "other-tool working" "$SB_HOME/.codex/hooks.json"
+  assert_file "with a backup" "$SB_HOME/.codex/hooks.json.iwork-backup"
+
+  local sums_before="" sums_after=""
+  sums_before="$(cksum "$SB/config" "$SB_HOME/.claude/settings.json" "$SB_HOME/.codex/hooks.json")"
+  out="$(iw setup --yes --skip login 2>&1)"
+  assert_eq "a second run succeeds" "0" "$?"
+  sums_after="$(cksum "$SB/config" "$SB_HOME/.claude/settings.json" "$SB_HOME/.codex/hooks.json")"
+  assert_eq "and changes nothing" "$sums_before" "$sums_after"
+  assert_contains "it reports what is in place" "config:   in place" "$out"
+  assert_contains "claude's hooks" "claude:   hooks in place" "$out"
+  assert_contains "codex's hooks" "codex:    hooks in place" "$out"
+  assert_no_grep_str "and offers nothing" "Will add" "$out"
+}
+
+test_setup_installs_the_login_service_once() {
+  printf '#!/bin/sh\nexit 0\n' > "$SB/okctl"
+  chmod +x "$SB/okctl"
+  local out=""
+  out="$(WANT_LAUNCHCTL="$SB/okctl" WANT_SYSTEMCTL="$SB/okctl" iw setup --yes --skip claude --skip codex 2>&1)"
+  assert_eq "setup succeeds" "0" "$?"
+  assert_contains "it says what it installs" "does not start at login" "$out"
+  assert_contains "and that it did" "starts at login" "$out"
+  out="$(WANT_LAUNCHCTL="$SB/okctl" WANT_SYSTEMCTL="$SB/okctl" iw setup --yes --skip claude --skip codex 2>&1)"
+  assert_contains "the second run only reports it" "login:    iworkd starts at login" "$out"
+  assert_no_grep_str "and installs nothing" "Installed" "$out"
+}
+
+test_setup_without_a_server_binary_or_go_says_so() {
+  local out="" rc=0 shortpath="$SB/bin:/usr/bin:/bin"
+  PATH="$shortpath" command -v go >/dev/null 2>&1 && { printf '    skip (go is in the base PATH)\n'; return 0; }
+  out="$(PATH="$shortpath" WANT_SERVER_URL=http://127.0.0.1:9 WANT_SERVER_BIN="$SB/no-such-iworkd" iw setup --yes --skip claude --skip codex 2>&1)" || rc=$?
+  assert_eq "setup reports it is unfinished" "1" "$rc"
+  assert_contains "Go is named as what is missing" "needs Go" "$out"
+  assert_contains "with where to get it" "go.dev/dl" "$out"
+}
+
+test_setup_skips_a_harness_that_is_not_installed() {
+  rm -f "$SB/bin/codex"
+  local out=""
+  out="$(PATH="$SB/bin:/usr/bin:/bin" iw setup --yes --skip login --skip claude 2>&1)"
+  assert_contains "it says so" "codex:    not installed here" "$out"
+  assert_no_file "and creates nothing" "$SB_HOME/.codex"
+}
 
 # --- runner -------------------------------------------------------------------
 
