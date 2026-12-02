@@ -5915,6 +5915,12 @@ test_server_install_hands_iworkd_to_the_service_manager() {
   assert_contains "install says what it wrote" "Installed $unit" "$out"
   assert_file "the unit is in the sandbox's home" "$unit"
   assert_grep "naming the database" "$SB/iwork.db" "$unit"
+  # The stub starts iworkd in the background; under a loaded machine it takes a moment.
+  local i
+  for i in $(seq 1 50); do
+    sbcurl -sf "$url/api/health" >/dev/null 2>&1 && break
+    command sleep 0.2
+  done
   assert_ok "and the service manager started it" sbcurl -sf "$url/api/health"
   stop_service_stub
 }
