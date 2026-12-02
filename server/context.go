@@ -21,6 +21,7 @@ const (
 	contextDocLines      = 40
 	contextBriefBytes    = 12000
 	checkpointNudgeAfter = 40
+	revisedWithin        = 7 * 24 * time.Hour
 )
 
 func localStamp(rfc string) string {
@@ -91,6 +92,18 @@ func (s *Store) TaskContext(ctx context.Context, taskID string, logLines int) (s
 		b.WriteString("  (none)\n")
 	}
 
+	assigned, err := s.Todos(ctx, TodoFilter{AssignedTaskID: t.ID, Status: "open", Asc: true})
+	if err != nil {
+		return "", err
+	}
+	if len(assigned) > 0 {
+		b.WriteString("\nTodos assigned to this task:\n")
+		for _, d := range assigned {
+			fmt.Fprintf(&b, "  (%s) %s — from %s\n", d.Handle, d.Text, todoOrigin(d))
+		}
+		b.WriteString("  Close each with 'iwork done <id>' when it is finished, or 'iwork drop <id>' if it is not wanted.\n")
+	}
+
 	own, err := s.Log(ctx, LogFilter{TaskID: t.ID, Limit: 30})
 	if err != nil {
 		return "", err
@@ -109,6 +122,14 @@ func (s *Store) TaskContext(ctx context.Context, taskID string, logLines int) (s
 	}
 	b.WriteString("\nThis task's documents:\n")
 	writeDocs(&b, docs, contextDocLines)
+	if t.ProjectID == "" {
+		revised, err := s.queryLog(ctx, `WHERE e.task_id = ? AND e.project_id IS NULL AND e.status != 'active' AND e.status_at >= ?
+			ORDER BY e.status_at DESC, e.id DESC LIMIT ?`, t.ID, s.revisedSince(), logLines)
+		if err != nil {
+			return "", err
+		}
+		writeRevised(&b, revised)
+	}
 
 	if t.ProjectID != "" {
 		b.WriteString("\n")
@@ -205,7 +226,7 @@ func (s *Store) ProjectContext(ctx context.Context, projectID, except string, lo
 	writeTodos(&b, todos, true, contextTodoLines)
 
 	var total int
-	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM log_entries WHERE project_id = ?`, p.ID).Scan(&total)
+	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM log_entries WHERE project_id = ? AND status = 'active'`, p.ID).Scan(&total)
 	recent, err := s.Log(ctx, LogFilter{ProjectID: p.ID, Limit: logLines})
 	if err != nil {
 		return "", err
@@ -228,6 +249,12 @@ func (s *Store) ProjectContext(ctx context.Context, projectID, except string, lo
 		fmt.Fprintf(&b, "  Note: %d log entries since the last checkpoint. Condense the older ones into\n", since)
 		b.WriteString("  PROJECT.md (iwork doc put PROJECT.md -f <file>), then iwork log --checkpoint \"...\".\n")
 	}
+	revised, err := s.queryLog(ctx, `WHERE e.project_id = ? AND e.status != 'active' AND e.status_at >= ?
+		ORDER BY e.status_at DESC, e.id DESC LIMIT ?`, p.ID, s.revisedSince(), logLines)
+	if err != nil {
+		return "", err
+	}
+	writeRevised(&b, revised)
 
 	handoffs, err := s.Docs(ctx, DocFilter{ProjectID: p.ID, Kind: "handoff"})
 	if err != nil {
@@ -276,6 +303,19 @@ func indent(s string) string {
 	return b.String()
 }
 
+// logLabel names a decision by its id, which is what 'iwork revoke' and
+// 'iwork decided --replaces' take.
+func logLabel(e LogEntry) string {
+	label := e.Kind
+	if e.Kind == "decision" {
+		label = e.Ref() + " " + label
+	}
+	if e.Replaces > 0 {
+		label += fmt.Sprintf(" (replaces d%d)", e.Replaces)
+	}
+	return label
+}
+
 func writeLog(b *strings.Builder, es []LogEntry, withTask bool) {
 	if len(es) == 0 {
 		b.WriteString("  (nothing yet)\n")
@@ -283,11 +323,58 @@ func writeLog(b *strings.Builder, es []LogEntry, withTask bool) {
 	}
 	for _, e := range es {
 		if withTask {
-			fmt.Fprintf(b, "  %s  %s  %s: %s\n", localStamp(e.At), taskLabel(e.TaskName), e.Kind, e.Text)
+			fmt.Fprintf(b, "  %s  %s  %s: %s\n", localStamp(e.At), taskLabel(e.TaskName), logLabel(e), e.Text)
 		} else {
-			fmt.Fprintf(b, "  %s  %s: %s\n", localStamp(e.At), e.Kind, e.Text)
+			fmt.Fprintf(b, "  %s  %s: %s\n", localStamp(e.At), logLabel(e), e.Text)
 		}
 	}
+}
+
+func (s *Store) revisedSince() string {
+	return s.now().Add(-revisedWithin).UTC().Format(time.RFC3339)
+}
+
+// writeRevised lists what stopped being in force lately, so an agent that
+// read an entry before sees that the ground has shifted.
+func writeRevised(b *strings.Builder, es []LogEntry) {
+	if len(es) == 0 {
+		return
+	}
+	b.WriteString("\nRevised in the last 7 days:\n")
+	for _, e := range es {
+		if e.Status == "superseded" {
+			fmt.Fprintf(b, "  %s %s, replaced by d%d on %s: %s\n    now: %s\n", e.Ref(), e.Kind, e.ReplacedBy, localStamp(e.StatusAt), e.Text, e.Replacement)
+			continue
+		}
+		by := " by an agent"
+		if e.StatusBy == "operator" {
+			by = " by the operator"
+		}
+		if e.StatusReason != "" {
+			by += " (" + e.StatusReason + ")"
+		}
+		fmt.Fprintf(b, "  %s %s, revoked on %s%s: %s\n", e.Ref(), e.Kind, localStamp(e.StatusAt), by, e.Text)
+	}
+}
+
+func todoOrigin(d Todo) string {
+	if d.ProjectName != "" {
+		return d.ProjectName + ", " + taskLabel(d.TaskName)
+	}
+	return taskLabel(d.TaskName)
+}
+
+// todoState is where a todo stands in the work queue, if anywhere.
+func todoState(d Todo) string {
+	switch {
+	case d.AssignedTaskName != "":
+		return " — in progress (task " + d.AssignedTaskName + ")"
+	case d.QueuedAt != "" && d.ReturnedFromTaskName != "":
+		return " — queued, back from task " + d.ReturnedFromTaskName
+	case d.QueuedAt != "":
+		return " — queued"
+	}
+	return ""
 }
 
 func writeTodos(b *strings.Builder, ts []Todo, withTask bool, max int) {
@@ -301,9 +388,9 @@ func writeTodos(b *strings.Builder, ts []Todo, withTask bool, max int) {
 			return
 		}
 		if withTask {
-			fmt.Fprintf(b, "  (%s) %s — from %s, %s\n", d.Handle, d.Text, taskLabel(d.TaskName), localStamp(d.CreatedAt))
+			fmt.Fprintf(b, "  (%s) %s — from %s, %s%s\n", d.Handle, d.Text, taskLabel(d.TaskName), localStamp(d.CreatedAt), todoState(d))
 		} else {
-			fmt.Fprintf(b, "  (%s) %s\n", d.Handle, d.Text)
+			fmt.Fprintf(b, "  (%s) %s%s\n", d.Handle, d.Text, todoState(d))
 		}
 	}
 }

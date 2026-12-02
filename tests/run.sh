@@ -901,6 +901,89 @@ test_drop_marks_without_completing() {
     "$(pf myproj TODO.md)"
 }
 
+test_revoke_withdraws_a_decision() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out id
+  out="$(iw_in "$SB_TASKS/feat-one" decided "no retries" 2>&1)"
+  id="$(printf '%s\n' "$out" | sed -n 's/^Recorded \(d[0-9][0-9]*\) in .*/\1/p')"
+  assert_contains "decided names the id it recorded" "Recorded d" "$out"
+  assert_contains "context shows the id" "$id decision: no retries" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+
+  assert_ok "revoke takes the id and a reason" iw_in "$SB_TASKS/feat-one" revoke "$id" the gateway retries for us
+  out="$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "context lists it as revised" "$id decision, revoked on" "$out"
+  assert_contains "with the reason" "(the gateway retries for us): no retries" "$out"
+  assert_eq "and nowhere as standing" "1" "$(printf '%s\n' "$out" | grep -c 'no retries')"
+  assert_grep "LOG.md keeps it, struck through" "~~no retries~~" "$(pf myproj LOG.md)"
+
+  assert_fails "revoking twice is refused" iw_in "$SB_TASKS/feat-one" revoke "$id"
+  assert_fails "a malformed id is refused" iw_in "$SB_TASKS/feat-one" revoke x12
+  out="$(iw_in "$SB_TASKS/feat-one" revoke d99999 2>&1)"
+  assert_contains "an unknown id is named" "no decision d99999 in project 'myproj'" "$out"
+}
+
+test_decided_replaces_an_earlier_decision() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out old
+  old="$(iw_in "$SB_TASKS/feat-one" decided "offset pagination" 2>&1 | sed -n 's/^Recorded \(d[0-9][0-9]*\) in .*/\1/p')"
+  out="$(iw_in "$SB_TASKS/feat-one" decided --replaces "$old" "cursor pagination" 2>&1)"
+  assert_contains "says what it replaced" "in place of $old in project 'myproj'" "$out"
+
+  out="$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "the new decision names the old" "decision (replaces $old): cursor pagination" "$out"
+  assert_contains "and the revised section the new" "$old decision, replaced by d" "$out"
+  assert_contains "with what it says now" "now: cursor pagination" "$out"
+  assert_fails "an entry is replaced once" iw_in "$SB_TASKS/feat-one" decided --replaces "$old" "keyset pagination"
+  assert_fails "--replaces belongs to decided" iw_in "$SB_TASKS/feat-one" todo --replaces "$old" "x"
+}
+
+test_queue_and_unqueue_a_todo() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo "needs backoff" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo "already done" >/dev/null 2>&1
+  local id done_id out
+  id="$(grep 'needs backoff' "$(pf myproj TODO.md)" | sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p')"
+  done_id="$(grep 'already done' "$(pf myproj TODO.md)" | sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p')"
+  iw_in "$SB_TASKS/feat-one" "done" "$done_id" >/dev/null 2>&1
+
+  assert_contains "an empty queue says so" "(empty" "$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+  assert_ok "queue takes a todo id" iw_in "$SB_TASKS/feat-one" queue "$id"
+  out="$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+  assert_contains "the queue is the project's" "Work queue (project 'myproj'):" "$out"
+  assert_contains "and lists it" "($id) needs backoff — from myproj, feat-one" "$out"
+  assert_contains "-a lists every project's, from anywhere" "($id) needs backoff" "$(iw_in "$SB" queue -a 2>&1)"
+  assert_contains "context marks it queued" "needs backoff — queued" "$(iw_in "$SB_TASKS/feat-one" context 2>&1 | grep "($id)")"
+  assert_fails "a closed todo cannot be queued" iw_in "$SB_TASKS/feat-one" queue "$done_id"
+  assert_fails "an unknown one neither" iw_in "$SB_TASKS/feat-one" queue tdeadbeef
+
+  assert_ok "unqueue takes it out" iw_in "$SB_TASKS/feat-one" unqueue "$id"
+  assert_contains "the queue is empty again" "(empty" "$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+}
+
+test_assigned_todos_reach_the_task_and_come_back() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  iw feat/two -r backend -p myproj >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo "needs backoff" >/dev/null 2>&1
+  local id out
+  id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$(pf myproj TODO.md)" | head -1)"
+  iw_in "$SB_TASKS/feat-one" queue "$id" >/dev/null 2>&1
+  sbcurl -s -X POST --data-urlencode "todo=$id" "$SB_SERVER_URL/api/tasks/feat-two/todos" >/dev/null
+
+  out="$(iw_in "$SB_TASKS/feat-two" context 2>&1)"
+  assert_contains "the task is told what it was given" "Todos assigned to this task:" "$out"
+  assert_contains "with the handle" "($id) needs backoff" "$out"
+  assert_contains "and how to close it" "iwork done <id>" "$out"
+  assert_contains "the queue shows it in progress" "in progress (task feat-two)" "$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+
+  iw rm -f feat-two >/dev/null 2>&1
+  assert_contains "closing the task puts it back" "($id) needs backoff — from myproj, feat-one — back from task feat-two" \
+    "$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+}
+
 test_stale_lock_does_not_wedge_capture() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1

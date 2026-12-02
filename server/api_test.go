@@ -150,7 +150,7 @@ func TestAPIWhatTheCLIDoes(t *testing.T) {
 			t.Errorf("context lacks %q:\n%s", want, out)
 		}
 	}
-	if _, out := c.do("GET", "/api/search?q=cursors&task=feat-x", nil, nil); !strings.HasPrefix(out, "[log decision] billing/feat-x: use «cursors»") {
+	if _, out := c.do("GET", "/api/search?q=cursors&task=feat-x", nil, nil); !strings.HasPrefix(out, "[log decision d1] billing/feat-x: use «cursors»") {
 		t.Fatalf("search: %q", out)
 	}
 	if _, out := c.do("GET", "/api/render/task-context?task=feat-x", nil, nil); !strings.Contains(out, tid) {
@@ -387,5 +387,98 @@ func TestNewTaskFormOffersReposAndGroups(t *testing.T) {
 	got, _ := os.ReadFile(args)
 	if code != 200 || string(got) != "--detach\nfeat/x\n-r\n@stack\napi\nextra\n" {
 		t.Fatalf("ticked and typed repos reach iwork once each: %d %q\n%s", code, got, page)
+	}
+}
+
+func TestAPIRevisesEntriesAndRunsTheQueue(t *testing.T) {
+	s, c := newTestServer(t, ServeConfig{})
+	ctx := context.Background()
+	p, _ := s.CreateProject(ctx, "billing", "")
+	other, _ := s.CreateProject(ctx, "other", "")
+	task, _ := s.CreateTask(ctx, NewTask{Name: "feat-x", ProjectID: p.ID, Branch: "feat/x"})
+	worker, _ := s.CreateTask(ctx, NewTask{Name: "feat-y", ProjectID: p.ID, Branch: "feat/y"})
+	sc := Scope{ProjectID: p.ID, TaskID: task.ID}
+	e, _ := s.AppendLog(ctx, sc, "decision", "offset pagination")
+	ref := e.Ref()
+
+	if code, out := c.do("POST", "/api/log/"+ref+"/revoke", url.Values{"project": {"other"}}, nil); code != 404 || !strings.Contains(out, "entry "+ref+" not found") {
+		t.Fatalf("another project's entry is not reachable from this one: %d %s", code, out)
+	}
+	if code, out := c.do("POST", "/api/log/x1/revoke", url.Values{"project": {"billing"}}, nil); code != 400 {
+		t.Fatalf("a malformed id: %d %s", code, out)
+	}
+	code, out := c.do("POST", "/api/log/"+ref+"/revise", url.Values{"task": {"feat-x"}, "text": {"cursor pagination"}}, nil)
+	newRef := strings.TrimSpace(out)
+	if code != 200 || newRef == ref || !strings.HasPrefix(newRef, "d") {
+		t.Fatalf("revise: %d %s", code, out)
+	}
+	if code, out := c.do("POST", "/api/log/"+ref+"/revoke", url.Values{"task": {"feat-x"}}, nil); code != 409 || !strings.Contains(out, newRef) {
+		t.Fatalf("revoking what was replaced: %d %s", code, out)
+	}
+	if code, out := c.do("POST", "/api/log/"+strings.TrimPrefix(newRef, "d")+"/revoke?format=json", url.Values{"project": {"billing"}, "reason": {"wrong"}}, nil); code != 200 || !strings.Contains(out, `"status": "revoked"`) || !strings.Contains(out, `"status_by": "operator"`) {
+		t.Fatalf("revoke by bare id: %d %s", code, out)
+	}
+	_, out = c.do("GET", "/api/log?project=billing", nil, nil)
+	if strings.Contains(out, "pagination") {
+		t.Fatalf("the log shows active entries by default: %s", out)
+	}
+	_, out = c.do("GET", "/api/log?project=billing&status=all", nil, nil)
+	if !strings.Contains(out, `"status": "superseded"`) || !strings.Contains(out, `"status_reason": "wrong"`) {
+		t.Fatalf("status=all: %s", out)
+	}
+	if _, out := c.do("GET", "/api/context?task=feat-x", nil, nil); !strings.Contains(out, "Revised in the last 7 days:") {
+		t.Fatalf("context: %s", out)
+	}
+
+	var handles []string
+	for _, text := range []string{"add backoff", "trim logs"} {
+		code, h := c.do("POST", "/api/todos", url.Values{"task": {"feat-x"}, "text": {text}}, nil)
+		if code != 201 {
+			t.Fatal(code)
+		}
+		handles = append(handles, strings.TrimSpace(h))
+	}
+	theirs, _ := s.AddTodo(ctx, Scope{ProjectID: other.ID}, "elsewhere")
+	for _, h := range handles {
+		if code, out := c.do("POST", "/api/todos/"+h+"/queue", url.Values{"task": {"feat-x"}}, nil); code != 200 || strings.TrimSpace(out) != h {
+			t.Fatalf("queue: %d %s", code, out)
+		}
+	}
+	if code, _ := c.do("POST", "/api/todos/"+theirs.Handle+"/queue", url.Values{"project": {"other"}}, nil); code != 200 {
+		t.Fatal("queue in another project")
+	}
+	if _, out := c.do("GET", "/api/queue?project=billing", nil, nil); !strings.HasPrefix(out, "("+handles[0]+") add backoff — from billing, feat-x\n") || strings.Contains(out, "elsewhere") {
+		t.Fatalf("the project's queue: %q", out)
+	}
+	if _, out := c.do("GET", "/api/queue?format=json", nil, nil); strings.Count(out, `"queued_at": "2`) != 3 {
+		t.Fatalf("the whole queue: %s", out)
+	}
+	if code, out := c.do("POST", "/api/todos/"+handles[1]+"/unqueue", url.Values{"task": {"feat-x"}}, nil); code != 200 {
+		t.Fatalf("unqueue: %d %s", code, out)
+	}
+	code, out = c.do("POST", "/api/tasks/feat-y/todos", url.Values{"todo": {handles[0], strconv.FormatInt(theirs.ID, 10)}}, nil)
+	if code != 200 || strings.Fields(out)[0] != handles[0] || strings.Fields(out)[1] != theirs.Handle {
+		t.Fatalf("assign by handle and by id: %d %s", code, out)
+	}
+	if _, out := c.do("GET", "/api/queue?assigned=1", nil, nil); !strings.Contains(out, "add backoff — from billing, feat-x — in progress (task feat-y)") {
+		t.Fatalf("in progress: %q", out)
+	}
+	if code, out := c.do("POST", "/api/tasks/feat-y/todos", url.Values{"todo": {"tffffffff"}}, nil); code != 404 {
+		t.Fatalf("an unknown todo: %d %s", code, out)
+	}
+	if code, _ := c.do("POST", "/api/todos/"+handles[0]+"/queue", url.Values{"task": {"feat-x"}}, map[string]string{"Origin": "https://evil.example"}); code != 403 {
+		t.Fatal("a cross-site write is refused")
+	}
+	if _, out := c.do("GET", "/api/context?task=feat-y", nil, nil); !strings.Contains(out, "Todos assigned to this task:") || !strings.Contains(out, theirs.Handle) {
+		t.Fatalf("the worker's context: %s", out)
+	}
+	if code, _ := c.do("POST", "/api/todos/"+theirs.Handle+"/done", url.Values{"task": {worker.ID}}, nil); code != 200 {
+		t.Fatal("the worker closes a todo from another project that it was given")
+	}
+	if code, out := c.do("POST", "/api/tasks/feat-y/close", url.Values{"reason": {"removed"}}, nil); code != 200 {
+		t.Fatalf("close: %d %s", code, out)
+	}
+	if _, out := c.do("GET", "/api/queue?project=billing", nil, nil); !strings.Contains(out, "add backoff — from billing, feat-x — back from task feat-y") {
+		t.Fatalf("back in the queue: %q", out)
 	}
 }

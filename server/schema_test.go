@@ -260,6 +260,31 @@ func TestUpgradeFromEverySchemaVersion(t *testing.T) {
 	}
 }
 
+func TestAV1DatabaseComesUpWithEverythingActive(t *testing.T) {
+	body, err := os.ReadFile("testdata/db/v1.db")
+	if err != nil {
+		t.Skip("no v1 fixture")
+	}
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "iwork.db")
+	_ = os.WriteFile(path, body, 0o600)
+	s, err := OpenStore(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var total, active, queued int
+	_ = s.db.QueryRow(`SELECT count(*), count(*) FILTER (WHERE status = 'active') FROM log_entries`).Scan(&total, &active)
+	_ = s.db.QueryRow(`SELECT count(*) FROM todos WHERE queued_at IS NOT NULL OR assigned_task_id IS NOT NULL`).Scan(&queued)
+	if total == 0 || active != total || queued != 0 {
+		t.Fatalf("after the upgrade: %d entries, %d active; %d todos in the queue", total, active, queued)
+	}
+	p, _ := s.ResolveProject(ctx, "billing")
+	if es, _ := s.Log(ctx, LogFilter{ProjectID: p.ID}); len(es) == 0 || es[0].Status != "active" {
+		t.Fatalf("agents still see the log: %+v", es)
+	}
+}
+
 // The guard on the guard: losing rows the export never shows must fail.
 func TestTableDumpCatchesRowsTheExportDoesNotShow(t *testing.T) {
 	want, err := os.ReadFile("testdata/db/v1-tables.txt")
@@ -360,6 +385,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 	if _, err := s.AddTodo(ctx, sc, "a todo from the API"); err != nil {
 		t.Fatal(err)
 	}
+	writeQueueAndRevisions(t, s, sc)
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -385,6 +411,52 @@ func TestWriteSchemaFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(fmt.Sprintf("testdata/db/v%d-tables.txt", v), []byte(dumpTables(t, s.db, nil)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeQueueAndRevisions fills what schema v2 added: a revoked and a
+// superseded entry, a queued todo, one assigned to a live task, and one back
+// in the queue from a task that closed.
+func writeQueueAndRevisions(t *testing.T, s *Store, sc Scope) {
+	t.Helper()
+	ctx := context.Background()
+	old, err := s.AppendLog(ctx, sc, "decision", "offset pagination")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReviseLog(ctx, old.ID, "cursor pagination", sc.SessionID, sc); err != nil {
+		t.Fatal(err)
+	}
+	wrong, err := s.AppendLog(ctx, sc, "decision", "no retries")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RevokeLog(ctx, wrong.ID, "the gateway 502s on cold start", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	var todos []Todo
+	for _, text := range []string{"queued", "assigned to a live task", "back from a closed task"} {
+		d, err := s.AddTodo(ctx, sc, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		todos = append(todos, d)
+	}
+	if _, err := s.SetTodoQueued(ctx, todos[0].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AssignTodos(ctx, sc.TaskID, []int64{todos[1].ID}); err != nil {
+		t.Fatal(err)
+	}
+	gone, err := s.CreateTask(ctx, NewTask{Name: "feat-gone", ProjectID: sc.ProjectID, Branch: "feat/gone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AssignTodos(ctx, gone.ID, []int64{todos[2].ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CloseTask(ctx, gone.ID, "removed", ""); err != nil {
 		t.Fatal(err)
 	}
 }

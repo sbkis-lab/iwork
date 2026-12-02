@@ -152,6 +152,29 @@ func (s *Store) queryProjects(ctx context.Context, archived bool, server string)
 // included. The CLI refuses unless the operator asked for exactly that.
 func (s *Store) DeleteProject(ctx context.Context, id string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
+		// Another project's todos these tasks were given go back to its queue.
+		var tasks []string
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM tasks WHERE project_id = ?`, id)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var t string
+			if err := rows.Scan(&t); err != nil {
+				rows.Close()
+				return err
+			}
+			tasks = append(tasks, t)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, t := range tasks {
+			if err := s.requeueAssigned(ctx, tx, t, s.at()); err != nil {
+				return err
+			}
+		}
 		// Rows these tasks wrote outside the project's cascade would block
 		// deleting the tasks. Their own project-less rows go with them; what they
 		// wrote in a project they left is that project's memory, so it stays:

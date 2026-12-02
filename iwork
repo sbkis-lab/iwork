@@ -151,9 +151,12 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
 
        iwork todo "<what needs doing>" [-p <project>]
        iwork log [--decision|--shipped|--note] "<what>" [-p <project>]
-       iwork decided "<what and why>" [-p <project>]
+       iwork decided [--replaces <d-id>] "<what and why>" [-p <project>]
+       iwork revoke <d-id> [<reason>...] [-p <project>]
        iwork done <todo-id> [--nth <n>] [-p <project>]
        iwork drop <todo-id> [--nth <n>] [-p <project>]
+       iwork queue [-a | <todo-id>...] [-p <project>]
+       iwork unqueue <todo-id>... [-p <project>]
        iwork context [-n <count>]
        iwork search <words> [--task | --all]
        iwork doc [ls | cat <path> | put <path> -f <file> | rm <path>] [--task]
@@ -400,8 +403,14 @@ Subcommands:
   todo           Capture something that needs doing but not in this PR
   log            Append one entry to the log (--decision, --shipped, --note,
                  --checkpoint; default --note)
-  decided        Shorthand for 'log --decision'
+  decided        Shorthand for 'log --decision'; --replaces <d-id> records it in
+                 place of an earlier one, which is kept as superseded
+  revoke         Withdraw a decision by id (d123), with a reason. It is kept,
+                 struck through; agents are no longer shown it
   done / drop    Close or abandon a captured todo by id
+  queue          The work queue: queue <todo-id> adds an open todo to it,
+                 queue alone lists it (-a: every project's); unqueue takes one
+                 out. The panel assigns queued todos to a task
   brief / report A task's brief and findings; handoff: a master's handoff
   task           'task show' for any task's context, 'task list' for all of them
   server         This machine's iwork server, which keeps all of it (see below)
@@ -592,9 +601,9 @@ Options (all accepted before the branch name or after the repo list):
   --message, -m The agent's first prompt, so it starts work on its own
   -r            Repos to create worktrees for (required, at least one)
   -p            Project this task is part of, created on first use. Also
-                selects the project for todo/log/decided/done/drop and for
-                'project show|grep|cat'. It always wins over both the task's
-                own .project link and IWORK_PROJECT
+                selects the project for todo/log/decided/revoke/done/drop/
+                queue and for 'project show|grep|cat'. It always wins over
+                both the task's own .project link and IWORK_PROJECT
   -f            rm only: remove worktrees with uncommitted changes or
                 orphaned directories, and skip the confirmation prompt
   --current     rm only: act on the task whose directory you are in. Every
@@ -2155,10 +2164,14 @@ _iwork() {
       esac
       return 0
       ;;
-    todo|log|decided|done|drop)
+    todo|log|decided|done|drop|revoke|queue|unqueue)
       if [[ "$cur" == -* ]]; then
         if [[ "$cmd" == "log" ]]; then
           COMPREPLY=( $(compgen -W "-p --project --decision --shipped --note" -- "$cur") )
+        elif [[ "$cmd" == "decided" ]]; then
+          COMPREPLY=( $(compgen -W "-p --project --replaces" -- "$cur") )
+        elif [[ "$cmd" == "queue" ]]; then
+          COMPREPLY=( $(compgen -W "-p --project -a --all" -- "$cur") )
         else
           COMPREPLY=( $(compgen -W "-p --project" -- "$cur") )
         fi
@@ -2247,7 +2260,7 @@ _iwork() {
   fi
 
   if [[ -z "$cmd" ]]; then
-    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo log decided done drop context search doc task whoami guide handoff brief report server migrate export refresh-context template init install-hooks --no-tmux --no-context --detach -d --big --agent --from -b --branch --message -m -h --help --completion" -- "$cur") )
+    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo log decided revoke done drop queue unqueue context search doc task whoami guide handoff brief report server migrate export refresh-context template init install-hooks --no-tmux --no-context --detach -d --big --agent --from -b --branch --message -m -h --help --completion" -- "$cur") )
     return 0
   fi
 
@@ -2457,8 +2470,11 @@ _iwork() {
       'todo[capture something that needs doing, but not in this PR]' \
       'log[append one line to the project log]' \
       'decided[record a decision in the project log]' \
+      'revoke[withdraw a decision by id]' \
       'done[close a captured todo by id]' \
       'drop[abandon a captured todo by id]' \
+      'queue[list the work queue, or add todos to it]' \
+      'unqueue[take todos out of the work queue]' \
       'context[what this task and its project know]' \
       'search[search the log, todos and documents]' \
       'doc[documents kept with the project or task]' \
@@ -2541,8 +2557,16 @@ _iwork() {
       esac
       return 0
       ;;
-    todo|decided|done|drop)
+    todo|done|drop|revoke|unqueue)
       _values 'option' '-p[project to write to]'
+      return 0
+      ;;
+    decided)
+      _values 'option' '-p[project to write to]' '--replaces[the decision this one replaces]'
+      return 0
+      ;;
+    queue)
+      _values 'option' '-p[project whose queue]' '-a[every project'\''s queue]'
       return 0
       ;;
     log)
@@ -7193,9 +7217,8 @@ cmd_capture() {
   local kind=""
   local text=""
   local nth=""
+  local replaces=""
   local nargs=0
-  local n=0
-  local line=""
 
   shift
 
@@ -7210,6 +7233,11 @@ cmd_capture() {
       --nth)
         [[ $# -ge 2 ]] || die "--nth needs a number"
         nth="$2"
+        shift 2
+        ;;
+      --replaces)
+        [[ $# -ge 2 ]] || die "--replaces needs a decision id, like d123"
+        replaces="$2"
         shift 2
         ;;
       --decision) kind="decision"; shift ;;
@@ -7241,6 +7269,8 @@ cmd_capture() {
   case "$verb" in
     todo|log|decided) [[ -z "$nth" ]] || die "--nth applies only to done/drop" ;;
   esac
+  [[ -z "$replaces" || "$verb" == "decided" ]] || die "--replaces applies only to decided"
+  [[ -z "$replaces" ]] || validate_entry_id "$replaces"
 
   resolve_scope "$proj"
   scope_args
@@ -7254,10 +7284,16 @@ cmd_capture() {
       ;;
     log|decided)
       (( nargs > 0 )) || die "usage: iwork $verb \"<what>\""
+      if [[ -n "$replaces" ]]; then
+        replaces="${replaces#[dD]}"
+        server_post "/api/log/$replaces/revise" ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "text=$text" || entry_refused decided "$replaces"
+        echo "Recorded $SERVER_BODY in place of d$replaces in $(scope_label)"
+        return 0
+      fi
       [[ "$verb" == "decided" ]] && kind="decision"
       server_post /api/log ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "kind=${kind:-note}" "text=$text" || die_server "could not write to the log"
       if [[ "$verb" == "decided" ]]; then
-        echo "Recorded a decision in $(scope_label)"
+        echo "Recorded d$SERVER_BODY in $(scope_label)"
       else
         echo "Logged to $(scope_label)"
       fi
@@ -7274,21 +7310,173 @@ cmd_capture() {
         fi
         return 0
       fi
-      case "$SERVER_STATUS" in
-        404) die "no todo with id '$text' in $(scope_label)" ;;
-        409)
-          echo "id '$text' matches $(printf '%s\n' "$SERVER_BODY" | grep -c .) todos:" >&2
-          while IFS= read -r line; do
-            [[ -n "$line" ]] || continue
-            n=$((n + 1))
-            printf '  %s. %s\n' "$n" "$line" >&2
-          done <<< "$SERVER_BODY"
-          die "pick one with: iwork $verb $text --nth <1-$n>"
-          ;;
-        *) die_server ;;
-      esac
+      todo_refused "$verb" "$text"
       ;;
   esac
+}
+
+# Why a todo verb was refused: no such todo, or a handle that matches several,
+# listed so one can be picked with --nth.
+todo_refused() {
+  local verb="$1"
+  local id="$2"
+  local line=""
+  local n=0
+
+  server_predates && die_server_predates "$verb"
+  case "$SERVER_STATUS" in
+    404) die "no todo with id '$id' in $(scope_label)" ;;
+    409)
+      echo "id '$id' matches $(printf '%s\n' "$SERVER_BODY" | grep -c .) todos:" >&2
+      while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        n=$((n + 1))
+        printf '  %s. %s\n' "$n" "$line" >&2
+      done <<< "$SERVER_BODY"
+      die "pick one with: iwork $verb $id --nth <1-$n>"
+      ;;
+    *) die_server ;;
+  esac
+}
+
+validate_entry_id() {
+  [[ "$1" =~ ^[dD]?[0-9]+$ ]] || die "'$1' is not a decision id (expected something like d123)"
+}
+
+# Why a revoke or a revision was refused, in the terms of the verb asked for.
+entry_refused() {
+  server_predates && die_server_predates "$1"
+  [[ "$SERVER_STATUS" != "404" ]] || die "no decision d$2 in $(scope_label)"
+  die_server
+}
+
+# A server built before a verb existed answers it with Go's own 404, or, for
+# the todo actions, with the list of the ones it knows.
+server_predates() {
+  [[ "$SERVER_STATUS" == "404" && "$SERVER_BODY" == "404 page not found" ]] ||
+    [[ "$SERVER_STATUS" == "400" && "$SERVER_BODY" == "action is done, drop or reopen" ]]
+}
+
+die_server_predates() {
+  die "the iwork server on this machine predates 'iwork $1'; restart it from this iwork ('iwork server build', then 'iwork server restart')"
+}
+
+cmd_revoke() {
+  local proj=""
+  local id=""
+  local reason=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--project)
+        [[ $# -ge 2 ]] || die "expected a project name after $1"
+        proj="$2"
+        validate_project_name "$proj"
+        shift 2
+        ;;
+      -h|--help)
+        echo "usage: iwork revoke <d-id> [<reason>...]   withdraw a decision; it is kept, struck through, and agents are no longer shown it"
+        return 0
+        ;;
+      --)
+        shift
+        while [[ $# -gt 0 ]]; do
+          reason="${reason:+$reason }$1"
+          shift
+        done
+        ;;
+      -*) die "unknown option '$1'" ;;
+      *)
+        if [[ -z "$id" ]]; then
+          id="$1"
+        else
+          reason="${reason:+$reason }$1"
+        fi
+        shift
+        ;;
+    esac
+  done
+  [[ -n "$id" ]] || die "usage: iwork revoke <d-id> [<reason>...]"
+  validate_entry_id "$id"
+  id="${id#[dD]}"
+
+  resolve_scope "$proj"
+  scope_args
+  server_post "/api/log/$id/revoke" ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "reason=$(oneline "$reason")" || entry_refused revoke "$id"
+  echo "Revoked d$id in $(scope_label)"
+}
+
+cmd_queue() {
+  local verb="$1"
+  local proj=""
+  local all=""
+  local nth=""
+  local ids=()
+  local id=""
+  local label=""
+
+  shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--project)
+        [[ $# -ge 2 ]] || die "expected a project name after $1"
+        proj="$2"
+        validate_project_name "$proj"
+        shift 2
+        ;;
+      -a|--all) all=1; shift ;;
+      --nth)
+        [[ $# -ge 2 ]] || die "--nth needs a number"
+        nth="$2"
+        shift 2
+        ;;
+      -h|--help)
+        echo "usage: iwork queue [-a | <todo-id>...]   list the work queue (-a: every project's), or add open todos to it"
+        echo "       iwork unqueue <todo-id>...        take todos out of it"
+        return 0
+        ;;
+      -*) die "unknown option '$1'" ;;
+      *) ids+=("$1"); shift ;;
+    esac
+  done
+
+  if [[ "$verb" == "queue" && ${#ids[@]} -eq 0 ]]; then
+    [[ -z "$nth" ]] || die "--nth needs a todo id"
+    if [[ -n "$all" ]]; then
+      [[ -z "$proj" ]] || die "-a lists every project's queue; it takes no -p"
+      label="every project"
+      server_request GET "/api/queue?assigned=1" || { server_predates && die_server_predates queue; die_server; }
+    else
+      resolve_scope "$proj"
+      label="$(scope_label)"
+      server_request GET "/api/queue?$(scope_query)&assigned=1" || { server_predates && die_server_predates queue; die_server; }
+    fi
+    echo "Work queue ($label):"
+    if [[ -z "$SERVER_BODY" ]]; then
+      echo "  (empty; iwork queue <todo-id> adds an open todo)"
+    else
+      printf '%s\n' "$SERVER_BODY" | sed 's/^/  /'
+    fi
+    return 0
+  fi
+
+  (( ${#ids[@]} > 0 )) || die "usage: iwork $verb <todo-id>..."
+  [[ -z "$all" ]] || die "-a applies only to listing the queue"
+  [[ -z "$nth" || ${#ids[@]} -eq 1 ]] || die "--nth applies to one todo id"
+  [[ -z "$nth" || "$nth" =~ ^[1-9][0-9]*$ ]] || die "--nth needs a positive number"
+  for id in "${ids[@]}"; do
+    validate_todo_id "$id"
+  done
+  resolve_scope "$proj"
+  scope_args
+  for id in "${ids[@]}"; do
+    server_post "/api/todos/$id/$verb" ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} ${nth:+"nth=$nth"} || todo_refused "$verb" "$id"
+    if [[ "$verb" == "queue" ]]; then
+      echo "Queued $SERVER_BODY in $(scope_label)"
+    else
+      echo "Took $SERVER_BODY out of the queue in $(scope_label)"
+    fi
+  done
 }
 
 CONTENT_FILE=""
@@ -7734,10 +7922,14 @@ Reading — safe to run at any time:
 Recording — each is one entry, safe while sibling tasks record too:
   iwork todo "<needs doing, but not in this PR>"
   iwork decided "<what you settled and why>"
+  iwork decided --replaces <d-id> "<what you settle on instead>"
+  iwork revoke <d-id> "<why it no longer holds>"
   iwork log [--decision|--shipped|--note] "<what>"
   iwork done <todo-id>           close a captured todo
   iwork drop <todo-id>           abandon one
      add --nth <n> if an id somehow matches more than one todo
+  iwork queue [<todo-id>...]     list the work queue, or add todos to it
+  iwork unqueue <todo-id>...     take todos out of it
   iwork report -f <file>         this task's findings
   iwork doc put <path> -f <file> anything else worth keeping (-f - reads stdin)
   iwork handoff -f <file>        a master's handoff; context names the newest
@@ -8572,14 +8764,14 @@ if [[ $# -eq 0 ]]; then
 fi
 
 case "${1:-}" in
-  rm|list|cd|init|install-hooks|project|todo|log|decided|done|drop|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export)
+  rm|list|cd|init|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export)
     warn_message_undelivered "'$1' does not start an agent"
     ;;
 esac
 case "${1:-}" in
   -*) ;;
   *)
-    if [[ -n "$BRIEF_FILE" && "${2:-}" != "-r" ]] && [[ "$1" =~ ^(rm|list|cd|init|install-hooks|project|todo|log|decided|done|drop|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export|add-repo|park|cull|claude|codex|master|resurrect|repos|skills|update-agents|config)$ ]]; then
+    if [[ -n "$BRIEF_FILE" && "${2:-}" != "-r" ]] && [[ "$1" =~ ^(rm|list|cd|init|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export|add-repo|park|cull|claude|codex|master|resurrect|repos|skills|update-agents|config)$ ]]; then
       warn "--brief applies only when creating a task; ignored for '$1'"
     fi
     ;;
@@ -8755,6 +8947,8 @@ if [[ "${2:-}" != "-r" ]]; then
     server) shift; cmd_server "$@"; exit $? ;;
     migrate) shift; cmd_migrate "$@"; exit 0 ;;
     export) shift; cmd_export "$@"; exit 0 ;;
+    revoke) shift; cmd_revoke "$@"; exit 0 ;;
+    queue|unqueue) queue_verb="$1"; shift; cmd_queue "$queue_verb" "$@"; exit 0 ;;
   esac
 fi
 

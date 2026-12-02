@@ -60,9 +60,15 @@ func (s *Store) Search(ctx context.Context, q string, f SearchFilter) ([]SearchH
 		f.Limit = 50
 	}
 	args = append(args, f.Limit)
-	rows, err := s.db.QueryContext(ctx, `SELECT x.source, x.ref, x.title, snippet(search, 1, '«', '»', '…', 16),
+	// A revoked or replaced entry stays findable, labelled so it is not taken
+	// for a standing decision.
+	rows, err := s.db.QueryContext(ctx, `SELECT x.source, x.ref,
+		x.title || CASE WHEN le.kind = 'decision' OR le.status != 'active' THEN ' d' || le.id ELSE '' END
+			|| CASE WHEN le.status != 'active' THEN ', ' || le.status ELSE '' END,
+		snippet(search, 1, '«', '»', '…', 16),
 		coalesce(x.project_id, ''), coalesce(p.name, ''), coalesce(x.task_id, ''), coalesce(t.name, '')
 		FROM search x LEFT JOIN projects p ON p.id = x.project_id LEFT JOIN tasks t ON t.id = x.task_id
+		LEFT JOIN log_entries le ON x.source = 'log' AND le.id = CAST(x.ref AS INTEGER)
 		WHERE `+strings.Join(where, " AND ")+` ORDER BY bm25(search) LIMIT ?`, args...)
 	if err != nil {
 		return nil, invalidf("search failed: %v", err)

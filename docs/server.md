@@ -50,7 +50,7 @@ build), so there is nothing to install. It is one file,
 mode, so a `-wal` and a `-shm` file sit beside it while it is open. For a
 consistent copy use `iwork export` or `sqlite3 iwork.db .backup`.
 
-The full schema is `server/migrations/0001_init.sql`.
+The schema is `server/migrations/0001_init.sql` and the migrations after it.
 
 SQLite is a file, not a network database. Several machines sharing one store is
 the next step, and it means swapping the file for a database server. libSQL is
@@ -87,6 +87,18 @@ the built-in one. `iwork refresh-context --all` rewrites existing tasks' files
 afterwards. Templates are Go `text/template` with `.Task` (Name, ID, Branch,
 Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
 `.Server` (Name). A project can have its own version of any of them.
+
+## Revisions and the work queue
+
+- **Revoking and replacing.** A log entry can be revoked (kept, with the
+  reason, who and when) or replaced: the new entry is recorded in the old
+  one's project and task, and the old one is kept as superseded, pointing at
+  it. Agents are shown active entries only. `iwork context` lists what was
+  revoked or replaced in the last 7 days, so an agent sees that the ground has
+  shifted. Nothing is pushed into a live session.
+- **The queue.** Any open todo can be queued. Open todos can be assigned to a
+  live task, whose context lists them. When the task closes, those still open
+  go back to the queue, marked as back from that task.
 
 ## The panel
 
@@ -199,8 +211,11 @@ writes.
 | `GET`, `POST /api/tasks` | list (`project`, `status`, `server=self`); create (`name branch project path repo=<r>:<branch> base_task base_ref`) |
 | `GET /api/tasks/{ref}` | one task: `name id status project project_id branch server path` |
 | `POST /api/tasks/{ref}/{attach\|detach\|repos\|unrepo\|close\|move}` | change it |
-| `GET`, `POST /api/log` | entries; append (`kind text once`) |
-| `GET`, `POST /api/todos`, `POST /api/todos/{handle}/{done\|drop\|reopen}` | todos; exact handle, then prefix; 409 lists candidates for `nth` |
+| `GET`, `POST /api/log` | entries, active ones unless `status=all` (or `revoked`, `superseded`); append (`kind text once`) |
+| `POST /api/log/{id}/{revoke\|revise}` | `d123` or `123`; revoke with `reason`, or record `text` in its place. A request naming a scope reaches only that scope's entries |
+| `GET`, `POST /api/todos`, `POST /api/todos/{handle}/{done\|drop\|reopen\|queue\|unqueue}` | todos; exact handle, then prefix, also among those assigned to the task; 409 lists candidates for `nth` |
+| `GET /api/queue` | the work queue, oldest first: every project's, or the scope's; `assigned=1` adds the todos tasks are working on |
+| `POST /api/tasks/{ref}/todos` `todo=<id or handle>`... | assign open todos to a live task; they return to the queue if it closes with them open |
 | `GET /api/docs`, `GET`, `PUT`, `DELETE /api/doc?path=` | documents; `tasks/<task>/…` addresses a task's own within a project. `PUT` takes the document as the raw body, `kind=` optional; a form body gets 415 |
 | `GET /api/context` | what an agent starts from |
 | `GET /api/search?q=` | full text; `only_task`, `all`, `source` |

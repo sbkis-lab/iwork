@@ -440,8 +440,47 @@ func (s *Store) CloseTask(ctx context.Context, taskID, reason, sessionID string)
 		if err := s.taskEvent(ctx, tx, taskID, t.ProjectID, "closed", sessionID, map[string]any{"reason": reason}); err != nil {
 			return err
 		}
+		if err := s.requeueAssigned(ctx, tx, taskID, now); err != nil {
+			return err
+		}
 		return s.change(ctx, tx, "task", t.ProjectID, taskID)
 	})
+}
+
+// requeueAssigned puts the open todos a task was given back in the queue,
+// noting which task they come back from.
+func (s *Store) requeueAssigned(ctx context.Context, tx *sql.Tx, taskID, now string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT coalesce(project_id, ''), coalesce(task_id, '') FROM todos
+		WHERE assigned_task_id = ? AND status = 'open'`, taskID)
+	if err != nil {
+		return err
+	}
+	var scopes []Scope
+	for rows.Next() {
+		var sc Scope
+		if err := rows.Scan(&sc.ProjectID, &sc.TaskID); err != nil {
+			rows.Close()
+			return err
+		}
+		scopes = append(scopes, sc)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(scopes) == 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE todos SET queued_at = ?, returned_from_task_id = assigned_task_id, assigned_task_id = NULL, assigned_at = NULL
+		WHERE assigned_task_id = ? AND status = 'open'`, now, taskID); err != nil {
+		return err
+	}
+	for _, sc := range scopes {
+		if err := s.change(ctx, tx, "todo", sc.ProjectID, sc.TaskID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // MoveTask records that the task's worktrees now live on this server, at path.

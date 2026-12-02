@@ -751,3 +751,208 @@ func TestReadersDoNotUpgradeTheDatabase(t *testing.T) {
 	}
 	s.Close()
 }
+
+func TestRevokedAndRevisedEntriesLeaveWhatAgentsSee(t *testing.T) {
+	defer inUTC()()
+	ctx := context.Background()
+	s := newStore(t)
+	p, _ := s.CreateProject(ctx, "billing", "")
+	task, _ := s.CreateTask(ctx, NewTask{Name: "feat-x", ProjectID: p.ID, Branch: "feat/x"})
+	sc := Scope{ProjectID: p.ID, TaskID: task.ID}
+	offset, _ := s.AppendLog(ctx, sc, "decision", "offset pagination")
+	if offset.Status != "active" {
+		t.Fatalf("a new entry is active: %+v", offset)
+	}
+	cursor, err := s.ReviseLog(ctx, offset.ID, "cursor pagination", "operator", Scope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cursor.Replaces != offset.ID || cursor.ProjectID != p.ID || cursor.TaskID != task.ID || cursor.Kind != "decision" {
+		t.Fatalf("the replacement takes the old entry's place: %+v", cursor)
+	}
+	old, _ := s.LogEntryByID(ctx, offset.ID)
+	if old.Status != "superseded" || old.ReplacedBy != cursor.ID || old.Replacement != "cursor pagination" || old.StatusBy != "operator" {
+		t.Fatalf("the old entry is kept and points at its replacement: %+v", old)
+	}
+	if _, err := s.ReviseLog(ctx, offset.ID, "again", "operator", Scope{}); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), cursor.Ref()) {
+		t.Fatalf("a replaced entry names the one to change instead: %v", err)
+	}
+	keyset, err := s.ReviseLog(ctx, cursor.ID, "keyset pagination", "operator", Scope{})
+	if err != nil || keyset.Replaces != cursor.ID {
+		t.Fatalf("a replacement can be replaced in turn: %+v %v", keyset, err)
+	}
+
+	retries, _ := s.AppendLog(ctx, sc, "decision", "no retries")
+	var keyBefore, keyAfter int64
+	_ = s.db.QueryRow(`SELECT id FROM search_keys WHERE source = 'log' AND ref = ?`, strconv.FormatInt(retries.ID, 10)).Scan(&keyBefore)
+	revoked, err := s.RevokeLog(ctx, retries.ID, "the gateway 502s\non cold start", "operator")
+	if err != nil || revoked.Status != "revoked" || revoked.StatusReason != "the gateway 502s on cold start" || revoked.StatusAt == "" {
+		t.Fatalf("revoke: %+v %v", revoked, err)
+	}
+	_ = s.db.QueryRow(`SELECT id FROM search_keys WHERE source = 'log' AND ref = ?`, strconv.FormatInt(retries.ID, 10)).Scan(&keyAfter)
+	if keyBefore == 0 || keyBefore != keyAfter {
+		t.Fatalf("a status change must not re-index the entry: %d, then %d", keyBefore, keyAfter)
+	}
+	if _, err := s.RevokeLog(ctx, retries.ID, "", "operator"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("revoked twice: %v", err)
+	}
+	if _, err := s.RevokeLog(ctx, 9999, "", "operator"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unknown entry: %v", err)
+	}
+
+	active, _ := s.Log(ctx, LogFilter{ProjectID: p.ID})
+	all, _ := s.Log(ctx, LogFilter{ProjectID: p.ID, Status: "all"})
+	if len(active) != 1 || active[0].ID != keyset.ID || len(all) != 4 {
+		t.Fatalf("agents see the active entry only (%d), the panel all of them (%d)", len(active), len(all))
+	}
+	if _, err := s.Log(ctx, LogFilter{Status: "bogus"}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("an unknown status: %v", err)
+	}
+
+	text, err := s.TaskContext(ctx, task.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		keyset.Ref() + " decision (replaces " + cursor.Ref() + "): keyset pagination",
+		"Revised in the last 7 days:",
+		retries.Ref() + " decision, revoked on 2", "by the operator (the gateway 502s on cold start): no retries",
+		offset.Ref() + " decision, replaced by " + cursor.Ref() + " on ", "    now: cursor pagination",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("context lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Count(text, "no retries") != 1 || strings.Count(text, "offset pagination") != 1 {
+		t.Errorf("a revoked or replaced entry is listed as standing:\n%s", text)
+	}
+	if hits, _ := s.Search(ctx, "retries", SearchFilter{ProjectID: p.ID}); len(hits) != 1 || hits[0].Title != "decision "+retries.Ref()+", revoked" {
+		t.Fatalf("search labels a revoked entry: %+v", hits)
+	}
+	if view, _ := s.View(ctx, p.ID, "LOG.md"); !strings.Contains(view, "decision: ~~no retries~~ ("+retries.Ref()+" revoked ") {
+		t.Fatalf("the LOG.md view keeps it, struck through:\n%s", view)
+	}
+
+	later := time.Now().Add(8 * 24 * time.Hour)
+	s.now = func() time.Time { return later }
+	if text, _ := s.TaskContext(ctx, task.ID, 0); strings.Contains(text, "Revised in the last") {
+		t.Fatalf("revisions older than a week drop out:\n%s", text)
+	}
+
+	// What a v1 server writes on an upgraded database is active.
+	if _, err := s.db.Exec(`INSERT INTO log_entries(project_id, kind, text, at) VALUES(?, 'decision', 'from an older server', ?)`, p.ID, s.at()); err != nil {
+		t.Fatal(err)
+	}
+	if es, _ := s.Log(ctx, LogFilter{ProjectID: p.ID, Query: "older server"}); len(es) != 1 || es[0].Status != "active" {
+		t.Fatalf("an entry written without a status: %+v", es)
+	}
+}
+
+func TestWorkQueue(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	p, _ := s.CreateProject(ctx, "billing", "")
+	raiser, _ := s.CreateTask(ctx, NewTask{Name: "feat-a", ProjectID: p.ID, Branch: "feat/a"})
+	worker, _ := s.CreateTask(ctx, NewTask{Name: "feat-b", ProjectID: p.ID, Branch: "feat/b"})
+	sc := Scope{ProjectID: p.ID, TaskID: raiser.ID}
+	var todos []Todo
+	for _, text := range []string{"first", "second", "third"} {
+		d, _ := s.AddTodo(ctx, sc, text)
+		todos = append(todos, d)
+	}
+	changes := func() (n int) {
+		_ = s.db.QueryRow(`SELECT count(*) FROM changes`).Scan(&n)
+		return n
+	}
+	before := changes()
+	first, err := s.QueueTodo(ctx, sc, todos[0].Handle, 0)
+	if err != nil || first.QueuedAt == "" {
+		t.Fatalf("queue: %+v %v", first, err)
+	}
+	if changes() == before {
+		t.Fatal("queuing records a change, which the panels follow")
+	}
+	if _, err := s.QueueTodo(ctx, sc, todos[1].Handle, 0); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := s.QueueTodo(ctx, sc, todos[0].Handle, 0); again.QueuedAt != first.QueuedAt {
+		t.Fatal("queuing again keeps its place")
+	}
+	queue, _ := s.Queue(ctx, QueueFilter{ProjectID: p.ID})
+	if len(queue) != 2 || queue[0].ID != todos[0].ID || queue[1].ID != todos[1].ID {
+		t.Fatalf("the queue, oldest first: %+v", queue)
+	}
+	if d, err := s.UnqueueTodo(ctx, sc, todos[1].Handle, 0); err != nil || d.QueuedAt != "" {
+		t.Fatalf("unqueue: %+v %v", d, err)
+	}
+	done, _ := s.AddTodo(ctx, sc, "already done")
+	_, _ = s.SetTodoStatus(ctx, sc, done.Handle, "done", 0)
+	if _, err := s.QueueTodo(ctx, sc, done.Handle, 0); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a closed todo cannot be queued: %v", err)
+	}
+	if _, err := s.AssignTodos(ctx, worker.ID, []int64{done.ID}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("nor assigned: %v", err)
+	}
+
+	other, _ := s.CreateProject(ctx, "other", "")
+	elsewhere, _ := s.AddTodo(ctx, Scope{ProjectID: other.ID}, "from another project")
+	assigned, err := s.AssignTodos(ctx, worker.ID, []int64{todos[0].ID, todos[2].ID, elsewhere.ID})
+	if err != nil || len(assigned) != 3 || assigned[0].AssignedTaskName != "feat-b" || assigned[0].QueuedAt != "" {
+		t.Fatalf("assign: %+v %v", assigned, err)
+	}
+	if queue, _ := s.Queue(ctx, QueueFilter{ProjectID: p.ID}); len(queue) != 0 {
+		t.Fatalf("assigned todos leave the queue: %+v", queue)
+	}
+	if queue, _ := s.Queue(ctx, QueueFilter{WithAssigned: true}); len(queue) != 3 {
+		t.Fatalf("the whole queue with what is in progress: %+v", queue)
+	}
+	text, _ := s.TaskContext(ctx, worker.ID, 0)
+	for _, want := range []string{"Todos assigned to this task:", "(" + todos[0].Handle + ") first — from billing, feat-a",
+		"(" + elsewhere.Handle + ") from another project — from other, project", "'iwork done <id>'", "'iwork drop <id>'",
+		"(" + todos[2].Handle + ") third — from feat-a, ", "in progress (task feat-b)"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the worker's context lacks %q:\n%s", want, text)
+		}
+	}
+	workerScope := Scope{ProjectID: p.ID, TaskID: worker.ID}
+	if _, err := s.SetTodoStatus(ctx, workerScope, elsewhere.Handle, "done", 0); err != nil {
+		t.Fatalf("the worker closes a todo it was given from another project: %v", err)
+	}
+	if _, err := s.SetTodoStatus(ctx, workerScope, todos[2].Handle, "done", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.CloseTask(ctx, worker.ID, "removed", ""); err != nil {
+		t.Fatal(err)
+	}
+	back, _ := s.TodoByID(ctx, todos[0].ID)
+	if back.AssignedTaskID != "" || back.QueuedAt == "" || back.ReturnedFromTaskName != "feat-b" {
+		t.Fatalf("an open todo goes back to the queue when its task closes: %+v", back)
+	}
+	third, _ := s.TodoByID(ctx, todos[2].ID)
+	if third.QueuedAt != "" || third.AssignedTaskName != "feat-b" {
+		t.Fatalf("a finished one stays with the task that did it: %+v", third)
+	}
+	if text, _ := s.ProjectContext(ctx, p.ID, "", 0); !strings.Contains(text, "first — from feat-a, ") || !strings.Contains(text, "queued, back from task feat-b") {
+		t.Fatalf("the project shows where it came back from:\n%s", text)
+	}
+	if _, err := s.AssignTodos(ctx, worker.ID, []int64{todos[0].ID}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a closed task takes no todos: %v", err)
+	}
+	if reopened, _ := s.SetTodoStatus(ctx, sc, todos[2].Handle, "open", 0); reopened.QueuedAt == "" || reopened.AssignedTaskID != "" || reopened.ReturnedFromTaskName != "feat-b" {
+		t.Fatalf("reopened after its task closed, a todo is queued again: %+v", reopened)
+	}
+
+	// Deleting a project gives back what its tasks held from other projects.
+	doomed, _ := s.CreateProject(ctx, "doomed", "")
+	holder, _ := s.CreateTask(ctx, NewTask{Name: "feat-c", ProjectID: doomed.ID, Branch: "feat/c"})
+	if _, err := s.AssignTodos(ctx, holder.ID, []int64{todos[1].ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteProject(ctx, doomed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := s.TodoByID(ctx, todos[1].ID); d.AssignedTaskID != "" || d.QueuedAt == "" {
+		t.Fatalf("a todo held by a deleted project's task: %+v", d)
+	}
+}

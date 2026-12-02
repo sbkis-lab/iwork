@@ -165,9 +165,12 @@ func (s *Server) routes() {
 
 	m.HandleFunc("GET /api/log", s.getLog)
 	m.HandleFunc("POST /api/log", s.postLog)
+	m.HandleFunc("POST /api/log/{id}/{action}", s.logAction)
 	m.HandleFunc("GET /api/todos", s.getTodos)
 	m.HandleFunc("POST /api/todos", s.postTodo)
 	m.HandleFunc("POST /api/todos/{handle}/{action}", s.todoAction)
+	m.HandleFunc("GET /api/queue", s.getQueue)
+	m.HandleFunc("POST /api/tasks/{ref}/todos", s.assignTodos)
 	m.HandleFunc("GET /api/docs", s.listDocs)
 	m.HandleFunc("GET /api/doc", s.getDoc)
 	m.HandleFunc("PUT /api/doc", s.putDoc)
@@ -597,7 +600,7 @@ func (s *Server) getLog(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	f := LogFilter{ProjectID: sc.ProjectID, Kind: q.Get("kind"), Query: q.Get("q"), Limit: limit}
+	f := LogFilter{ProjectID: sc.ProjectID, Kind: q.Get("kind"), Query: q.Get("q"), Limit: limit, Status: q.Get("status")}
 	if q.Get("only_task") == "1" || sc.ProjectID == "" {
 		f.TaskID = sc.TaskID
 	}
@@ -633,6 +636,64 @@ func (s *Server) postLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeText(w, http.StatusCreated, strconv.FormatInt(e.ID, 10))
+}
+
+func inScope(e LogEntry, sc Scope) bool {
+	switch {
+	case sc.ProjectID != "":
+		return e.ProjectID == sc.ProjectID
+	case sc.TaskID != "":
+		return e.TaskID == sc.TaskID && e.ProjectID == ""
+	}
+	return true
+}
+
+// logAction revokes or revises an entry, named d123 or 123. A request that
+// names a scope must name the entry's own, so a mistyped id cannot change
+// another project's memory.
+func (s *Server) logAction(w http.ResponseWriter, r *http.Request) {
+	sc, _, _, ok := s.scope(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	ref := r.PathValue("id")
+	id, err := strconv.ParseInt(strings.TrimPrefix(strings.ToLower(ref), "d"), 10, 64)
+	if err != nil || id <= 0 {
+		writeText(w, http.StatusBadRequest, fmt.Sprintf("'%s' is not an entry id (expected something like d123)", ref))
+		return
+	}
+	what := fmt.Sprintf("entry d%d", id)
+	e, err := s.store.LogEntryByID(ctx, id)
+	if err == nil && !inScope(e, sc) {
+		err = ErrNotFound
+	}
+	if err != nil {
+		fail(w, err, what)
+		return
+	}
+	by := "operator"
+	if sc.SessionID != "" {
+		by = sc.SessionID
+	}
+	switch r.PathValue("action") {
+	case "revoke":
+		e, err = s.store.RevokeLog(ctx, id, r.FormValue("reason"), by)
+	case "revise":
+		e, err = s.store.ReviseLog(ctx, id, r.FormValue("text"), by, sc)
+	default:
+		writeText(w, http.StatusNotFound, "no such log action")
+		return
+	}
+	if err != nil {
+		fail(w, err, what)
+		return
+	}
+	if wantsJSON(r) {
+		writeJSON(w, map[string]any{"api_version": apiVersion, "entry": e})
+		return
+	}
+	writeText(w, http.StatusOK, e.Ref())
 }
 
 func (s *Server) getTodos(w http.ResponseWriter, r *http.Request) {
@@ -674,11 +735,6 @@ func (s *Server) todoAction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	status := map[string]string{"done": "done", "drop": "dropped", "reopen": "open"}[r.PathValue("action")]
-	if status == "" {
-		writeText(w, http.StatusBadRequest, "action is done, drop or reopen")
-		return
-	}
 	nth := 0
 	if v := r.FormValue("nth"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -688,12 +744,117 @@ func (s *Server) todoAction(w http.ResponseWriter, r *http.Request) {
 		}
 		nth = n
 	}
-	t, err := s.store.SetTodoStatus(r.Context(), sc, r.PathValue("handle"), status, nth)
+	handle := r.PathValue("handle")
+	var t Todo
+	var err error
+	switch action := r.PathValue("action"); action {
+	case "queue":
+		t, err = s.store.QueueTodo(r.Context(), sc, handle, nth)
+	case "unqueue":
+		t, err = s.store.UnqueueTodo(r.Context(), sc, handle, nth)
+	default:
+		status := map[string]string{"done": "done", "drop": "dropped", "reopen": "open"}[action]
+		if status == "" {
+			writeText(w, http.StatusBadRequest, "action is done, drop, reopen, queue or unqueue")
+			return
+		}
+		t, err = s.store.SetTodoStatus(r.Context(), sc, handle, status, nth)
+	}
 	if err != nil {
-		fail(w, err, "todo with id '"+r.PathValue("handle")+"'")
+		fail(w, err, "todo with id '"+handle+"'")
+		return
+	}
+	if wantsJSON(r) {
+		writeJSON(w, map[string]any{"api_version": apiVersion, "todo": t})
 		return
 	}
 	writeText(w, http.StatusOK, t.Handle)
+}
+
+// queueLine is one todo of the queue as the CLI prints it.
+func queueLine(d Todo) string {
+	line := fmt.Sprintf("(%s) %s — from %s", d.Handle, d.Text, todoOrigin(d))
+	switch {
+	case d.AssignedTaskName != "":
+		line += " — in progress (task " + d.AssignedTaskName + ")"
+	case d.ReturnedFromTaskName != "":
+		line += " — back from task " + d.ReturnedFromTaskName
+	}
+	return line
+}
+
+// getQueue is the work queue: every project's without a scope, else the
+// project's (a task outside any project: its own). assigned=1 adds the todos
+// tasks are working on.
+func (s *Server) getQueue(w http.ResponseWriter, r *http.Request) {
+	sc, _, _, ok := s.scope(w, r)
+	if !ok {
+		return
+	}
+	f := QueueFilter{ProjectID: sc.ProjectID, WithAssigned: r.URL.Query().Get("assigned") == "1"}
+	if sc.ProjectID == "" {
+		f.TaskID = sc.TaskID
+	}
+	ts, err := s.store.Queue(r.Context(), f)
+	if err != nil {
+		fail(w, err, "queue")
+		return
+	}
+	if wantsJSON(r) {
+		if ts == nil {
+			ts = []Todo{}
+		}
+		writeJSON(w, map[string]any{"api_version": apiVersion, "todos": ts})
+		return
+	}
+	var b strings.Builder
+	for _, d := range ts {
+		b.WriteString(queueLine(d) + "\n")
+	}
+	writeText(w, http.StatusOK, b.String())
+}
+
+// assignTodos gives todos to a task: todo=<id or handle>, repeated. A handle
+// is looked up in the scope the request names, else in the task's own.
+func (s *Server) assignTodos(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.taskRef(w, r)
+	if !ok {
+		return
+	}
+	sc, _, _, ok := s.scope(w, r)
+	if !ok {
+		return
+	}
+	if sc.ProjectID == "" && sc.TaskID == "" {
+		sc.ProjectID, sc.TaskID = t.ProjectID, t.ID
+	}
+	var ids []int64
+	for _, ref := range r.Form["todo"] {
+		if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
+			ids = append(ids, id)
+			continue
+		}
+		d, err := s.store.ResolveTodo(r.Context(), sc, ref, 0)
+		if err != nil {
+			fail(w, err, "todo with id '"+ref+"'")
+			return
+		}
+		ids = append(ids, d.ID)
+	}
+	todos, err := s.store.AssignTodos(r.Context(), t.ID, ids)
+	if err != nil {
+		fail(w, err, "todo")
+		return
+	}
+	if wantsJSON(r) {
+		writeJSON(w, map[string]any{"api_version": apiVersion, "todos": todos})
+		return
+	}
+	var b strings.Builder
+	for _, d := range todos {
+		b.WriteString(d.Handle + "\n")
+	}
+	writeText(w, http.StatusOK, b.String())
 }
 
 // docScope reads a document address: within a project, tasks/<task>/<path>

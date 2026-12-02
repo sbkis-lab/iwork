@@ -50,12 +50,21 @@ func (s *Store) View(ctx context.Context, projectID, name string) (string, error
 	switch name {
 	case "LOG.md":
 		fmt.Fprintf(&b, "# Log — %s\n\n", p.Name)
-		es, err := s.Log(ctx, LogFilter{ProjectID: p.ID, Asc: true})
+		// Every entry, so an export keeps what was revoked or replaced too,
+		// struck through as the panel shows it.
+		es, err := s.Log(ctx, LogFilter{ProjectID: p.ID, Asc: true, Status: "all"})
 		if err != nil {
 			return "", err
 		}
 		for _, e := range es {
-			fmt.Fprintf(&b, "- %s  %s  %s: %s\n", localStamp(e.At), unknownTask(e.TaskName), e.Kind, e.Text)
+			text := e.Text
+			switch e.Status {
+			case "revoked":
+				text = fmt.Sprintf("~~%s~~ (%s revoked %s%s)", text, e.Ref(), localStamp(e.StatusAt), prefixed(": ", e.StatusReason))
+			case "superseded":
+				text = fmt.Sprintf("~~%s~~ (%s replaced by d%d %s)", text, e.Ref(), e.ReplacedBy, localStamp(e.StatusAt))
+			}
+			fmt.Fprintf(&b, "- %s  %s  %s: %s\n", localStamp(e.At), unknownTask(e.TaskName), e.Kind, text)
 		}
 	case "TODO.md":
 		fmt.Fprintf(&b, "# Todo — %s\n\n", p.Name)
@@ -125,6 +134,13 @@ func (s *Store) View(ctx context.Context, projectID, name string) (string, error
 		return "", ErrNotFound
 	}
 	return b.String(), nil
+}
+
+func prefixed(prefix, s string) string {
+	if s == "" {
+		return ""
+	}
+	return prefix + s
 }
 
 func unknownTask(name string) string {

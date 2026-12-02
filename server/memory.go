@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -20,7 +21,18 @@ type LogEntry struct {
 	Kind        string `json:"kind"`
 	Text        string `json:"text"`
 	At          string `json:"at"`
+	// active, revoked or superseded; only active entries are shown to agents.
+	Status       string `json:"status"`
+	StatusAt     string `json:"status_at"`
+	StatusReason string `json:"status_reason"`
+	StatusBy     string `json:"status_by"`
+	ReplacedBy   int64  `json:"replaced_by"`
+	Replacement  string `json:"replacement"`
+	Replaces     int64  `json:"replaces"`
 }
+
+// Ref is how agents name an entry: d123.
+func (e LogEntry) Ref() string { return "d" + strconv.FormatInt(e.ID, 10) }
 
 type Todo struct {
 	ID          int64  `json:"id"`
@@ -36,6 +48,13 @@ type Todo struct {
 	CreatedAt   string `json:"created_at"`
 	ClosedAt    string `json:"closed_at"`
 	ClosedBy    string `json:"closed_by"`
+	// In the work queue since; empty when not queued.
+	QueuedAt             string `json:"queued_at"`
+	AssignedTaskID       string `json:"assigned_task_id"`
+	AssignedTaskName     string `json:"assigned_task"`
+	AssignedAt           string `json:"assigned_at"`
+	ReturnedFromTaskID   string `json:"returned_from_task_id"`
+	ReturnedFromTaskName string `json:"returned_from_task"`
 }
 
 // AmbiguousError lists the todos a handle prefix matched, for --nth.
@@ -61,28 +80,114 @@ func (s *Store) AppendLog(ctx context.Context, sc Scope, kind, text string) (Log
 	}
 	var id int64
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `INSERT INTO log_entries(project_id, task_id, session_id, server_id, kind, text, at) VALUES(?,?,?,?,?,?,?)`,
-			nullable(sc.ProjectID), nullable(sc.TaskID), nullable(sc.SessionID), nullable(s.Self), kind, text, s.at())
-		if err != nil {
+		var err error
+		if id, err = s.insertLog(ctx, tx, sc, kind, text); err != nil {
 			return err
 		}
-		id, _ = res.LastInsertId()
 		return s.change(ctx, tx, "log", sc.ProjectID, sc.TaskID)
 	})
 	if err != nil {
 		return LogEntry{}, err
 	}
+	return s.LogEntryByID(ctx, id)
+}
+
+func (s *Store) insertLog(ctx context.Context, tx *sql.Tx, sc Scope, kind, text string) (int64, error) {
+	res, err := tx.ExecContext(ctx, `INSERT INTO log_entries(project_id, task_id, session_id, server_id, kind, text, at) VALUES(?,?,?,?,?,?,?)`,
+		nullable(sc.ProjectID), nullable(sc.TaskID), nullable(sc.SessionID), nullable(s.Self), kind, text, s.at())
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) LogEntryByID(ctx context.Context, id int64) (LogEntry, error) {
 	es, err := s.queryLog(ctx, `WHERE e.id = ?`, id)
-	if err != nil || len(es) == 0 {
+	if err != nil {
 		return LogEntry{}, err
+	}
+	if len(es) == 0 {
+		return LogEntry{}, ErrNotFound
 	}
 	return es[0], nil
 }
 
+func inactiveError(e LogEntry) error {
+	if e.Status == "superseded" {
+		return conflictf("%s was already replaced by d%d; change that one instead", e.Ref(), e.ReplacedBy)
+	}
+	return conflictf("%s was already revoked on %s", e.Ref(), localStamp(e.StatusAt))
+}
+
+// RevokeLog withdraws an entry. It is kept, with why, by whom and when, but
+// agents are no longer shown it. by is a session id, or "operator".
+func (s *Store) RevokeLog(ctx context.Context, id int64, reason, by string) (LogEntry, error) {
+	e, err := s.LogEntryByID(ctx, id)
+	if err != nil {
+		return LogEntry{}, err
+	}
+	if e.Status != "active" {
+		return LogEntry{}, inactiveError(e)
+	}
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE log_entries SET status = 'revoked', status_at = ?, status_reason = ?, status_by = ?
+			WHERE id = ? AND status = 'active'`, s.at(), nullable(oneline(reason)), nullable(by), id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return conflictf("%s was changed meanwhile", e.Ref())
+		}
+		return s.change(ctx, tx, "log", e.ProjectID, e.TaskID)
+	})
+	if err != nil {
+		return LogEntry{}, err
+	}
+	return s.LogEntryByID(ctx, id)
+}
+
+// ReviseLog records text as a new entry of the same kind, in the same project
+// and task as the one it replaces, which is kept as superseded and points at
+// it. The new entry is written by sc's session; by is as for RevokeLog.
+func (s *Store) ReviseLog(ctx context.Context, id int64, text, by string, sc Scope) (LogEntry, error) {
+	if text = oneline(text); text == "" {
+		return LogEntry{}, invalidf("nothing to log")
+	}
+	old, err := s.LogEntryByID(ctx, id)
+	if err != nil {
+		return LogEntry{}, err
+	}
+	if old.Status != "active" {
+		return LogEntry{}, inactiveError(old)
+	}
+	var newID int64
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		if newID, err = s.insertLog(ctx, tx, Scope{ProjectID: old.ProjectID, TaskID: old.TaskID, SessionID: sc.SessionID}, old.Kind, text); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE log_entries SET status = 'superseded', status_at = ?, status_by = ?, replaced_by = ?
+			WHERE id = ? AND status = 'active'`, s.at(), nullable(by), newID, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return conflictf("%s was changed meanwhile", old.Ref())
+		}
+		return s.change(ctx, tx, "log", old.ProjectID, old.TaskID)
+	})
+	if err != nil {
+		return LogEntry{}, err
+	}
+	return s.LogEntryByID(ctx, newID)
+}
+
 const logSelect = `SELECT e.id, coalesce(e.project_id, ''), coalesce(p.name, ''), coalesce(e.task_id, ''), coalesce(t.name, ''),
-	coalesce(sv.name, ''), coalesce(e.session_id, ''), e.kind, e.text, e.at
+	coalesce(sv.name, ''), coalesce(e.session_id, ''), e.kind, e.text, e.at, e.status, coalesce(e.status_at, ''),
+	coalesce(e.status_reason, ''), coalesce(e.status_by, ''), coalesce(e.replaced_by, 0), coalesce(r.text, ''),
+	coalesce((SELECT o.id FROM log_entries o WHERE o.replaced_by = e.id LIMIT 1), 0)
 	FROM log_entries e LEFT JOIN projects p ON p.id = e.project_id LEFT JOIN tasks t ON t.id = e.task_id
-	LEFT JOIN servers sv ON sv.id = e.server_id `
+	LEFT JOIN servers sv ON sv.id = e.server_id LEFT JOIN log_entries r ON r.id = e.replaced_by `
 
 func (s *Store) queryLog(ctx context.Context, where string, args ...any) ([]LogEntry, error) {
 	rows, err := s.db.QueryContext(ctx, logSelect+where, args...)
@@ -93,7 +198,8 @@ func (s *Store) queryLog(ctx context.Context, where string, args ...any) ([]LogE
 	var out []LogEntry
 	for rows.Next() {
 		var e LogEntry
-		if err := rows.Scan(&e.ID, &e.ProjectID, &e.ProjectName, &e.TaskID, &e.TaskName, &e.ServerName, &e.SessionID, &e.Kind, &e.Text, &e.At); err != nil {
+		if err := rows.Scan(&e.ID, &e.ProjectID, &e.ProjectName, &e.TaskID, &e.TaskName, &e.ServerName, &e.SessionID, &e.Kind, &e.Text, &e.At,
+			&e.Status, &e.StatusAt, &e.StatusReason, &e.StatusBy, &e.ReplacedBy, &e.Replacement, &e.Replaces); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -109,6 +215,9 @@ type LogFilter struct {
 	Limit     int
 	Before    int64
 	Asc       bool
+	// Empty means active entries only, what agents see; "all" adds revoked and
+	// superseded ones; any one status picks just those.
+	Status string
 }
 
 func (s *Store) Log(ctx context.Context, f LogFilter) ([]LogEntry, error) {
@@ -133,6 +242,16 @@ func (s *Store) Log(ctx context.Context, f LogFilter) ([]LogEntry, error) {
 	if f.Before > 0 {
 		where = append(where, "e.id < ?")
 		args = append(args, f.Before)
+	}
+	switch f.Status {
+	case "":
+		where = append(where, "e.status = 'active'")
+	case "all":
+	case "active", "revoked", "superseded":
+		where = append(where, "e.status = ?")
+		args = append(args, f.Status)
+	default:
+		return nil, invalidf("status is active, revoked, superseded or all")
 	}
 	order := " ORDER BY e.id DESC"
 	if f.Asc {
@@ -213,10 +332,13 @@ func (s *Store) AddTodo(ctx context.Context, sc Scope, text string) (Todo, error
 }
 
 const todoSelect = `SELECT d.id, d.handle, coalesce(d.project_id, ''), coalesce(p.name, ''), coalesce(d.task_id, ''), coalesce(t.name, ''),
-	coalesce(sv.name, ''), d.text, d.status, coalesce(old.handle, ''), d.created_at, coalesce(d.closed_at, ''), coalesce(ct.name, '')
+	coalesce(sv.name, ''), d.text, d.status, coalesce(old.handle, ''), d.created_at, coalesce(d.closed_at, ''), coalesce(ct.name, ''),
+	coalesce(d.queued_at, ''), coalesce(d.assigned_task_id, ''), coalesce(ast.name, ''), coalesce(d.assigned_at, ''),
+	coalesce(d.returned_from_task_id, ''), coalesce(rft.name, '')
 	FROM todos d LEFT JOIN projects p ON p.id = d.project_id LEFT JOIN tasks t ON t.id = d.task_id
 	LEFT JOIN servers sv ON sv.id = d.server_id LEFT JOIN todos old ON old.id = d.supersedes
-	LEFT JOIN tasks ct ON ct.id = d.closed_by_task `
+	LEFT JOIN tasks ct ON ct.id = d.closed_by_task LEFT JOIN tasks ast ON ast.id = d.assigned_task_id
+	LEFT JOIN tasks rft ON rft.id = d.returned_from_task_id `
 
 func (s *Store) queryTodos(ctx context.Context, where string, args ...any) ([]Todo, error) {
 	rows, err := s.db.QueryContext(ctx, todoSelect+where, args...)
@@ -228,7 +350,8 @@ func (s *Store) queryTodos(ctx context.Context, where string, args ...any) ([]To
 	for rows.Next() {
 		var d Todo
 		if err := rows.Scan(&d.ID, &d.Handle, &d.ProjectID, &d.ProjectName, &d.TaskID, &d.TaskName, &d.ServerName, &d.Text, &d.Status,
-			&d.Supersedes, &d.CreatedAt, &d.ClosedAt, &d.ClosedBy); err != nil {
+			&d.Supersedes, &d.CreatedAt, &d.ClosedAt, &d.ClosedBy, &d.QueuedAt, &d.AssignedTaskID, &d.AssignedTaskName, &d.AssignedAt,
+			&d.ReturnedFromTaskID, &d.ReturnedFromTaskName); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -237,11 +360,12 @@ func (s *Store) queryTodos(ctx context.Context, where string, args ...any) ([]To
 }
 
 type TodoFilter struct {
-	ProjectID string
-	TaskID    string
-	Status    string
-	Query     string
-	Asc       bool
+	ProjectID      string
+	TaskID         string
+	AssignedTaskID string
+	Status         string
+	Query          string
+	Asc            bool
 }
 
 func (s *Store) Todos(ctx context.Context, f TodoFilter) ([]Todo, error) {
@@ -254,6 +378,10 @@ func (s *Store) Todos(ctx context.Context, f TodoFilter) ([]Todo, error) {
 	if f.TaskID != "" {
 		where = append(where, "d.task_id = ?")
 		args = append(args, f.TaskID)
+	}
+	if f.AssignedTaskID != "" {
+		where = append(where, "d.assigned_task_id = ?")
+		args = append(args, f.AssignedTaskID)
 	}
 	switch f.Status {
 	case "open", "done", "dropped":
@@ -273,10 +401,34 @@ func (s *Store) Todos(ctx context.Context, f TodoFilter) ([]Todo, error) {
 	return s.queryTodos(ctx, "WHERE "+strings.Join(where, " AND ")+order, args...)
 }
 
-// SetTodoStatus closes (or reopens) a todo by handle: an exact handle first,
-// then handles it is a prefix of; several matches need nth (1-based), in the
-// order they were captured.
+// SetTodoStatus closes (or reopens) a todo by handle (see ResolveTodo).
 func (s *Store) SetTodoStatus(ctx context.Context, sc Scope, handle, status string, nth int) (Todo, error) {
+	switch status {
+	case "open", "done", "dropped":
+	default:
+		return Todo{}, invalidf("status is open, done or dropped")
+	}
+	target, err := s.ResolveTodo(ctx, sc, handle, nth)
+	if err != nil {
+		return Todo{}, err
+	}
+	return s.setTodoStatus(ctx, target, status, sc.SessionID, sc.TaskID)
+}
+
+// todoLookupWhere is where a handle an agent gives is looked for: its scope's
+// todos, and those assigned to its task, which may come from any project.
+func todoLookupWhere(sc Scope) (string, []any) {
+	where, args := todoScopeWhere(sc)
+	if sc.TaskID == "" {
+		return where, args
+	}
+	return "((" + where + ") OR d.assigned_task_id = ?)", append(args, sc.TaskID)
+}
+
+// ResolveTodo finds a todo by handle: an exact handle first, then handles it
+// is a prefix of; several matches need nth (1-based), in the order they were
+// captured.
+func (s *Store) ResolveTodo(ctx context.Context, sc Scope, handle string, nth int) (Todo, error) {
 	if err := sc.valid(); err != nil {
 		return Todo{}, err
 	}
@@ -284,12 +436,7 @@ func (s *Store) SetTodoStatus(ctx context.Context, sc Scope, handle, status stri
 	if !handleRe.MatchString(handle) {
 		return Todo{}, invalidf("'%s' is not a todo id (expected something like t1a2f9c04)", handle)
 	}
-	switch status {
-	case "open", "done", "dropped":
-	default:
-		return Todo{}, invalidf("status is open, done or dropped")
-	}
-	scope, args := todoScopeWhere(sc)
+	scope, args := todoLookupWhere(sc)
 	matches, err := s.queryTodos(ctx, `WHERE d.handle = ? AND `+scope+` ORDER BY d.id`, append([]any{handle}, args...)...)
 	if err != nil {
 		return Todo{}, err
@@ -316,7 +463,18 @@ func (s *Store) SetTodoStatus(ctx context.Context, sc Scope, handle, status stri
 	default:
 		target = matches[0]
 	}
-	return s.setTodoStatus(ctx, target, status, sc.SessionID, sc.TaskID)
+	return target, nil
+}
+
+func (s *Store) TodoByID(ctx context.Context, id int64) (Todo, error) {
+	ts, err := s.queryTodos(ctx, `WHERE d.id = ?`, id)
+	if err != nil {
+		return Todo{}, err
+	}
+	if len(ts) == 0 {
+		return Todo{}, ErrNotFound
+	}
+	return ts[0], nil
 }
 
 // setTodoStatus records who closed the todo: the session and the task it was
@@ -331,14 +489,152 @@ func (s *Store) setTodoStatus(ctx context.Context, target Todo, status, sessionI
 			status, closedAt, bySession, byTask, target.ID); err != nil {
 			return err
 		}
+		// A closed todo leaves the queue but keeps the task it was assigned to.
+		// Reopened after that task closed, it goes back to the queue, as it
+		// would have had it been open when the task closed.
+		q, args := `UPDATE todos SET queued_at = NULL, returned_from_task_id = NULL WHERE id = ?`, []any{target.ID}
+		if status == "open" {
+			q, args = `UPDATE todos SET queued_at = ?, returned_from_task_id = assigned_task_id, assigned_task_id = NULL, assigned_at = NULL
+				WHERE id = ? AND assigned_task_id IN (SELECT id FROM tasks WHERE status = 'closed')`, []any{s.at(), target.ID}
+		}
+		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+			return err
+		}
 		return s.change(ctx, tx, "todo", target.ProjectID, target.TaskID)
 	})
 	if err != nil {
 		return Todo{}, err
 	}
-	ts, err := s.queryTodos(ctx, `WHERE d.id = ?`, target.ID)
-	if err != nil || len(ts) == 0 {
+	return s.TodoByID(ctx, target.ID)
+}
+
+func (s *Store) QueueTodo(ctx context.Context, sc Scope, handle string, nth int) (Todo, error) {
+	t, err := s.ResolveTodo(ctx, sc, handle, nth)
+	if err != nil {
 		return Todo{}, err
 	}
-	return ts[0], nil
+	return s.SetTodoQueued(ctx, t.ID, true)
+}
+
+func (s *Store) UnqueueTodo(ctx context.Context, sc Scope, handle string, nth int) (Todo, error) {
+	t, err := s.ResolveTodo(ctx, sc, handle, nth)
+	if err != nil {
+		return Todo{}, err
+	}
+	return s.SetTodoQueued(ctx, t.ID, false)
+}
+
+// SetTodoQueued puts an open todo in the work queue or takes it out. Queuing
+// one assigned to a task takes it back from that task; unqueuing ends an
+// assignment too, leaving a plain open todo.
+func (s *Store) SetTodoQueued(ctx context.Context, id int64, queued bool) (Todo, error) {
+	t, err := s.TodoByID(ctx, id)
+	if err != nil {
+		return Todo{}, err
+	}
+	if t.Status != "open" {
+		if queued {
+			return Todo{}, invalidf("%s is %s; only an open todo can be queued", t.Handle, t.Status)
+		}
+		return t, nil
+	}
+	var q string
+	var args []any
+	switch {
+	case queued && t.AssignedTaskID != "":
+		q, args = `UPDATE todos SET queued_at = ?, returned_from_task_id = assigned_task_id, assigned_task_id = NULL, assigned_at = NULL WHERE id = ?`, []any{s.at(), id}
+	case queued:
+		q, args = `UPDATE todos SET queued_at = coalesce(queued_at, ?) WHERE id = ?`, []any{s.at(), id}
+	default:
+		q, args = `UPDATE todos SET queued_at = NULL, assigned_task_id = NULL, assigned_at = NULL, returned_from_task_id = NULL WHERE id = ?`, []any{id}
+	}
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+			return err
+		}
+		return s.change(ctx, tx, "todo", t.ProjectID, t.TaskID)
+	})
+	if err != nil {
+		return Todo{}, err
+	}
+	return s.TodoByID(ctx, id)
+}
+
+type QueueFilter struct {
+	ProjectID string
+	// A task outside any project: its own todos.
+	TaskID string
+	// Also the open todos assigned to a task, after the queued ones.
+	WithAssigned bool
+}
+
+// Queue is the work queue: open todos waiting for a task, oldest first.
+func (s *Store) Queue(ctx context.Context, f QueueFilter) ([]Todo, error) {
+	where := []string{"d.status = 'open'", "d.queued_at IS NOT NULL"}
+	var args []any
+	if f.WithAssigned {
+		where[1] = "(d.queued_at IS NOT NULL OR d.assigned_task_id IS NOT NULL)"
+	}
+	switch {
+	case f.ProjectID != "":
+		where = append(where, "d.project_id = ?")
+		args = append(args, f.ProjectID)
+	case f.TaskID != "":
+		where = append(where, "d.task_id = ? AND d.project_id IS NULL")
+		args = append(args, f.TaskID)
+	}
+	return s.queryTodos(ctx, "WHERE "+strings.Join(where, " AND ")+
+		" ORDER BY d.assigned_task_id IS NOT NULL, coalesce(d.queued_at, d.assigned_at), d.id", args...)
+}
+
+// AssignTodos gives open todos to a live task to work through. They leave the
+// queue, and go back to it if the task closes with them still open.
+func (s *Store) AssignTodos(ctx context.Context, taskID string, ids []int64) ([]Todo, error) {
+	if len(ids) == 0 {
+		return nil, invalidf("name the todos to assign")
+	}
+	task, err := s.openTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	var todos []Todo
+	for _, id := range ids {
+		d, err := s.TodoByID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if d.Status != "open" {
+			return nil, invalidf("%s is %s; only open todos can be assigned", d.Handle, d.Status)
+		}
+		todos = append(todos, d)
+	}
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		now := s.at()
+		for _, d := range todos {
+			res, err := tx.ExecContext(ctx, `UPDATE todos SET assigned_task_id = ?, assigned_at = ?, queued_at = NULL, returned_from_task_id = NULL
+				WHERE id = ? AND status = 'open'`, task.ID, now, d.ID)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return conflictf("%s was closed meanwhile", d.Handle)
+			}
+			if err := s.change(ctx, tx, "todo", d.ProjectID, d.TaskID); err != nil {
+				return err
+			}
+		}
+		return s.change(ctx, tx, "task", task.ProjectID, task.ID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Todo, 0, len(todos))
+	for _, d := range todos {
+		d, err := s.TodoByID(ctx, d.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, nil
 }

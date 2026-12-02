@@ -313,7 +313,7 @@ func verifyEntries(ctx context.Context, s *Store, p Project, dir string, add fun
 	if err != nil {
 		return err
 	}
-	entries, err := s.Log(ctx, LogFilter{ProjectID: p.ID, Asc: true})
+	entries, err := s.Log(ctx, LogFilter{ProjectID: p.ID, Asc: true, Status: "all"})
 	if err != nil {
 		return err
 	}

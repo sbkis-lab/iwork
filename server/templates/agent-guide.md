@@ -51,6 +51,7 @@ may be the start of one, and case and accents are ignored.
 | You chose between approaches | `iwork decided "chose X over Y because Z"` |
 | Something needs doing, but not in this change | `iwork todo "..."`, then move on |
 | A todo is done, or no longer wanted | `iwork done <id>` / `iwork drop <id>` |
+| A decision no longer holds | `iwork decided --replaces d12 "..."`, or `iwork revoke d12 "why"` |
 | You shipped something a PR URL does not explain | `iwork log --shipped "..."` |
 | You found something out | `iwork report -f findings.md` |
 | Anything else worth keeping | `iwork doc put notes/<name>.md -f file.md` (`-f -` reads stdin) |
@@ -59,6 +60,13 @@ Each is one entry, safe while sibling tasks record too. Entries are single
 lines of at most 800 characters. A PR URL is logged for you when `gh pr create`
 runs. When nothing is worth keeping, record nothing: a padded log is worse
 than a short one.
+
+Decisions carry an id in `iwork context` (`d12`). Replacing or revoking one
+keeps it, struck through, and stops agents being shown it; the context lists
+what was revised in the last week. Todos under **Todos assigned to this task**
+were given to you from the work queue: close each with `iwork done <id>` when it
+is finished, or `iwork drop <id>`. Any that are still open when the task closes
+go back to the queue.
 
 A document is replaced whole and the server keeps the earlier version, so do
 not use one for something several agents add to; that is what the log is for.
@@ -73,6 +81,8 @@ iwork <branch> -r <repos> [--from <task|branch>] --brief brief.md
                              # a task in this project, its brief stored before its
                              # agent starts; the agent reads it with 'iwork brief'
 iwork list                   # every task here, with its agent's state
+iwork queue [<todo-id>...]   # the work queue, or add open todos to it;
+                             # the operator assigns them to tasks
 iwork handoff -f handoff.md  # hand over to the next master session
 iwork cull <task>...         # tear down tasks git can give back
 ```

@@ -392,6 +392,32 @@ Ids are 32-bit, so a collision is not something you should meet. If one ever
 happens, `done`/`drop` list the candidates and take `--nth <n>` rather than
 refusing.
 
+Decisions carry an id (`d12`) wherever agents see them. One that no longer
+holds is changed or withdrawn, never deleted:
+
+```bash
+iwork decided --replaces d12 "keyset pagination; cursors broke on deletes"
+iwork revoke d12 "the gateway retries for us"
+```
+
+The old entry is kept, struck through in the panel and in `LOG.md`, with who
+did it, when and why, and agents are no longer shown it. `iwork context` lists
+what was revoked or replaced in the last seven days, so an agent that read the
+old decision sees that the ground has shifted.
+
+Todos also feed one work queue, across projects:
+
+```bash
+iwork queue                # this project's queue, and what tasks are working on
+iwork queue t7dc4 t91ab    # add open todos to it, an agent's or your own
+iwork unqueue t7dc4
+iwork queue -a             # every project's
+```
+
+Queued todos are assigned to a task from the panel (`POST /api/tasks/<task>/todos`).
+Its context lists them under "Todos assigned to this task", and those still open
+when the task closes go back to the queue, marked as back from it.
+
 ### What happens without you asking
 
 Instructions in `CLAUDE.md` only fire if the agent decides to act on them, and
