@@ -301,6 +301,12 @@ form.queue-add input.after { flex: 0 1 130px; min-width: 90px; }
 ul.prs { list-style: none; padding: 0; margin: 0; }
 .prs li { display: flex; align-items: baseline; gap: 5px; padding: 3px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; white-space: nowrap; min-width: 0; }
 .prs li:last-child { border-bottom: 0; }
+.repos { list-style: none; margin: 0; padding: 0; }
+.repos > li { padding: 5px 0; border-bottom: 1px solid var(--line); }
+.repos > li:last-child { border-bottom: 0; }
+.repos .repo-line { display: flex; align-items: baseline; gap: 6px; font-size: 13px; min-width: 0; }
+.repos .repo-line code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repos .prs { margin: 2px 0 0 10px; }
 .prs li > * { flex: none; }
 .prs .prref { font-family: var(--mono); font-size: 12px; }
 .prs .prtitle { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

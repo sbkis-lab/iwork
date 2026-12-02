@@ -9,9 +9,8 @@
       {{if eq $t.Status "active"}}<span class="badge live">live</span>{{else}}<span class="badge">{{$t.CloseReason}}</span>{{end}}
       {{template "state" .State}}
     </div>
-    <p class="meta-line">{{with branch $t}}<code>{{.}}</code> · {{end}}<span title="{{range $t.Repos}}{{.Repo}}:{{.Branch}} {{end}}">{{range $i, $r := $t.Repos}}{{if $i}}, {{end}}{{$r.Repo}}{{if ne $r.Branch $t.Branch}}<span class="muted">:{{$r.Branch}}</span>{{end}}{{end}}</span>
-      {{with $t.Base}} · <span class="muted">stacked on <code>{{.}}</code></span>{{end}}
-      <span class="muted"> · opened {{ago $t.CreatedAt}}{{if $t.ClosedAt}} · closed {{ago $t.ClosedAt}}{{end}}{{with $t.Location}} · {{if multi}}on {{.ServerName}}{{if not .Online}} (offline){{end}} {{end}}<code title="{{.Path}}">{{.Path}}</code>{{end}}{{if multi}} · created on {{$t.CreatedOnName}}{{end}}</span></p>
+    <p class="meta-line">{{with branch $t}}<code>{{.}}</code> · {{end}}{{with $t.Base}}<span class="muted">stacked on <code>{{.}}</code> · </span>{{end}}
+      <span class="muted">opened {{ago $t.CreatedAt}}{{if $t.ClosedAt}} · closed {{ago $t.ClosedAt}}{{end}}{{with $t.Location}} · {{if multi}}on {{.ServerName}}{{if not .Online}} (offline){{end}} {{end}}<code title="{{.Path}}">{{.Path}}</code>{{end}}{{if multi}} · created on {{$t.CreatedOnName}}{{end}}</span></p>
   </div>
 </div>
 
@@ -32,17 +31,18 @@
   {{if .Report}}<details class="panel prose" id="report" open><summary><h2>Report</h2></summary>{{md .Report}}</details>{{end}}
 </div>
 <aside class="col-side">
-  {{if .PRs}}
-  <section class="panel" id="prs">
-    <div class="head"><h2>Pull requests <span class="count">{{len .PRs}}</span></h2></div>
-    <ul class="prs">{{range .PRs}}<li>{{template "prref" .}} {{template "prstate" .}} <span class="prtitle" title="{{.Title}}">{{.Title}}</span><span class="muted small" title="Linked {{.LinkedAt}}">{{.LinkedBy}}</span></li>{{end}}</ul>
-  </section>
-  {{end}}
   <section class="panel">
     <div class="head"><h2>Agents</h2></div>
     <ul class="list">{{range .Agents}}{{$i := .Info}}<li>{{template "state" .State}} <span class="muted" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span> {{.Role}}{{if .Pane}} <span class="muted">· pane {{.Pane}}</span>{{end}}{{if multi}} <span class="muted">· {{.ServerName}}</span>{{end}}{{if .Unknown}} <span class="warn">machine not reporting</span>{{end}}
       {{with $i.Line}}<div class="agent-meta muted">{{.}}{{with $i.Version}} · {{$i.Product}} {{.}}{{end}}{{with $i.Permission}} · {{.}} mode{{end}}</div>{{end}}
       {{template "subagents" $i.Subagents}}</li>{{else}}<li class="muted">No live session.</li>{{end}}</ul>
+  </section>
+  <section class="panel" id="repos">
+    <div class="head"><h2>Repositories <span class="count">{{len .Repos}}</span></h2></div>
+    <ul class="repos">{{range .Repos}}<li><div class="repo-line"><strong>{{.Repo}}</strong>{{with .Branch}} <code class="muted" title="{{.}}">{{.}}</code>{{end}}{{if not .PRs}} <span class="muted small">no PR yet</span>{{end}}</div>
+      {{with .PRs}}<ul class="prs">{{range .}}<li>{{template "prref" .}} {{template "prstate" .}} <span class="prtitle" title="{{.Title}}">{{.Title}}</span></li>{{end}}</ul>{{end}}</li>{{end}}</ul>
+    {{if .OtherPRs}}<h3>Other pull requests</h3>
+    <ul class="prs">{{range .OtherPRs}}<li>{{template "prref" .}} {{template "prstate" .}} <span class="prtitle" title="{{.Title}}">{{.Title}}</span></li>{{end}}</ul>{{end}}
   </section>
   <section class="panel">
     <div class="head"><h2>Documents <span class="count">{{len .Docs}}</span></h2></div>
