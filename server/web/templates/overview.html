@@ -3,12 +3,16 @@
 <section class="panel needs{{if .NeedsCount}} on{{end}}">
   <div class="head"><h2>Needs you{{with .NeedsCount}} <span class="count">{{.}}</span>{{end}}</h2></div>
   {{if .Waiting}}{{template "agents" .Waiting}}{{end}}
-  {{if or .NeedTools .Decide}}<ul class="rows">{{template "toolneeds" .NeedTools}}{{range .Decide}}{{template "todo" .}}{{end}}</ul>{{end}}
+  {{if .NeedTools}}<ul class="rows">{{template "toolneeds" .NeedTools}}</ul>{{end}}
+  {{if .Decide}}<details class="decisions" id="decisions-waiting"{{if le (len .Decide) 5}} open{{end}}>
+    <summary>{{template "selall" "todo"}}<span>Decisions waiting for you ({{len .Decide}})</span></summary>
+    <ul class="rows">{{range .Decide}}{{template "todo" .}}{{end}}</ul>
+  </details>{{end}}
   {{if not .NeedsCount}}<p class="quiet-line">Nothing is waiting on you.</p>{{end}}
 </section>
 {{if .Ready}}
 <section class="panel ready-band">
-  <div class="head"><h2>Ready follow-ups <span class="count">{{len .Ready}}</span></h2><span class="muted small">what they waited for happened</span></div>
+  <div class="head"><h2>{{template "selall" "todo"}}Ready follow-ups <span class="count">{{len .Ready}}</span></h2><span class="muted small">what they waited for happened</span></div>
   <ul class="rows">{{range .Ready}}{{template "todo" .}}{{end}}</ul>
 </section>
 {{end}}
@@ -22,7 +26,7 @@
 {{end}}
 
 <section class="panel queue" id="queue">
-  <div class="head"><h2>Work queue <span class="count">{{.QueueCount}}</span></h2>{{template "queueadd" .}}</div>
+  <div class="head"><h2>{{if .Queue}}{{template "selall" "todo"}}{{end}}Work queue <span class="count">{{.QueueCount}}</span></h2>{{template "queueadd" .}}</div>
   {{if .Queue}}
   <form method="get" action="/new">
     {{range .Queue}}<h3><a href="{{.Link}}">{{.Name}}</a> <span class="count">{{len .Todos}}</span></h3>
@@ -39,11 +43,11 @@
 
 <div class="split">
   <section class="panel">
-    <div class="head"><h2>Latest decisions</h2><a class="small" href="?{{if not .Revised}}revised=1{{end}}">{{if .Revised}}hide revised{{else}}include revised{{end}}</a></div>
+    <div class="head"><h2>{{template "selall" "entry"}}Latest decisions</h2><a class="small" href="?{{if not .Revised}}revised=1{{end}}">{{if .Revised}}hide revised{{else}}include revised{{end}}</a></div>
     <ul class="rows">{{range .Decisions}}{{template "entry" .}}{{else}}<li class="quiet-line">No decisions yet.</li>{{end}}</ul>
   </section>
   <section class="panel">
-    <div class="head"><h2>Latest todos</h2><a class="small" href="/todos">every open todo</a></div>
+    <div class="head"><h2>{{template "selall" "todo"}}Latest todos</h2><a class="small" href="/todos">every open todo</a></div>
     <ul class="rows">{{range .Todos}}{{template "todo" .}}{{else}}<li class="quiet-line">Nothing open.</li>{{end}}</ul>
   </section>
 </div>

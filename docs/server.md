@@ -161,6 +161,13 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   documents, agents, past tasks, and the master's Claude memory.
 - **Task.** Its id, project, where it was created and where it lives, its
   brief, report, log, todos, documents, agents, history, and its Claude memory.
+- **Rows.** Every todo has a tick (decisions too, for revoke); shift-click
+  ticks a range and a list's header box ticks the list. A bar at the bottom
+  applies done, drop, queue, unqueue, reopen, a kind, a gate, or one revoke
+  reason to the whole selection in one transaction (`POST /todos/bulk`,
+  `POST /log/bulk`); items that cannot take it are named and the rest go
+  through. Row buttons post in the background and the page redraws in place;
+  without the script they are plain forms.
 - **Documents.** Markdown is rendered with raw HTML dropped. HTML runs in a
   sandboxed frame, and images are shown. Text can be edited, and every earlier
   version is kept.

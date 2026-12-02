@@ -22,6 +22,7 @@
   <details class="panel" id="log"{{if .LogOpen}} open{{end}}>
     <summary><h2>Log</h2></summary>
     <form class="filters" method="get" action="#log">
+      {{template "selall" "entry"}}
       <select name="kind" aria-label="Kind">
         <option value="">every kind</option>
         {{range (list "decision" "note" "shipped" "checkpoint")}}<option{{if eq2 . $.Filter.Kind}} selected{{end}}>{{.}}</option>{{end}}
@@ -39,13 +40,16 @@
   <section class="panel needs{{if or .Waiting .Decide}} on{{end}}">
     <div class="head"><h2>Needs you{{with .NeedsCount}} <span class="count">{{.}}</span>{{end}}</h2></div>
     {{if .Waiting}}<ul class="list">{{range .Waiting}}<li title="{{.Last.Text}}">{{if eq .Role "master"}}<a href="/p/{{.ProjectID}}"><strong>master</strong></a>{{else}}<a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{end}} <span class="muted">waiting {{dur .StateAt}}</span></li>{{end}}</ul>{{end}}
-    {{if .Decide}}<ul class="rows">{{range .Decide}}{{template "todo-here" .}}{{end}}</ul>{{end}}
+    {{if .Decide}}<details class="decisions" id="decisions-waiting"{{if le (len .Decide) 5}} open{{end}}>
+      <summary>{{template "selall" "todo"}}<span>Decisions waiting for you ({{len .Decide}})</span></summary>
+      <ul class="rows">{{range .Decide}}{{template "todo-here" .}}{{end}}</ul>
+    </details>{{end}}
     {{if not (or .Waiting .Decide)}}<p class="quiet-line">Nothing here is waiting on you.</p>{{end}}
   </section>
 
   {{if .Ready}}
   <section class="panel ready-band">
-    <div class="head"><h2>Ready follow-ups <span class="count">{{len .Ready}}</span></h2></div>
+    <div class="head"><h2>{{template "selall" "todo"}}Ready follow-ups <span class="count">{{len .Ready}}</span></h2></div>
     <ul class="rows">{{range .Ready}}{{template "todo-here" .}}{{end}}</ul>
   </section>
   {{end}}
@@ -58,7 +62,7 @@
   {{end}}
 
   <section class="panel queue" id="queue">
-    <div class="head"><h2>Work queue <span class="count">{{.QueueCount}}</span></h2><a class="small" href="?unqueued={{if not .Unqueued}}1{{end}}&revised={{if .Revised}}1{{end}}">{{if .Unqueued}}queued only{{else}}with open todos{{end}}</a></div>
+    <div class="head"><h2>{{if .Queue}}{{template "selall" "todo"}}{{end}}Work queue <span class="count">{{.QueueCount}}</span></h2><a class="small" href="?unqueued={{if not .Unqueued}}1{{end}}&revised={{if .Revised}}1{{end}}">{{if .Unqueued}}queued only{{else}}with open todos{{end}}</a></div>
     {{if .Queue}}
     <form method="get" action="/new">
       <ul class="rows">{{range .Queue}}{{template "queuerow" .}}{{end}}</ul>
@@ -69,17 +73,17 @@
   </section>
 
   <section class="panel">
-    <div class="head"><h2>Decisions</h2><span class="small"><a href="?revised={{if not .Revised}}1{{end}}&unqueued={{if .Unqueued}}1{{end}}">{{if .Revised}}hide revised{{else}}include revised{{end}}</a> · <a href="?kind=decision#log">log</a></span></div>
+    <div class="head"><h2>{{template "selall" "entry"}}Decisions</h2><span class="small"><a href="?revised={{if not .Revised}}1{{end}}&unqueued={{if .Unqueued}}1{{end}}">{{if .Revised}}hide revised{{else}}include revised{{end}}</a> · <a href="?kind=decision#log">log</a></span></div>
     <ul class="rows">{{range .Decisions}}{{template "entry-here" .}}{{else}}<li class="quiet-line">No decisions yet.</li>{{end}}</ul>
   </section>
 
   <section class="panel" id="todos">
-    <div class="head"><h2>Open todos <span class="count">{{.TodoCount}}</span></h2><span class="small">{{if gt .TodoCount (len .Todos)}}<a href="/todos?project={{$p.ID}}{{with .TKind}}&kind={{.}}{{end}}">all</a> · {{end}}<a href="/todos?project={{$p.ID}}&status=closed">closed</a></span></div>
+    <div class="head"><h2>{{template "selall" "todo"}}Open todos <span class="count">{{.TodoCount}}</span></h2><span class="small">{{if gt .TodoCount (len .Todos)}}<a href="/todos?project={{$p.ID}}{{with .TKind}}&kind={{.}}{{end}}">all</a> · {{end}}<a href="/todos?project={{$p.ID}}&status=closed">closed</a></span></div>
     <div class="kindfilter">{{$tk := .TKind}}<a href="?#todos" class="tk tk-all{{if not $tk}} on{{end}}">all</a>{{range kinds}}<a href="?tkind={{.}}#todos" class="tk tk-{{.}}{{if eq2 . $tk}} on{{end}}">{{.}}</a>{{end}}<a href="?tkind=unsorted#todos" class="tk tk-none{{if eq2 "unsorted" $tk}} on{{end}}">unsorted</a></div>
     <ul class="rows">{{range .Todos}}{{template "todo-here" .}}{{else}}<li class="quiet-line">Nothing open{{with .TKind}} of that kind{{end}}.</li>{{end}}</ul>
     {{if .WaitingOn}}
     <details id="waiting-on"><summary>Waiting on something <span class="count">{{.WaitingCount}}</span></summary>
-      {{range .WaitingOn}}<div class="wg"><div class="wg-head"><span class="gate wait">{{gateLabel .Gate}}</span>{{with .PR}} {{template "prref" .}} {{template "prstate" .}}{{end}}</div>
+      {{range .WaitingOn}}<div class="wg"><div class="wg-head">{{template "selall" "todo"}}<span class="gate wait">{{gateLabel .Gate}}</span>{{with .PR}} {{template "prref" .}} {{template "prstate" .}}{{end}}</div>
       <ul class="rows">{{range .Todos}}{{template "todo-here" .}}{{end}}</ul></div>{{end}}
     </details>
     {{end}}

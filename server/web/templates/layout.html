@@ -28,6 +28,24 @@
 <main id="main"{{if .Live}} hx-get="{{.Self}}" hx-trigger="iwork:changed from:body throttle:750ms{{with .Poll}}, every {{.}}{{end}}" hx-select="#main" hx-swap="outerHTML" hx-disinherit="*"{{end}}>
 {{template "content" .}}
 </main>
+<div id="selbar" class="selbar" role="region" aria-label="Selection" hidden>
+  <span class="n"></span>
+  <span class="g" data-g="todo">
+    <button type="button" class="mini" data-do="done">done</button>
+    <button type="button" class="mini quiet" data-do="drop">drop</button>
+    <button type="button" class="mini quiet" data-do="queue">queue</button>
+    <button type="button" class="mini quiet" data-do="unqueue">unqueue</button>
+    <button type="button" class="mini quiet" data-do="reopen">reopen</button>
+    <select data-kind aria-label="Set the kind of the selected"><option value="">kind</option>{{range kinds}}<option>{{.}}</option>{{end}}<option>unsorted</option></select>
+    <details class="up" id="selbar-after"><summary class="mini quiet">after…</summary><span class="pop"><input data-after placeholder="api#12 merges, 2026-01-31, or words" size="28" aria-label="Condition"><button type="button" class="mini" data-do="gate">set</button><button type="button" class="mini quiet" data-do="nogate">no gate</button></span></details>
+  </span>
+  <span class="g" data-g="entry">
+    <details class="up" id="selbar-revoke"><summary class="mini quiet">revoke…</summary><span class="pop"><input data-reason placeholder="Why none of them hold" size="28" aria-label="Reason"><button type="button" class="mini" data-do="revoke">Revoke</button></span></details>
+  </span>
+  <span class="msg" role="status"></span>
+  <button type="button" class="mini quiet" data-do="clear">clear selection</button>
+</div>
+<div id="toast" class="toast" role="alert" hidden></div>
 </body>
 </html>{{end}}
 
@@ -50,19 +68,19 @@
 
 {{define "entry"}}<li class="row{{if ne .Status "active"}} inactive{{end}}">
   <time title="{{.At}}">{{ago .At}}</time>
-  <div class="clamp" data-key="e{{.ID}}">{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{template "entrytext" .}}</div>
+  <div class="clamp" data-key="e{{.ID}}">{{template "entrysel" .}}{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{template "entrytext" .}}</div>
   {{template "entryacts" .}}
 </li>{{end}}
 
 {{define "entry-here"}}<li class="row{{if ne .Status "active"}} inactive{{end}}">
   <time title="{{.At}}">{{ago .At}}</time>
-  <div class="clamp" data-key="e{{.ID}}">{{template "where" .}}{{template "entrytext" .}}</div>
+  <div class="clamp" data-key="e{{.ID}}">{{template "entrysel" .}}{{template "where" .}}{{template "entrytext" .}}</div>
   {{template "entryacts" .}}
 </li>{{end}}
 
 {{define "logline"}}<li class="row{{if ne .Status "active"}} inactive{{end}}" id="d{{.ID}}">
   <time title="{{.At}}">{{ago .At}}</time>
-  <div class="clamp" data-key="e{{.ID}}"><span class="kind k-{{.Kind}}">{{.Kind}}</span>{{template "where" .}}{{template "entrytext" .}}</div>
+  <div class="clamp" data-key="e{{.ID}}">{{template "entrysel" .}}<span class="kind k-{{.Kind}}">{{.Kind}}</span>{{template "where" .}}{{template "entrytext" .}}</div>
   {{template "entryacts" .}}
 </li>{{end}}
 
@@ -77,13 +95,13 @@
 
 {{define "todo"}}<li class="row todo s-{{.Status}}{{template "gatecls" .}}" title="{{.Handle}}">
   <time title="{{.CreatedAt}}">{{ago .CreatedAt}}</time>
-  <div class="clamp" data-key="d{{.ID}}">{{template "todokind" .}}{{template "todogate" .}}{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{template "todobadges" .}}{{.Text}}</div>
+  <div class="clamp" data-key="d{{.ID}}">{{template "todosel" .}}{{template "todokind" .}}{{template "todogate" .}}{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{template "todobadges" .}}{{.Text}}</div>
   {{template "todoacts" .}}
 </li>{{end}}
 
 {{define "todo-here"}}<li class="row todo s-{{.Status}}{{template "gatecls" .}}" title="{{.Handle}}">
   <time title="{{.CreatedAt}}">{{ago .CreatedAt}}</time>
-  <div class="clamp" data-key="d{{.ID}}">{{template "todokind" .}}{{template "todogate" .}}{{template "where" .}}{{template "todobadges" .}}{{.Text}}</div>
+  <div class="clamp" data-key="d{{.ID}}">{{template "todosel" .}}{{template "todokind" .}}{{template "todogate" .}}{{template "where" .}}{{template "todobadges" .}}{{.Text}}</div>
   {{template "todoacts" .}}
 </li>{{end}}
 
@@ -92,6 +110,11 @@
 {{define "gatecls"}}{{if .Waiting}} gated{{else if .Ready}} ready{{end}}{{end}}
 
 {{/* A todo's kind, and on an open one the picker that sorts it: the chip opens the kinds inline, one click sets one. */}}
+{{/* The tick that puts a row in the selection app.js acts on in bulk, and the one in a list's header that ticks the list. */}}
+{{define "todosel"}}<input type="checkbox" class="sel" data-t="todo" value="{{.ID}}" aria-label="Select {{.Handle}}">{{end}}
+{{define "entrysel"}}{{if and (eq .Kind "decision") (eq .Status "active")}}<input type="checkbox" class="sel" data-t="entry" value="{{.ID}}" aria-label="Select {{.Ref}}">{{end}}{{end}}
+{{define "selall"}}<input type="checkbox" class="selall" data-t="{{.}}" aria-label="Select all" title="Select all">{{end}}
+
 {{define "todokind"}}{{if eq .Status "open"}}<details class="kp" id="kp-{{.ID}}"><summary class="tk tk-{{or .Kind "none"}}" title="{{if .Kind}}Change its kind{{else}}Sort it: fix, improve, check or decide{{end}}">{{or .Kind "unsorted"}}</summary><form method="post" action="/todos/{{.ID}}/kind">{{$k := .Kind}}{{range kinds}}{{if ne . $k}}<button name="kind" value="{{.}}" class="tk tk-{{.}}">{{.}}</button>{{end}}{{end}}{{if .Kind}}<button name="kind" value="unsorted" class="tk tk-none">unsorted</button>{{end}}</form></details>{{else}}{{with .Kind}}<span class="tk tk-{{.}}">{{.}}</span>{{end}}{{end}}{{end}}
 
 {{define "todogate"}}{{with .Gate}}{{if $.Waiting}}<span class="gate wait" title="Waiting: it cannot be queued until {{.Until}}">{{gateLabel .}}</span>{{if eq .Kind "manual"}}<form class="inl" method="post" action="/todos/{{$.ID}}/open-gate"><button class="mini quiet" title="What it waited for has happened: open its gate">it happened</button></form>{{end}} {{else if $.Ready}}<span class="gate ready" title="Ready: {{.Opened}}">{{gateDone .}}</span> {{end}}{{end}}{{template "gateedit" .}}{{end}}
@@ -108,7 +131,7 @@
 
 {{/* The work queue: one GET form to /new, so ticked todos become a new task's brief; a row's own buttons post elsewhere with formaction. */}}
 {{define "queuerow"}}<li class="row q">
-  <input type="checkbox" name="todo" value="{{.ID}}" aria-label="Select {{.Handle}}" title="{{.Handle}}">
+  <input type="checkbox" class="sel" data-t="todo" name="todo" value="{{.ID}}" aria-label="Select {{.Handle}}" title="{{.Handle}}">
   <div class="clamp" data-key="q{{.ID}}">{{template "todokind" .}}{{template "todogate" .}}{{template "where" .}}{{if not .QueuedAt}}<span class="badge" title="Open, not in the queue">not queued</span> {{end}}{{with .ReturnedFromTaskName}}<a class="badge back" href="/t/{{$.ReturnedFromTaskID}}" title="Its task closed with it still open">back from {{.}}</a> {{end}}{{.Text}}</div>
   <span class="acts">{{if .QueuedAt}}<button class="mini quiet" formmethod="post" formaction="/todos/{{.ID}}/unqueue" title="Take it out of the work queue">unqueue</button>{{else}}<button class="mini quiet" formmethod="post" formaction="/todos/{{.ID}}/queue" title="Put it in the work queue">queue</button>{{end}}</span>
 </li>{{end}}

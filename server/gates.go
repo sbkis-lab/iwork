@@ -193,16 +193,17 @@ func (s *Store) SetTodoKind(ctx context.Context, sc Scope, handle, kind string, 
 }
 
 func (s *Store) setTodoKind(ctx context.Context, t Todo, k string) (Todo, error) {
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE todos SET kind = ? WHERE id = ?`, nullable(k), t.ID); err != nil {
-			return err
-		}
-		return s.change(ctx, tx, "todo", t.ProjectID, t.TaskID)
-	})
-	if err != nil {
+	if err := s.tx(ctx, func(tx *sql.Tx) error { return s.setKindTx(ctx, tx, t, k) }); err != nil {
 		return Todo{}, err
 	}
 	return s.TodoByID(ctx, t.ID)
+}
+
+func (s *Store) setKindTx(ctx context.Context, tx *sql.Tx, t Todo, k string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE todos SET kind = ? WHERE id = ?`, nullable(k), t.ID); err != nil {
+		return err
+	}
+	return s.change(ctx, tx, "todo", t.ProjectID, t.TaskID)
 }
 
 // SetTodoGate gives an open todo a gate, replaces its gate, or with an empty
@@ -218,28 +219,17 @@ func (s *Store) SetTodoGate(ctx context.Context, sc Scope, handle, after, gateRe
 }
 
 func (s *Store) setTodoGate(ctx context.Context, t Todo, after, gateRepo string) (Todo, error) {
-	if t.Status != "open" {
-		return Todo{}, invalidf("%s is %s", t.Handle, t.Status)
-	}
 	var g TodoGate
 	if after = oneline(after); after != "" {
-		if t.AssignedTaskID != "" {
-			return Todo{}, conflictf("%s is in progress in task %s; a gate holds back a todo that has not started", t.Handle, t.AssignedTaskName)
-		}
 		var err error
 		if g, err = s.gateFor(ctx, after, gateRepo); err != nil {
 			return Todo{}, err
 		}
 	}
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE todos SET gate_kind = ?, gate_repo = ?, gate_number = ?, gate_date = ?, gate_text = ?,
-			gate_opened_at = NULL, gate_opened_by = NULL, queued_at = CASE WHEN ? THEN NULL ELSE queued_at END WHERE id = ?`,
-			nullable(g.Kind), nullable(g.Repo), g.number(), nullable(g.Date), nullable(g.Text), g.Kind != "", t.ID); err != nil {
-			return err
-		}
-		return s.change(ctx, tx, "todo", t.ProjectID, t.TaskID)
-	})
-	if err != nil {
+	if err := gateCheck(t, g); err != nil {
+		return Todo{}, err
+	}
+	if err := s.tx(ctx, func(tx *sql.Tx) error { return s.setGateTx(ctx, tx, t, g) }); err != nil {
 		return Todo{}, err
 	}
 	if g.Kind != "" {
@@ -248,6 +238,26 @@ func (s *Store) setTodoGate(ctx context.Context, t Todo, after, gateRepo string)
 		}
 	}
 	return s.TodoByID(ctx, t.ID)
+}
+
+// gateCheck says whether t may take g, which is the zero gate to clear it.
+func gateCheck(t Todo, g TodoGate) error {
+	switch {
+	case t.Status != "open":
+		return invalidf("%s is %s", t.Handle, t.Status)
+	case g.Kind != "" && t.AssignedTaskID != "":
+		return conflictf("%s is in progress in task %s; a gate holds back a todo that has not started", t.Handle, t.AssignedTaskName)
+	}
+	return nil
+}
+
+func (s *Store) setGateTx(ctx context.Context, tx *sql.Tx, t Todo, g TodoGate) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE todos SET gate_kind = ?, gate_repo = ?, gate_number = ?, gate_date = ?, gate_text = ?,
+		gate_opened_at = NULL, gate_opened_by = NULL, queued_at = CASE WHEN ? THEN NULL ELSE queued_at END WHERE id = ?`,
+		nullable(g.Kind), nullable(g.Repo), g.number(), nullable(g.Date), nullable(g.Text), g.Kind != "", t.ID); err != nil {
+		return err
+	}
+	return s.change(ctx, tx, "todo", t.ProjectID, t.TaskID)
 }
 
 // OpenGate opens a todo's gate by hand, whatever its kind: the operator may

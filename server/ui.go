@@ -329,6 +329,10 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, status int
 }
 
 func (s *Server) uiError(w http.ResponseWriter, r *http.Request, status int, msg string) {
+	if fetched(r) {
+		http.Error(w, msg, status)
+		return
+	}
 	s.renderStatus(w, r, status, "error", pageData{"Title": "Error", "Message": msg, "Live": false})
 }
 
@@ -352,11 +356,23 @@ const flashCookie = "iwork_flash"
 // flash carries a message to the page a form goes back to, shown once: what
 // the panel says when it could not do what a button asked, without an error
 // page.
-func flash(w http.ResponseWriter, msg string) {
+func flash(w http.ResponseWriter, r *http.Request, msg string) {
+	if fetched(r) {
+		w.Header().Set("X-Iwork-Notice", url.QueryEscape(msg))
+		return
+	}
 	http.SetCookie(w, &http.Cookie{Name: flashCookie, Value: url.QueryEscape(msg), Path: "/", MaxAge: 60, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 }
 
+// fetched is a request app.js made in place of a form submit: it wants the
+// outcome, not a page to land on, so the page it is on keeps its scroll.
+func fetched(r *http.Request) bool { return r.Header.Get("X-Iwork-Fetch") == "1" }
+
 func back(w http.ResponseWriter, r *http.Request, fallback string) {
+	if fetched(r) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	to := fallback
 	if ref := r.Header.Get("Referer"); ref != "" {
 		if u, err := url.Parse(ref); err == nil && u.Path != "" {
@@ -375,7 +391,9 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("POST /servers/self", s.uiRenameSelf)
 	m.HandleFunc("GET /p/{ref}", s.uiProject)
 	m.HandleFunc("POST /p/{ref}/capture", s.uiCapture)
+	m.HandleFunc("POST /todos/bulk", s.uiTodosBulk)
 	m.HandleFunc("POST /todos/{id}/{action}", s.uiTodo)
+	m.HandleFunc("POST /log/bulk", s.uiLogBulk)
 	m.HandleFunc("POST /log/{id}/{action}", s.uiLogAction)
 	m.HandleFunc("POST /queue", s.uiQueueAdd)
 	m.HandleFunc("GET /t/{ref}", s.uiTask)
@@ -1048,9 +1066,9 @@ func (s *Server) uiTodo(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 	case action == "queue" && t.Waiting():
-		flash(w, "Not queued: "+t.Handle+" waits "+gateLabel(t.Gate)+". It can be queued once that happens.")
+		flash(w, r, "Not queued: "+t.Handle+" waits "+gateLabel(t.Gate)+". It can be queued once that happens.")
 	case errors.Is(err, ErrConflict), errors.Is(err, ErrInvalid):
-		flash(w, storeMessage(err))
+		flash(w, r, storeMessage(err))
 	default:
 		s.uiStoreError(w, r, err)
 		return
@@ -1095,6 +1113,61 @@ func (s *Server) uiLogAction(w http.ResponseWriter, r *http.Request) {
 	back(w, r, "/")
 }
 
+// bulkIDs reads the selected ids a bulk request carries under name.
+func bulkIDs(r *http.Request, name string) ([]int64, error) {
+	_ = r.ParseForm()
+	var ids []int64
+	for _, v := range r.Form[name] {
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return nil, invalidf("'%s' is not an id", v)
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+// bulkDone answers a bulk request: JSON for app.js, which shows the summary in
+// its bar, else the summary as a flash on the page the form came from.
+func (s *Server) bulkDone(w http.ResponseWriter, r *http.Request, res BulkResult, err error) {
+	switch {
+	case err != nil && fetched(r):
+		s.uiStoreError(w, r, err)
+	case err != nil:
+		flash(w, r, storeMessage(err))
+		back(w, r, "/")
+	case fetched(r):
+		writeJSON(w, res)
+	default:
+		flash(w, r, res.Summary)
+		back(w, r, "/")
+	}
+}
+
+// uiTodosBulk applies one action to the todos a selection names (todo=<id>,
+// repeated; action; and kind or after for those two), as the operator.
+func (s *Server) uiTodosBulk(w http.ResponseWriter, r *http.Request) {
+	ids, err := bulkIDs(r, "todo")
+	var res BulkResult
+	if err == nil {
+		action := r.FormValue("action")
+		arg := map[string]string{"kind": r.FormValue("kind"), "gate": r.FormValue("after")}[action]
+		res, err = s.store.BulkTodos(r.Context(), ids, action, arg)
+	}
+	s.bulkDone(w, r, res, err)
+}
+
+// uiLogBulk revokes the entries a selection names (entry=<id>, repeated) for
+// one reason.
+func (s *Server) uiLogBulk(w http.ResponseWriter, r *http.Request) {
+	ids, err := bulkIDs(r, "entry")
+	var res BulkResult
+	if err == nil {
+		res, err = s.store.BulkRevoke(r.Context(), ids, r.FormValue("reason"), "operator")
+	}
+	s.bulkDone(w, r, res, err)
+}
+
 // uiQueueAdd records a todo and queues it in one step.
 func (s *Server) uiQueueAdd(w http.ResponseWriter, r *http.Request) {
 	p, err := s.store.ResolveProject(r.Context(), r.FormValue("project"))
@@ -1109,7 +1182,7 @@ func (s *Server) uiQueueAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	// A todo that waits is recorded but cannot be queued until its gate opens.
 	if t.Waiting() {
-		flash(w, "Recorded "+t.Handle+", not queued: it waits "+gateLabel(t.Gate)+". Queue it once that happens.")
+		flash(w, r, "Recorded "+t.Handle+", not queued: it waits "+gateLabel(t.Gate)+". Queue it once that happens.")
 	} else if _, err := s.store.SetTodoQueued(r.Context(), t.ID, true); err != nil {
 		s.uiStoreError(w, r, err)
 		return

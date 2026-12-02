@@ -137,21 +137,22 @@ func (s *Store) RevokeLog(ctx context.Context, id int64, reason, by string) (Log
 	if e.Status != "active" {
 		return LogEntry{}, inactiveError(e)
 	}
-	err = s.tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE log_entries SET status = 'revoked', status_at = ?, status_reason = ?, status_by = ?
-			WHERE id = ? AND status = 'active'`, s.at(), nullable(oneline(reason)), nullable(by), id)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return conflictf("%s was changed meanwhile", e.Ref())
-		}
-		return s.change(ctx, tx, "log", e.ProjectID, e.TaskID)
-	})
-	if err != nil {
+	if err = s.tx(ctx, func(tx *sql.Tx) error { return s.revokeLogTx(ctx, tx, e, reason, by) }); err != nil {
 		return LogEntry{}, err
 	}
 	return s.LogEntryByID(ctx, id)
+}
+
+func (s *Store) revokeLogTx(ctx context.Context, tx *sql.Tx, e LogEntry, reason, by string) error {
+	res, err := tx.ExecContext(ctx, `UPDATE log_entries SET status = 'revoked', status_at = ?, status_reason = ?, status_by = ?
+		WHERE id = ? AND status = 'active'`, s.at(), nullable(oneline(reason)), nullable(by), e.ID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return conflictf("%s was changed meanwhile", e.Ref())
+	}
+	return s.change(ctx, tx, "log", e.ProjectID, e.TaskID)
 }
 
 // ReviseLog records text as a new entry of the same kind, in the same project
@@ -521,32 +522,34 @@ func (s *Store) TodoByID(ctx context.Context, id int64) (Todo, error) {
 // setTodoStatus records who closed the todo: the session and the task it was
 // closed from, either of which may be none (the panel).
 func (s *Store) setTodoStatus(ctx context.Context, target Todo, status, sessionID, taskID string) (Todo, error) {
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		var closedAt, bySession, byTask any
-		if status != "open" {
-			closedAt, bySession, byTask = s.at(), nullable(sessionID), nullable(taskID)
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE todos SET status = ?, closed_at = ?, closed_by_session = ?, closed_by_task = ? WHERE id = ?`,
-			status, closedAt, bySession, byTask, target.ID); err != nil {
-			return err
-		}
-		// A closed todo leaves the queue but keeps the task it was assigned to.
-		// Reopened after that task closed, it goes back to the queue, as it
-		// would have had it been open when the task closed.
-		q, args := `UPDATE todos SET queued_at = NULL, returned_from_task_id = NULL WHERE id = ?`, []any{target.ID}
-		if status == "open" {
-			q, args = `UPDATE todos SET queued_at = ?, returned_from_task_id = assigned_task_id, assigned_task_id = NULL, assigned_at = NULL
-				WHERE id = ? AND assigned_task_id IN (SELECT id FROM tasks WHERE status = 'closed')`, []any{s.at(), target.ID}
-		}
-		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
-			return err
-		}
-		return s.change(ctx, tx, "todo", target.ProjectID, target.TaskID)
-	})
+	err := s.tx(ctx, func(tx *sql.Tx) error { return s.setStatusTx(ctx, tx, target, status, sessionID, taskID) })
 	if err != nil {
 		return Todo{}, err
 	}
 	return s.TodoByID(ctx, target.ID)
+}
+
+func (s *Store) setStatusTx(ctx context.Context, tx *sql.Tx, target Todo, status, sessionID, taskID string) error {
+	var closedAt, bySession, byTask any
+	if status != "open" {
+		closedAt, bySession, byTask = s.at(), nullable(sessionID), nullable(taskID)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE todos SET status = ?, closed_at = ?, closed_by_session = ?, closed_by_task = ? WHERE id = ?`,
+		status, closedAt, bySession, byTask, target.ID); err != nil {
+		return err
+	}
+	// A closed todo leaves the queue but keeps the task it was assigned to.
+	// Reopened after that task closed, it goes back to the queue, as it
+	// would have had it been open when the task closed.
+	q, args := `UPDATE todos SET queued_at = NULL, returned_from_task_id = NULL WHERE id = ?`, []any{target.ID}
+	if status == "open" {
+		q, args = `UPDATE todos SET queued_at = ?, returned_from_task_id = assigned_task_id, assigned_task_id = NULL, assigned_at = NULL
+			WHERE id = ? AND assigned_task_id IN (SELECT id FROM tasks WHERE status = 'closed')`, []any{s.at(), target.ID}
+	}
+	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+		return err
+	}
+	return s.change(ctx, tx, "todo", target.ProjectID, target.TaskID)
 }
 
 func (s *Store) QueueTodo(ctx context.Context, sc Scope, handle string, nth int) (Todo, error) {
@@ -573,35 +576,44 @@ func (s *Store) SetTodoQueued(ctx context.Context, id int64, queued bool) (Todo,
 	if err != nil {
 		return Todo{}, err
 	}
-	if t.Status != "open" {
-		if queued {
-			return Todo{}, invalidf("%s is %s; only an open todo can be queued", t.Handle, t.Status)
-		}
-		return t, nil
+	if skip, err := queueCheck(t, queued); skip || err != nil {
+		return t, err
 	}
-	if queued && t.Waiting() {
-		return Todo{}, waitingError(t)
+	if err = s.tx(ctx, func(tx *sql.Tx) error { return s.setQueuedTx(ctx, tx, t, queued) }); err != nil {
+		return Todo{}, err
 	}
+	return s.TodoByID(ctx, id)
+}
+
+// queueCheck says whether queuing or unqueuing t is refused, or has nothing to
+// do (skip).
+func queueCheck(t Todo, queued bool) (skip bool, err error) {
+	switch {
+	case t.Status != "open" && queued:
+		return false, invalidf("%s is %s; only an open todo can be queued", t.Handle, t.Status)
+	case t.Status != "open":
+		return true, nil
+	case queued && t.Waiting():
+		return false, waitingError(t)
+	}
+	return false, nil
+}
+
+func (s *Store) setQueuedTx(ctx context.Context, tx *sql.Tx, t Todo, queued bool) error {
 	var q string
 	var args []any
 	switch {
 	case queued && t.AssignedTaskID != "":
-		q, args = `UPDATE todos SET queued_at = ?, returned_from_task_id = assigned_task_id, assigned_task_id = NULL, assigned_at = NULL WHERE id = ?`, []any{s.at(), id}
+		q, args = `UPDATE todos SET queued_at = ?, returned_from_task_id = assigned_task_id, assigned_task_id = NULL, assigned_at = NULL WHERE id = ?`, []any{s.at(), t.ID}
 	case queued:
-		q, args = `UPDATE todos SET queued_at = coalesce(queued_at, ?) WHERE id = ?`, []any{s.at(), id}
+		q, args = `UPDATE todos SET queued_at = coalesce(queued_at, ?) WHERE id = ?`, []any{s.at(), t.ID}
 	default:
-		q, args = `UPDATE todos SET queued_at = NULL, assigned_task_id = NULL, assigned_at = NULL, returned_from_task_id = NULL WHERE id = ?`, []any{id}
+		q, args = `UPDATE todos SET queued_at = NULL, assigned_task_id = NULL, assigned_at = NULL, returned_from_task_id = NULL WHERE id = ?`, []any{t.ID}
 	}
-	err = s.tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
-			return err
-		}
-		return s.change(ctx, tx, "todo", t.ProjectID, t.TaskID)
-	})
-	if err != nil {
-		return Todo{}, err
+	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+		return err
 	}
-	return s.TodoByID(ctx, id)
+	return s.change(ctx, tx, "todo", t.ProjectID, t.TaskID)
 }
 
 type QueueFilter struct {
