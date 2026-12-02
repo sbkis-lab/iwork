@@ -395,7 +395,9 @@ type TodoFilter struct {
 	AssignedTaskID string
 	Status         string
 	Query          string
-	Asc            bool
+	// A kind, or "unsorted" for those without one.
+	Kind string
+	Asc  bool
 }
 
 func (s *Store) Todos(ctx context.Context, f TodoFilter) ([]Todo, error) {
@@ -423,6 +425,14 @@ func (s *Store) Todos(ctx context.Context, f TodoFilter) ([]Todo, error) {
 	if f.Query != "" {
 		where = append(where, "instr(lower(d.text), lower(?)) > 0")
 		args = append(args, f.Query)
+	}
+	switch f.Kind {
+	case "":
+	case "unsorted":
+		where = append(where, "d.kind IS NULL")
+	default:
+		where = append(where, "d.kind = ?")
+		args = append(args, f.Kind)
 	}
 	order := " ORDER BY d.id DESC"
 	if f.Asc {

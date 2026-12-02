@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
@@ -86,9 +87,30 @@ func (s *Server) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	// Anything iwork leaves running (a tmux server it starts) may hold the
 	// output pipe open; without a limit, reading it would wait for that to exit.
 	cmd.WaitDelay = 5 * time.Second
+	start := time.Now()
 	out, err := cmd.CombinedOutput()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
 	}
+	run := ToolRun{Tool: "iwork", Op: "start task " + req.Branch, Started: start}
+	if err != nil {
+		run.Err = fmt.Errorf("%v: %s", err, lastLine(string(out)))
+	}
+	_ = s.store.RecordToolRun(ctx, run)
 	return string(out), err
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+// iworkTool is how the iwork CLI shows among the server's tools.
+func iworkTool(cfg ServeConfig) ToolSpec {
+	sp := ToolSpec{Name: "iwork", About: "the iwork CLI: starts tasks from the panel and lists the repos it can use",
+		Schedule: "when a task is started from the panel"}
+	if !cfg.AllowSpawn {
+		sp.Off = "starting tasks from the panel is off (iworkd serve --allow-spawn)"
+	}
+	return sp
 }

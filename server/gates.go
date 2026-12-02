@@ -181,7 +181,11 @@ func (s *Store) SetTodoKind(ctx context.Context, sc Scope, handle, kind string, 
 	if err != nil {
 		return Todo{}, err
 	}
-	err = s.tx(ctx, func(tx *sql.Tx) error {
+	return s.setTodoKind(ctx, t, k)
+}
+
+func (s *Store) setTodoKind(ctx context.Context, t Todo, k string) (Todo, error) {
+	err := s.tx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE todos SET kind = ? WHERE id = ?`, nullable(k), t.ID); err != nil {
 			return err
 		}
@@ -200,6 +204,10 @@ func (s *Store) OpenGate(ctx context.Context, sc Scope, handle string, nth int, 
 	if err != nil {
 		return Todo{}, err
 	}
+	return s.openGate(ctx, t, by)
+}
+
+func (s *Store) openGate(ctx context.Context, t Todo, by string) (Todo, error) {
 	switch {
 	case t.Gate == nil:
 		return Todo{}, invalidf("%s has no gate", t.Handle)
@@ -312,7 +320,12 @@ type GateGroup struct {
 	Todos []Todo       `json:"todos"`
 }
 
+// gatedWhere scopes a gate query to a project, a lone task, or with neither
+// to everything.
 func gatedWhere(projectID, taskID string) (string, []any) {
+	if projectID == "" && taskID == "" {
+		return "1 = 1", nil
+	}
 	if projectID != "" {
 		return "d.project_id = ?", []any{projectID}
 	}

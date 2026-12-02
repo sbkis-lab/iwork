@@ -32,6 +32,12 @@
   {{if .Report}}<details class="panel prose" id="report" open><summary><h2>Report</h2></summary>{{md .Report}}</details>{{end}}
 </div>
 <aside class="col-side">
+  {{if .PRs}}
+  <section class="panel" id="prs">
+    <div class="head"><h2>Pull requests <span class="count">{{len .PRs}}</span></h2></div>
+    <ul class="prs">{{range .PRs}}<li>{{template "prref" .}} {{template "prstate" .}} <span class="prtitle" title="{{.Title}}">{{.Title}}</span><span class="muted small" title="Linked {{.LinkedAt}}">{{.LinkedBy}}</span></li>{{end}}</ul>
+  </section>
+  {{end}}
   <section class="panel">
     <div class="head"><h2>Agents</h2></div>
     <ul class="list">{{range .Agents}}{{$i := .Info}}<li>{{template "state" .State}} <span class="muted" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span> {{.Role}}{{if .Pane}} <span class="muted">· pane {{.Pane}}</span>{{end}}{{if multi}} <span class="muted">· {{.ServerName}}</span>{{end}}{{if .Unknown}} <span class="warn">machine not reporting</span>{{end}}

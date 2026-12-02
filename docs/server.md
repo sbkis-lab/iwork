@@ -111,6 +111,15 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   the code: the account is `gh`'s. Without `gh`, or logged out, the sync is off
   and `/api/health` and `iwork pr sync` say why. With several machines on one
   database each syncs its own account; a PR is one row, written whole.
+- **In the panel.** A task's PRs head its sidebar and a project's are listed
+  in its own, each with its state, checks and review. Now has a band of PRs
+  needing attention: checks failing, changes requested, approved but not
+  merged, or open two days without a review. Todos carry their kind, which
+  one click sets, and a gated todo shows what it waits for first: dimmed
+  while waiting, highlighted once ready, with "it happened" for a manual
+  gate. Ready follow-ups have a band beside Needs you; a project keeps its
+  waiting todos in "Waiting on something", grouped by gate. Open `decide`
+  todos are in Needs you.
 - **Links.** `task_prs` links a PR to a task: by branch after every sync (a PR
   whose head is the task's branch, or the branch recorded for that repo, in one
   of its repos by name), by the PostToolUse hook when `gh pr create` prints its
@@ -140,6 +149,16 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
 - **Documents.** Markdown is rendered with raw HTML dropped. HTML runs in a
   sandboxed frame, and images are shown. Text can be edited, and every earlier
   version is kept.
+- **Tools.** Every call the server makes to an outside program goes through
+  one recorder: `gh` for the PR sync and release checks, the `iwork` CLI for
+  the task starter, and whatever is added later. Each server keeps a status
+  row per tool (`ok`; `retrying` after a failure; `failing` once failures
+  have lasted three calls or three minutes; `off` when turned off or not set
+  up, with the reason and the fix, such as `run gh auth login`) and its last
+  200 calls, in the database, so every machine's panel sees every machine's
+  tools. The top bar has a chip per tool with the time since it last worked;
+  `/tools` has the details and the recent calls. A failing tool, or one not
+  set up that something would fix, is in Needs you.
 - **Also:** todos across projects, search (full text, ignoring accents), Claude
   memories (read-only), templates, and a form that starts a task on this
   machine (`--allow-spawn`, which `iwork server start` sets).
@@ -266,7 +285,8 @@ writes.
 
 | Method and path | |
 |---|---|
-| `GET /api/health` | versions, this server and its PR sync (`pr_sync`); no token needed |
+| `GET /api/health` | versions, this server, its PR sync (`pr_sync`) and its tools (`tools`); no token needed |
+| `GET /api/tools` | every machine's tools and their recent calls, newest first; `server=self`, `tool=`, `calls=N` narrow it |
 | `GET /api/servers`, `POST /api/servers/self` `name` | the machines; rename this one |
 | `GET`, `POST /api/projects` | list (`?server=self`: those with work on this machine); create |
 | `GET`, `DELETE /api/projects/{ref}` | one project; delete it and everything in it |

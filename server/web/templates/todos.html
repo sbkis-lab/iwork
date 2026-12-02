@@ -3,6 +3,7 @@
   <h1>Todos <span class="count">{{len .Todos}}</span></h1>
   <form class="filters" method="get">
     <select name="project" aria-label="Project"><option value="">every project</option>{{range .Projects}}<option value="{{.ID}}"{{if or (eq2 .ID $.ProjectRef) (eq2 .Name $.ProjectRef)}} selected{{end}}>{{.Name}}</option>{{end}}</select>
+    <select name="kind" aria-label="Kind"><option value="">every kind</option>{{range kinds}}<option{{if eq2 . $.Filter.Kind}} selected{{end}}>{{.}}</option>{{end}}<option{{if eq2 "unsorted" $.Filter.Kind}} selected{{end}}>unsorted</option></select>
     <select name="status" aria-label="Status">{{range (list "open" "closed" "done" "dropped" "all")}}<option{{if eq2 . $.Filter.Status}} selected{{end}}>{{.}}</option>{{end}}</select>
     <input name="q" value="{{.Filter.Query}}" placeholder="contains" aria-label="Contains">
     <button class="mini">Filter</button>
@@ -13,12 +14,12 @@
 <table class="grid todos">
   <colgroup><col class="w-when"><col class="w-handle"><col class="w-proj"><col class="w-task"><col><col class="w-acts"></colgroup>
   <thead><tr><th>Raised</th><th>Handle</th><th>Project</th><th>Task</th><th>Todo</th><th></th></tr></thead>
-  <tbody>{{range .Todos}}<tr class="s-{{.Status}}">
+  <tbody>{{range .Todos}}<tr class="s-{{.Status}}{{template "gatecls" .}}">
     <td class="muted" title="{{.CreatedAt}}">{{ago .CreatedAt}}</td>
     <td class="muted"><code>{{.Handle}}</code></td>
     <td>{{if .ProjectID}}<a href="/p/{{.ProjectID}}" title="{{.ProjectName}}">{{.ProjectName}}</a>{{end}}</td>
     <td>{{if .TaskID}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{else}}<span class="muted">project</span>{{end}}</td>
-    <td class="wrap"><div class="clamp" data-key="d{{.ID}}">{{.Text}}</div>{{if or .Supersedes .ClosedAt (and multi .ServerName)}}<div class="muted small">{{if .Supersedes}}supersedes <code>{{.Supersedes}}</code> {{end}}{{if .ClosedAt}}closed {{ago .ClosedAt}}{{with .ClosedBy}} by {{.}}{{end}} {{end}}{{if multi}}{{.ServerName}}{{end}}</div>{{end}}</td>
+    <td class="wrap"><div class="clamp" data-key="d{{.ID}}">{{template "todokind" .}}{{template "todogate" .}}{{.Text}}</div>{{if or .Supersedes .ClosedAt (and multi .ServerName)}}<div class="muted small">{{if .Supersedes}}supersedes <code>{{.Supersedes}}</code> {{end}}{{if .ClosedAt}}closed {{ago .ClosedAt}}{{with .ClosedBy}} by {{.}}{{end}} {{end}}{{if multi}}{{.ServerName}}{{end}}</div>{{end}}</td>
     <td>{{template "todoacts" .}}</td>
   </tr>{{end}}</tbody>
 </table>

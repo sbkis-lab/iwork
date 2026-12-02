@@ -60,7 +60,28 @@ func (e *ghError) Error() string {
 // gh exits 4 when it has no login.
 func ghNotLoggedIn(err error) bool {
 	var ge *ghError
-	return errors.As(err, &ge) && (ge.code == 4 || strings.Contains(ge.stderr, "gh auth login"))
+	return errors.As(err, &ge) && (ge.code == 4 || strings.Contains(ge.stderr, "gh auth login") || strings.Contains(ge.stderr, "HTTP 401"))
+}
+
+// ghTool is how gh shows among the server's tools.
+func ghTool(cfg PRSyncConfig) ToolSpec {
+	sp := ToolSpec{Name: "gh", About: "GitHub CLI: syncs pull requests and checks releases for deploy gates",
+		Schedule: fmt.Sprintf("every %s, PRs of the last %d days", cfg.Interval, cfg.Days)}
+	if !cfg.On {
+		sp.Off = "turned off (IWORK_PR_SYNC=off)"
+	}
+	sp.Classify = func(err error) (bool, string, string) {
+		switch {
+		case errors.Is(err, errGHMissing):
+			return true, fmt.Sprintf("gh is not installed here (looked for '%s')", cfg.GH), "install gh, or set IWORK_GH to it"
+		case ghNotLoggedIn(err):
+			return true, "gh is not logged in on this machine", "run gh auth login"
+		case strings.Contains(strings.ToLower(err.Error()), "rate limit"):
+			return false, "", "wait for GitHub's rate limit to reset"
+		}
+		return false, "", ""
+	}
+	return sp
 }
 
 func execGH(bin string) ghRunner {
@@ -114,6 +135,7 @@ func newPRSyncer(s *Store, cfg PRSyncConfig, gh ghRunner) *prSyncer {
 	}
 	p := &prSyncer{store: s, cfg: cfg, gh: gh, notReleased: map[string]bool{}}
 	p.status = PRSyncStatus{On: cfg.On, Interval: cfg.Interval.String(), Days: cfg.Days}
+	_ = s.RegisterTool(context.Background(), ghTool(cfg))
 	if !cfg.On {
 		p.status.Reason = "turned off (IWORK_PR_SYNC=off)"
 	}
@@ -183,6 +205,7 @@ func (p *prSyncer) round(ctx context.Context) error {
 	if err == nil {
 		err = deployErr
 	}
+	_ = p.store.SetToolAccount(ctx, "gh", login)
 	p.mu.Lock()
 	p.status.On, p.status.Reason, p.status.LastSuccess = true, "", p.store.at()
 	if login != "" {
@@ -318,12 +341,27 @@ type ghResponse struct {
 // graphql runs one query. GitHub answers a query with some lookups that failed
 // (a PR deleted, a repo out of reach) with the rest of the data and a list of
 // errors, and gh then exits non-zero: the data is kept, the error returned.
-func (p *prSyncer) graphql(ctx context.Context, query string, vars ...string) (map[string]json.RawMessage, error) {
+// op names the call among the server's tool calls. An answer with data
+// counts as gh working, whatever lookups in it GitHub refused.
+func (p *prSyncer) graphql(ctx context.Context, op, query string, vars ...string) (map[string]json.RawMessage, error) {
 	args := []string{"api", "graphql", "-f", "query=" + query}
 	for _, v := range vars {
 		args = append(args, "-f", v)
 	}
+	start := time.Now()
 	out, runErr := p.gh(ctx, args...)
+	data, err := readGraphQL(out, runErr)
+	run := ToolRun{Tool: "gh", Op: op, Started: start}
+	if data == nil {
+		run.Err = err
+	} else if err != nil {
+		run.Note = err.Error()
+	}
+	_ = p.store.RecordToolRun(ctx, run)
+	return data, err
+}
+
+func readGraphQL(out []byte, runErr error) (map[string]json.RawMessage, error) {
 	var res ghResponse
 	if len(bytes.TrimSpace(out)) == 0 || json.Unmarshal(out, &res) != nil || res.Data == nil {
 		if runErr == nil {
@@ -388,7 +426,13 @@ func (p *prSyncer) fetch(ctx context.Context, search string, extra []PRRef) (out
 		if cursor != "" {
 			vars = append(vars, "after="+cursor)
 		}
-		data, err := p.graphql(ctx, prQuery(true, aliases), vars...)
+		op := "search PRs"
+		if page > 0 {
+			op += fmt.Sprintf(", page %d", page+1)
+		} else if len(aliases) > 0 {
+			op += fmt.Sprintf(" and look up %d linked or gated", len(aliases))
+		}
+		data, err := p.graphql(ctx, op, prQuery(true, aliases), vars...)
 		if err != nil {
 			if data == nil {
 				return out, login, answered, err
@@ -421,7 +465,7 @@ func (p *prSyncer) fetch(ctx context.Context, search string, extra []PRRef) (out
 	for len(rest) > 0 {
 		chunk := rest[:min(len(rest), ghAliasesPerQuery)]
 		rest = rest[len(chunk):]
-		data, err := p.graphql(ctx, prQuery(false, chunk))
+		data, err := p.graphql(ctx, "look up "+plural(len(chunk), "linked or gated PR"), prQuery(false, chunk))
 		if err != nil {
 			if data == nil {
 				return out, login, answered, err
@@ -462,7 +506,7 @@ func (p *prSyncer) checkDeploys(ctx context.Context) error {
 			i, owner, name, releasesPerRepo)
 	}
 	b.WriteString("}\n")
-	data, qerr := p.graphql(ctx, b.String())
+	data, qerr := p.graphql(ctx, "list releases of "+plural(len(repos), "repo"), b.String())
 	if data == nil {
 		return qerr
 	}
@@ -492,7 +536,10 @@ func (p *prSyncer) checkDeploys(ctx context.Context) error {
 				continue
 			}
 			tag := strings.ReplaceAll(url.PathEscape(rel.TagName), "%2F", "/")
+			start := time.Now()
 			out, err := p.gh(ctx, "api", "repos/"+w.Repo+"/compare/"+w.MergeCommit+"..."+tag, "--jq", ".status")
+			_ = p.store.RecordToolRun(ctx, ToolRun{Tool: "gh", Op: "check release " + rel.TagName + " for " + repoName(w.Repo) + "#" + strconv.Itoa(w.Number),
+				Started: start, Err: err})
 			if err != nil {
 				if qerr == nil {
 					qerr = err

@@ -1,0 +1,42 @@
+{{define "content"}}
+<div class="head page">
+  <h1>Tools <span class="count">{{len .AllTools}}</span></h1>
+  <span class="muted small">What {{if multi}}each machine's server{{else}}the server{{end}} runs behind the scenes, and how it went</span>
+</div>
+<section class="panel">
+{{if .AllTools}}
+<table class="grid toolgrid">
+  <colgroup><col class="w-tool">{{if multi}}<col class="w-mach">{{end}}<col class="w-tstate"><col class="w-acct"><col class="w-sched"><col class="w-when"><col><col class="w-n"></colgroup>
+  <thead><tr><th>Tool</th>{{if multi}}<th>Machine</th>{{end}}<th>Status</th><th>Account</th><th>Schedule</th><th>Last success</th><th>Last failure</th><th class="num">Calls/h</th></tr></thead>
+  <tbody>{{range .AllTools}}<tr>
+    <td class="wrap"><a class="tool t-{{.State}}{{if .Needs}} t-needs{{end}}" href="?tool={{query .Tool}}" title="{{.Tip}}">{{.Tool}}</a><div class="muted small">{{.About}}</div></td>
+    {{if multi}}<td class="muted">{{.ServerName}}{{if not .Online}} (offline){{end}}</td>{{end}}
+    <td class="wrap"><span class="tstate s-{{.State}}{{if .Needs}} s-needs{{end}}">{{.State}}</span>{{if and (ne .State "ok") .Failures}} <span class="muted small">{{.Failures}} in a row</span>{{end}}{{with .Reason}}<div class="muted small">{{.}}</div>{{end}}{{with .Fix}}<div class="fix">Fix: {{.}}</div>{{end}}</td>
+    <td title="{{.Account}}">{{with .Account}}{{.}}{{else}}<span class="muted">-</span>{{end}}</td>
+    <td class="wrap muted small">{{.Schedule}}</td>
+    <td title="{{.LastOK}}">{{if .LastOK}}{{ago .LastOK}}{{else}}<span class="muted">never</span>{{end}}</td>
+    <td class="wrap">{{if .LastErrorAt}}<span class="muted" title="{{.LastErrorAt}}">{{ago .LastErrorAt}}</span> <span class="err">{{.LastError}}</span>{{else}}<span class="muted">none</span>{{end}}</td>
+    <td class="num">{{.CallsHour}}</td>
+  </tr>{{end}}</tbody>
+</table>
+{{else}}<p class="quiet-line">No tool has run on any machine yet.</p>{{end}}
+</section>
+
+<section class="panel">
+  <div class="head"><h2>Recent calls{{with .Tool}} of {{.}}{{end}} <span class="count">{{len .Calls}}</span></h2>{{if .Tool}}<a class="small" href="/tools">every tool</a>{{end}}</div>
+  {{if .Calls}}
+  <table class="grid calls">
+    <colgroup><col class="w-when">{{if multi}}<col class="w-mach">{{end}}<col class="w-tool"><col><col class="w-n"><col class="w-res"></colgroup>
+    <thead><tr><th>When</th>{{if multi}}<th>Machine</th>{{end}}<th>Tool</th><th>Operation</th><th class="num">Took</th><th>Result</th></tr></thead>
+    <tbody>{{range .Calls}}<tr{{if not .OK}} class="failed"{{end}}>
+      <td class="muted" title="{{.StartedAt}}">{{ago .StartedAt}}</td>
+      {{if multi}}<td class="muted">{{.ServerName}}</td>{{end}}
+      <td>{{.Tool}}</td>
+      <td title="{{.Op}}">{{.Op}}</td>
+      <td class="num muted">{{millis .DurationMS}}</td>
+      <td title="{{.Error}}">{{if .OK}}<span class="ok">ok</span>{{with .Error}} <span class="muted">{{.}}</span>{{end}}{{else}}<span class="err">{{.Error}}</span>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table>
+  {{else}}<p class="quiet-line">No calls recorded.</p>{{end}}
+</section>
+{{end}}

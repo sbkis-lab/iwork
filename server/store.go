@@ -74,6 +74,7 @@ type Store struct {
 	// The newest schema version this binary knows.
 	known  int
 	prSync *prSyncer
+	tools  toolSpecs
 }
 
 func OpenStore(dbPath string, events *Broker) (*Store, error) {

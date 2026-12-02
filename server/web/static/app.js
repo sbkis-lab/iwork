@@ -32,7 +32,7 @@
     if (e.detail.elt.id === "main" && active && /INPUT|TEXTAREA|SELECT/.test(active.tagName) && active.value) {
       e.preventDefault();
     }
-    if (document.hidden && e.detail.elt.classList.contains("tile-body")) {
+    if (document.hidden && (e.detail.elt.classList.contains("tile-body") || e.detail.elt.id === "tools")) {
       e.preventDefault();
     }
   });
@@ -73,8 +73,12 @@
   }
 
   document.addEventListener("click", function (e) {
+    if (e.target.closest && e.target.closest(".flash-x")) {
+      e.target.closest(".flash").remove();
+      return;
+    }
     var c = e.target.closest && e.target.closest(".clamp.long");
-    if (!c || e.target.closest("a") || window.getSelection().toString()) return;
+    if (!c || e.target.closest("a, summary, button, form") || window.getSelection().toString()) return;
     c.classList.toggle("open");
     opened[c.dataset.key] = c.classList.contains("open");
   });

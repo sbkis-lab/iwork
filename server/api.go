@@ -43,6 +43,9 @@ type Server struct {
 func NewServer(store *Store, cfg ServeConfig) *Server {
 	s := &Server{store: store, config: cfg, mux: http.NewServeMux()}
 	s.streams, s.EndStreams = context.WithCancel(context.Background())
+	if cfg.IworkBin != "" {
+		_ = store.RegisterTool(context.Background(), iworkTool(cfg))
+	}
 	s.routes()
 	return s
 }
@@ -182,6 +185,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/prs/link", s.linkPR)
 	m.HandleFunc("POST /api/prs/unlink", s.unlinkPR)
 	m.HandleFunc("GET /api/prs/sync", s.prSyncStatus)
+	m.HandleFunc("GET /api/tools", s.listTools)
 	m.HandleFunc("POST /api/tasks/{ref}/todos", s.assignTodos)
 	m.HandleFunc("GET /api/docs", s.listDocs)
 	m.HandleFunc("GET /api/doc", s.getDoc)
@@ -306,7 +310,48 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	self, _ := s.store.Server(r.Context(), s.store.Self)
 	writeJSON(w, map[string]any{"ok": true, "api_version": apiVersion, "min_client_api": max(s.config.MinClientAPI, 1),
 		"schema_version": s.store.SchemaVersion(r.Context()), "version": version, "build": buildID, "server": self,
-		"pr_sync": s.store.PRSyncStatus()})
+		"pr_sync": s.store.PRSyncStatus(), "tools": s.store.selfTools(r.Context())})
+}
+
+// listTools is every machine's tools and their recent calls; server=self, tool=
+// and calls=N narrow it.
+func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	server := q.Get("server")
+	if server == "self" {
+		server = s.store.Self
+	}
+	limit, _ := strconv.Atoi(q.Get("calls"))
+	ts, err := s.store.ToolStatuses(r.Context(), server)
+	if err != nil {
+		fail(w, err, "tools")
+		return
+	}
+	calls, err := s.store.ToolCalls(r.Context(), ToolCallFilter{ServerID: server, Tool: q.Get("tool"), Limit: limit})
+	if err != nil {
+		fail(w, err, "tool calls")
+		return
+	}
+	if q.Get("tool") != "" {
+		var only []ToolStatus
+		for _, t := range ts {
+			if t.Tool == q.Get("tool") {
+				only = append(only, t)
+			}
+		}
+		ts = only
+	}
+	if wantsJSON(r) {
+		if ts == nil {
+			ts = []ToolStatus{}
+		}
+		if calls == nil {
+			calls = []ToolCall{}
+		}
+		writeJSON(w, map[string]any{"api_version": apiVersion, "tools": ts, "calls": calls})
+		return
+	}
+	writeText(w, http.StatusOK, toolStatusText(ts))
 }
 
 func (s *Server) listServers(w http.ResponseWriter, r *http.Request) {

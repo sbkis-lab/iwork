@@ -471,6 +471,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 	}
 	writeQueueAndRevisions(t, s, sc)
 	writePRsAndGates(t, s, sc)
+	writeTools(t, s)
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -589,6 +590,31 @@ func writePRsAndGates(t *testing.T, s *Store, sc Scope) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// writeTools fills what schema v5 added: gh with an account, a success and a
+// failure, and the iwork CLI turned off.
+func writeTools(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	if err := s.RegisterTool(ctx, ghTool(PRSyncConfig{On: true, Interval: 90 * time.Second, Days: 10, GH: "gh"})); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RegisterTool(ctx, iworkTool(ServeConfig{})); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []ToolRun{
+		{Tool: "gh", Op: "search PRs"},
+		{Tool: "gh", Op: "check release v1.2.0 for web#7", Err: errors.New("gh exited 1: HTTP 502")},
+		{Tool: "iwork", Op: "list repos"},
+	} {
+		if err := s.RecordToolRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetToolAccount(ctx, "gh", "fixture"); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -30,7 +30,7 @@ var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 var pages = map[string]*template.Template{}
 
 func init() {
-	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error"} {
+	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools"} {
 		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/"+page+".html"))
 	}
 }
@@ -52,6 +52,26 @@ var templateFuncs = template.FuncMap{
 	"base":   path.Base,
 	"eq2":    func(a, b string) bool { return a == b },
 	"list":   func(items ...string) []string { return items },
+	"kinds": func() []string {
+		var out []string
+		for _, k := range TodoKinds {
+			out = append(out, k.Name)
+		}
+		return out
+	},
+	"gateLabel": gateLabel,
+	"gateDone":  gateDone,
+	"repoShort": repoName,
+	"prURL":     prURL,
+	"prChecks": func(c string) string {
+		return map[string]string{"success": "checks pass", "failure": "checks fail", "pending": "checks running"}[c]
+	},
+	"prReview": func(r string) string {
+		return map[string]string{"approved": "approved", "changes_requested": "changes requested", "review_required": "review required"}[r]
+	},
+	"since":   since,
+	"toolAge": toolAge,
+	"millis":  millis,
 	"docURL": func(d Document) string {
 		v := url.Values{"path": {d.Path}}
 		if d.TaskID != "" {
@@ -95,6 +115,81 @@ func ago(rfc string) string {
 		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
 	}
 	return t.Local().Format("2 Jan 2006")
+}
+
+// since is how long ago rfc was in the fewest characters, for the tool chips.
+func since(rfc string) string {
+	t, err := time.Parse(time.RFC3339, rfc)
+	if err != nil {
+		return ""
+	}
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", max(int(d.Seconds()), 0))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours()/24))
+}
+
+// toolAge is what a chip says after the tool's name: how long since it last
+// worked, or why it is not working.
+func toolAge(t ToolStatus) string {
+	switch t.State {
+	case "off", "failing":
+		return t.State
+	}
+	if t.LastOK == "" {
+		return "not run yet"
+	}
+	return since(t.LastOK)
+}
+
+func millis(ms int64) string {
+	if ms < 1000 {
+		return fmt.Sprintf("%dms", ms)
+	}
+	return fmt.Sprintf("%.1fs", float64(ms)/1000)
+}
+
+// gateLabel is what a waiting todo waits for, as its row starts:
+// "after api#12 merges".
+func gateLabel(g *TodoGate) string {
+	switch g.Kind {
+	case "merge":
+		return "after " + repoName(g.Repo) + "#" + strconv.Itoa(g.Number) + " merges"
+	case "deploy":
+		return "after " + repoName(g.Repo) + "#" + strconv.Itoa(g.Number) + " is released"
+	case "date":
+		return "after " + g.Date
+	}
+	if gateLeadRe.MatchString(g.Text) {
+		return g.Text
+	}
+	return "after " + g.Text
+}
+
+// gateDone is the same once the gate has opened: "api#12 merged".
+func gateDone(g *TodoGate) string {
+	switch g.Kind {
+	case "merge":
+		return repoName(g.Repo) + "#" + strconv.Itoa(g.Number) + " merged"
+	case "deploy":
+		return repoName(g.Repo) + "#" + strconv.Itoa(g.Number) + " released"
+	case "date":
+		return g.Date + " came"
+	}
+	return gateLeadRe.ReplaceAllString(g.Text, "") + ": done"
+}
+
+func prURL(p PullRequest) string {
+	if p.URL != "" {
+		return p.URL
+	}
+	return "https://github.com/" + p.Repo + "/pull/" + strconv.Itoa(p.Number)
 }
 
 // shownBranch is the task's branch when its name does not already say it, as
@@ -154,6 +249,14 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, status int
 	if _, ok := data["Live"]; !ok {
 		data["Live"] = true
 	}
+	if _, ok := data["AllTools"]; !ok {
+		data["AllTools"], _ = s.store.ToolStatuses(r.Context(), "")
+	}
+	data["Tools"] = toolChips(data["AllTools"].([]ToolStatus))
+	if c, err := r.Cookie(flashCookie); err == nil {
+		data["Flash"], _ = url.QueryUnescape(c.Value)
+		http.SetCookie(w, &http.Cookie{Name: flashCookie, Path: "/", MaxAge: -1})
+	}
 	var b bytes.Buffer
 	if err := pages[page].ExecuteTemplate(&b, "layout", data); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -179,12 +282,21 @@ func (s *Server) uiStoreError(w http.ResponseWriter, r *http.Request, err error)
 	case errors.Is(err, ErrNotFound):
 		s.uiError(w, r, 404, "Not found.")
 	case errors.Is(err, ErrConflict):
-		s.uiError(w, r, 409, strings.TrimPrefix(err.Error(), ErrConflict.Error()+": "))
+		s.uiError(w, r, 409, storeMessage(err))
 	case errors.Is(err, ErrInvalid):
-		s.uiError(w, r, 400, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": "))
+		s.uiError(w, r, 400, storeMessage(err))
 	default:
 		s.uiError(w, r, 500, err.Error())
 	}
+}
+
+const flashCookie = "iwork_flash"
+
+// flash carries a message to the page a form goes back to, shown once: what
+// the panel says when it could not do what a button asked, without an error
+// page.
+func flash(w http.ResponseWriter, msg string) {
+	http.SetCookie(w, &http.Cookie{Name: flashCookie, Value: url.QueryEscape(msg), Path: "/", MaxAge: 60, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 }
 
 func back(w http.ResponseWriter, r *http.Request, fallback string) {
@@ -224,6 +336,28 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("POST /templates/{name}", s.uiSaveTemplate)
 	m.HandleFunc("GET /new", s.uiNew)
 	m.HandleFunc("POST /new", s.uiSpawn)
+	m.HandleFunc("GET /tools", s.uiTools)
+	m.HandleFunc("GET /tools/chips", s.uiToolChips)
+}
+
+func (s *Server) uiTools(w http.ResponseWriter, r *http.Request) {
+	ts, _ := s.store.ToolStatuses(r.Context(), "")
+	calls, _ := s.store.ToolCalls(r.Context(), ToolCallFilter{Tool: r.URL.Query().Get("tool"), Limit: 100})
+	s.render(w, r, "tools", pageData{"Title": "Tools", "AllTools": ts, "Calls": calls, "Tool": r.URL.Query().Get("tool"), "Poll": "30s"})
+}
+
+// uiToolChips is the top bar's tools, refreshed on changes and every few
+// seconds for the ages.
+func (s *Server) uiToolChips(w http.ResponseWriter, r *http.Request) {
+	ts, _ := s.store.ToolStatuses(r.Context(), "")
+	var b bytes.Buffer
+	if err := pages["tools"].ExecuteTemplate(&b, "toolchips", toolChips(ts)); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = b.WriteTo(w)
 }
 
 type ProjectSummary struct {
@@ -375,8 +509,71 @@ func (s *Server) uiOverview(w http.ResponseWriter, r *http.Request) {
 	decisions, _ := s.store.Log(ctx, LogFilter{Kind: "decision", Limit: 15, Status: logStatus(revised)})
 	todos, _ := s.store.LatestTodos(ctx, 15)
 	queued, _ := s.store.Queue(ctx, QueueFilter{})
+	decide := s.decideTodos(ctx, "")
+	ready, _ := s.store.ReadyFollowUps(ctx, "", "")
+	tools, _ := s.store.ToolStatuses(ctx, "")
+	needTools := toolsNeedingYou(tools)
 	s.render(w, r, "overview", pageData{"Title": "Now", "Projects": sums, "Waiting": waiting, "Working": working, "Idle": idle,
-		"Loose": loose, "Decisions": decisions, "Revised": revised, "Todos": todos, "Queue": queueGroups(queued), "QueueCount": len(queued)})
+		"Loose": loose, "Decisions": decisions, "Revised": revised, "Todos": todos, "Queue": queueGroups(queued), "QueueCount": len(queued),
+		"Decide": decide, "Ready": ready, "AllTools": tools, "NeedTools": needTools, "NeedsCount": len(waiting) + len(decide) + len(needTools),
+		"Attention": s.prsNeedingAttention(ctx)})
+}
+
+// decideTodos are the open decide todos, a project's or every one, that are
+// not waiting on a gate: questions only the operator can settle.
+func (s *Server) decideTodos(ctx context.Context, projectID string) []Todo {
+	ts, _ := s.store.Todos(ctx, TodoFilter{ProjectID: projectID, Status: "open", Kind: "decide", Asc: true})
+	var out []Todo
+	for _, t := range ts {
+		if !t.Waiting() {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+type prAttention struct {
+	PullRequest
+	Why string
+	// Level is fail, changes, approved or stale, the order of the band.
+	Level    string
+	severity int
+}
+
+const prStaleAfter = 48 * time.Hour
+
+// prsNeedingAttention are the open PRs the operator should look at: checks
+// failing, changes requested, approved but not merged, or open a while with
+// no review; with the live task that links each, when one does.
+func (s *Server) prsNeedingAttention(ctx context.Context) []prAttention {
+	prs, err := s.store.PRs(ctx, PRFilter{State: "open"})
+	if err != nil {
+		return nil
+	}
+	tasks := s.store.livePRTasks(ctx)
+	var out []prAttention
+	for _, p := range prs {
+		a := prAttention{PullRequest: p}
+		created, _ := time.Parse(time.RFC3339, p.CreatedAt)
+		switch {
+		case p.Checks == "failure":
+			a.Why, a.Level, a.severity = "checks failing", "fail", 0
+		case p.Review == "changes_requested":
+			a.Why, a.Level, a.severity = "changes requested", "changes", 1
+		case p.Review == "approved" && !p.Draft:
+			a.Why, a.Level, a.severity = "approved, not merged", "approved", 2
+		case !p.Draft && p.Review != "approved" && !created.IsZero() && time.Since(created) > prStaleAfter:
+			a.Why, a.Level, a.severity = "open "+dur(p.CreatedAt)+" without review", "stale", 3
+		default:
+			continue
+		}
+		if t, ok := tasks[strings.ToLower(p.Ref().String())]; ok {
+			a.TaskID, a.TaskName = t.ID, t.Name
+		}
+		out = append(out, a)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].severity < out[j].severity })
+	return out
 }
 
 // logStatus is the filter for a list that hides revised entries unless asked.
@@ -461,12 +658,33 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 	}
 	revised := q.Get("revised") == "1"
 	decisions, _ := s.store.Log(ctx, LogFilter{ProjectID: p.ID, Kind: "decision", Limit: 12, Status: logStatus(revised)})
-	todos, _ := s.store.Todos(ctx, TodoFilter{ProjectID: p.ID, Status: "open"})
+	tkind := q.Get("tkind")
+	all, _ := s.store.Todos(ctx, TodoFilter{ProjectID: p.ID, Status: "open", Kind: tkind})
+	var todos []Todo
+	for _, t := range all {
+		if !t.Waiting() {
+			todos = append(todos, t)
+		}
+	}
+	waitingOn, _ := s.store.WaitingOn(ctx, p.ID, "")
+	waitingCount := 0
+	for _, g := range waitingOn {
+		waitingCount += len(g.Todos)
+	}
+	ready, _ := s.store.ReadyFollowUps(ctx, p.ID, "")
+	prs, prsMore := projectPRRows(s.store, ctx, p.ID)
 	queue, _ := s.store.Queue(ctx, QueueFilter{ProjectID: p.ID})
 	queued := len(queue)
 	unqueued := q.Get("unqueued") == "1"
 	if unqueued {
-		for _, t := range todos {
+		open := todos
+		if tkind != "" {
+			open, _ = s.store.Todos(ctx, TodoFilter{ProjectID: p.ID, Status: "open"})
+		}
+		for _, t := range open {
+			if t.Waiting() {
+				continue
+			}
 			if t.QueuedAt == "" && t.AssignedTaskID == "" {
 				queue = append(queue, t)
 			}
@@ -511,6 +729,7 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 		live = append(live, liveRow{t, combineState(taskSessions[t.ID]), taskSessions[t.ID], last[t.ID]})
 	}
 	waiting, working, _ := s.waitingAndWorking(ctx, sum.Sessions)
+	decide := s.decideTodos(ctx, p.ID)
 	var handoff string
 	if len(handoffs) > 0 {
 		if d, err := s.store.DocByID(ctx, handoffs[0].ID); err == nil {
@@ -524,7 +743,44 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 		"Handoffs": handoffs, "Handoff": handoff, "DocGroups": groupDocs(notes), "LiveTasks": live, "PastTasks": past,
 		"Tiles": s.tiles(ctx, sum), "LogOpen": f.Kind != "" || f.Query != "" || f.TaskID != "" || before > 0,
 		"MemorySlug": memSlug, "MemoryFiles": memFiles,
+		"TKind": tkind, "WaitingOn": waitingOn, "WaitingCount": waitingCount, "Ready": ready, "Decide": decide,
+		"PRs": prs, "PRsMore": prsMore, "NeedsCount": len(waiting) + len(decide),
 	})
+}
+
+const projectPRsShown = 10
+
+// projectPRRows are a project's PRs for its sidebar: the open ones, then
+// those merged or closed in the last few days, newest first; and how many
+// older ones are left out.
+func projectPRRows(st *Store, ctx context.Context, projectID string) ([]PullRequest, int) {
+	prs, err := st.ProjectPRs(ctx, projectID)
+	if err != nil {
+		return nil, 0
+	}
+	recent := time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339)
+	var open, done []PullRequest
+	seen := map[string]bool{}
+	for _, p := range prs {
+		key := strings.ToLower(p.Ref().String())
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		switch {
+		case p.State == "open" || p.SyncedAt == "":
+			open = append(open, p)
+		case p.UpdatedAt >= recent:
+			done = append(done, p)
+		}
+	}
+	rows := append(open, done...)
+	more := len(seen) - len(rows)
+	if len(rows) > projectPRsShown {
+		more += len(rows) - projectPRsShown
+		rows = rows[:projectPRsShown]
+	}
+	return rows, more
 }
 
 type tile struct {
@@ -691,7 +947,7 @@ func (s *Server) uiCapture(w http.ResponseWriter, r *http.Request) {
 	sc := Scope{ProjectID: p.ID}
 	kind, text := r.FormValue("kind"), r.FormValue("text")
 	if kind == "todo" {
-		_, err = s.store.AddTodo(r.Context(), sc, text)
+		_, err = s.store.CreateTodo(r.Context(), sc, NewTodo{Text: text, Kind: r.FormValue("todo_kind"), After: r.FormValue("after")})
 	} else {
 		_, err = s.store.AppendLog(r.Context(), sc, kind, text)
 	}
@@ -711,9 +967,17 @@ func (s *Server) uiTodo(w http.ResponseWriter, r *http.Request) {
 	}
 	// By row, not by handle, so an old collision cannot make a click mean
 	// another todo; and closed by no task, since the operator closed it.
-	switch action := r.PathValue("action"); action {
+	action := r.PathValue("action")
+	switch action {
 	case "queue", "unqueue":
 		_, err = s.store.SetTodoQueued(r.Context(), t.ID, action == "queue")
+	case "kind":
+		var k string
+		if k, err = todoKind(r.FormValue("kind")); err == nil {
+			_, err = s.store.setTodoKind(r.Context(), t, k)
+		}
+	case "open-gate":
+		_, err = s.store.openGate(r.Context(), t, "operator")
 	default:
 		status := map[string]string{"done": "done", "drop": "dropped", "reopen": "open"}[action]
 		if status == "" {
@@ -722,11 +986,28 @@ func (s *Server) uiTodo(w http.ResponseWriter, r *http.Request) {
 		}
 		_, err = s.store.setTodoStatus(r.Context(), t, status, "", "")
 	}
-	if err != nil {
+	switch {
+	case err == nil:
+	case action == "queue" && t.Waiting():
+		flash(w, "Not queued: "+t.Handle+" waits "+gateLabel(t.Gate)+". It can be queued once that happens.")
+	case errors.Is(err, ErrConflict), errors.Is(err, ErrInvalid):
+		flash(w, storeMessage(err))
+	default:
 		s.uiStoreError(w, r, err)
 		return
 	}
 	back(w, r, "/todos")
+}
+
+// storeMessage is a store error as the operator reads it, without the
+// sentinel's prefix.
+func storeMessage(err error) string {
+	for _, e := range []error{ErrConflict, ErrInvalid} {
+		if errors.Is(err, e) {
+			return strings.TrimPrefix(err.Error(), e.Error()+": ")
+		}
+	}
+	return err.Error()
 }
 
 // uiLogAction revokes an entry (a reason is required) or records new text in
@@ -762,11 +1043,15 @@ func (s *Server) uiQueueAdd(w http.ResponseWriter, r *http.Request) {
 		s.uiError(w, r, 400, "Choose a project for the todo.")
 		return
 	}
-	t, err := s.store.AddTodo(r.Context(), Scope{ProjectID: p.ID}, r.FormValue("text"))
-	if err == nil {
-		_, err = s.store.SetTodoQueued(r.Context(), t.ID, true)
-	}
+	t, err := s.store.CreateTodo(r.Context(), Scope{ProjectID: p.ID}, NewTodo{Text: r.FormValue("text"), Kind: r.FormValue("kind"), After: r.FormValue("after")})
 	if err != nil {
+		s.uiStoreError(w, r, err)
+		return
+	}
+	// A todo that waits is recorded but cannot be queued until its gate opens.
+	if t.Waiting() {
+		flash(w, "Recorded "+t.Handle+", not queued: it waits "+gateLabel(t.Gate)+". Queue it once that happens.")
+	} else if _, err := s.store.SetTodoQueued(r.Context(), t.ID, true); err != nil {
 		s.uiStoreError(w, r, err)
 		return
 	}
@@ -807,8 +1092,9 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 		slug = claudeSlug(t.Location.Path)
 		files = s.memoryFiles(slug)
 	}
+	prs, _ := s.store.TaskPRs(ctx, t.ID)
 	s.render(w, r, "task", pageData{
-		"Title": t.Name, "Project": t.ProjectID, "T": t, "Events": events, "Log": entries, "Todos": todos, "Docs": docs,
+		"Title": t.Name, "Project": t.ProjectID, "T": t, "Events": events, "PRs": prs, "Log": entries, "Todos": todos, "Docs": docs,
 		"Sessions": sessions, "Tiles": tiles, "Agents": agents, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body),
 		"MemorySlug": slug, "MemoryFiles": files,
 	})
@@ -908,7 +1194,7 @@ func (s *Server) uiSaveDoc(w http.ResponseWriter, r *http.Request) {
 func (s *Server) uiTodos(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
-	f := TodoFilter{Status: q.Get("status"), Query: q.Get("q")}
+	f := TodoFilter{Status: q.Get("status"), Query: q.Get("q"), Kind: q.Get("kind")}
 	if f.Status == "" {
 		f.Status = "open"
 	}
@@ -1081,7 +1367,11 @@ func (s *Server) repoChoices(ctx context.Context) []string {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.config.IworkBin, "--complete-repos", "")
 	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	var out []byte
+	err := s.store.RunTool(ctx, "iwork", "list repos", func() (err error) {
+		out, err = cmd.Output()
+		return err
+	})
 	if err != nil {
 		return nil
 	}

@@ -390,6 +390,26 @@ func (s *Store) LinkPRsByBranch(ctx context.Context) (int, error) {
 	return n, nil
 }
 
+// livePRTasks maps each PR a live task links ("owner/repo#N", lower case)
+// to that task.
+func (s *Store) livePRTasks(ctx context.Context) map[string]Task {
+	out := map[string]Task{}
+	rows, err := s.db.QueryContext(ctx, `SELECT l.repo, l.number, t.id, t.name FROM task_prs l JOIN tasks t ON t.id = l.task_id
+		WHERE t.status = 'active' AND l.unlinked_at IS NULL ORDER BY l.linked_at`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r PRRef
+		var t Task
+		if rows.Scan(&r.Repo, &r.Number, &t.ID, &t.Name) == nil {
+			out[strings.ToLower(r.String())] = t
+		}
+	}
+	return out
+}
+
 // prsToRefresh are the PRs a sync looks up by number because its search may
 // not reach them: linked to a live task, or named by the gate of an open
 // todo, and not merged or closed already.

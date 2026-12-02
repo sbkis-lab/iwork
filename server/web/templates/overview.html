@@ -1,8 +1,25 @@
 {{define "content"}}
-<section class="panel needs{{if .Waiting}} on{{end}}">
-  <div class="head"><h2>Needs you{{with .Waiting}} <span class="count">{{len .}}</span>{{end}}</h2></div>
-  {{if .Waiting}}{{template "agents" .Waiting}}{{else}}<p class="quiet-line">Nothing is waiting on you.</p>{{end}}
+<div class="{{if .Ready}}split needs-row{{end}}">
+<section class="panel needs{{if .NeedsCount}} on{{end}}">
+  <div class="head"><h2>Needs you{{with .NeedsCount}} <span class="count">{{.}}</span>{{end}}</h2></div>
+  {{if .Waiting}}{{template "agents" .Waiting}}{{end}}
+  {{if or .NeedTools .Decide}}<ul class="rows">{{template "toolneeds" .NeedTools}}{{range .Decide}}{{template "todo" .}}{{end}}</ul>{{end}}
+  {{if not .NeedsCount}}<p class="quiet-line">Nothing is waiting on you.</p>{{end}}
 </section>
+{{if .Ready}}
+<section class="panel ready-band">
+  <div class="head"><h2>Ready follow-ups <span class="count">{{len .Ready}}</span></h2><span class="muted small">what they waited for happened</span></div>
+  <ul class="rows">{{range .Ready}}{{template "todo" .}}{{end}}</ul>
+</section>
+{{end}}
+</div>
+
+{{if .Attention}}
+<section class="panel attention">
+  <div class="head"><h2>PRs needing attention <span class="count">{{len .Attention}}</span></h2></div>
+  <ul class="prs">{{range .Attention}}<li>{{template "prref" .PullRequest}} <span class="why w-{{.Level}}">{{.Why}}</span> <span class="prtitle" title="{{.Title}}">{{.Title}}</span>{{if .TaskName}}<a class="chip" href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{end}}</li>{{end}}</ul>
+</section>
+{{end}}
 
 <section class="panel queue" id="queue">
   <div class="head"><h2>Work queue <span class="count">{{.QueueCount}}</span></h2>{{template "queueadd" .}}</div>
