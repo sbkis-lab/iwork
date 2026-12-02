@@ -232,3 +232,22 @@ form.queue-add input[name=text] { flex: 1; min-width: 160px; }
 .mission-side .panel.queue .rows { max-height: 360px; overflow-y: auto; }
 .narrow fieldset { min-width: 0; }
 .narrow fieldset .list li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile header > a.open + a, .tile header > a:last-child:not(:first-child) { font-size: 12px; }
+.tile-info:empty { display: none; }
+.tile-info { border-bottom: 1px solid var(--line); font-size: 12px; }
+.tm { display: flex; gap: 10px; align-items: baseline; padding: 3px 10px; white-space: nowrap; overflow: hidden; }
+.tm > span:first-child { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.sub-run { color: var(--work); flex: none; }
+.sas { max-height: 6.2em; overflow-y: auto; padding: 0 10px 3px; }
+.sa { display: flex; gap: 8px; white-space: nowrap; line-height: 1.5; }
+.sa .d { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sa .m, .sa .e { flex: none; color: var(--muted); }
+.sa.running .e { color: var(--work); }
+.sa.done, .sa.failed, .sa.stale { opacity: .6; }
+.sa.failed .e { color: var(--danger); }
+.list .agent-meta { white-space: normal; }
+.list .sas { padding: 0 0 2px 0; max-height: none; }
+.am { font-size: 11.5px; margin-left: 4px; }
+.fullbody { max-width: 1100px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 14px 12px; font-size: 13px; line-height: 1.5; }
+.tile-info.wide { max-width: 1100px; margin-bottom: 8px; }
+.earlier { text-align: center; padding: 4px 0 8px; }

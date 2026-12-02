@@ -30,7 +30,7 @@ var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 var pages = map[string]*template.Template{}
 
 func init() {
-	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "error"} {
+	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error"} {
 		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/"+page+".html"))
 	}
 }
@@ -211,6 +211,7 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("POST /queue", s.uiQueueAdd)
 	m.HandleFunc("GET /t/{ref}", s.uiTask)
 	m.HandleFunc("GET /s/{id}/tail", s.uiTile)
+	m.HandleFunc("GET /s/{id}", s.uiSession)
 	m.HandleFunc("GET /doc", s.uiDoc)
 	m.HandleFunc("POST /doc", s.uiSaveDoc)
 	m.HandleFunc("GET /raw", s.getDoc)
@@ -290,6 +291,7 @@ func (s *Server) summarize(ctx context.Context, p Project, sessions []Session) (
 type agentRow struct {
 	Session
 	Last LogEntry
+	Info SessionInfo
 }
 
 // agentRows pairs each session with what its task, or for a master its
@@ -310,7 +312,7 @@ func (s *Server) agentRows(ctx context.Context, ss []Session) []agentRow {
 		if key == "" {
 			key = "p:" + x.ProjectID
 		}
-		rows = append(rows, agentRow{x, last[key]})
+		rows = append(rows, agentRow{x, last[key], s.harness(x.Agent).Info(x.Transcript, false)})
 	}
 	return rows
 }
@@ -529,6 +531,30 @@ type tile struct {
 	Session
 	Branch string
 	Items  []TranscriptItem
+	Info   SessionInfo
+}
+
+type sessionView struct {
+	Items []TranscriptItem
+	Info  SessionInfo
+}
+
+// sessionView is what a tile shows of a session. The transcript is found by
+// session id in the database, and read only if it lies under the harness's
+// directory.
+func (s *Server) sessionView(ctx context.Context, id string) sessionView {
+	agent, path, err := s.store.sessionFile(ctx, id)
+	if err != nil {
+		return sessionView{}
+	}
+	h := s.harness(agent)
+	items, _ := h.Tail(path)
+	return sessionView{items, h.Info(path, true)}
+}
+
+func (s *Server) newTile(ctx context.Context, x Session, branch string) tile {
+	v := s.sessionView(ctx, x.ID)
+	return tile{x, branch, v.Items, v.Info}
 }
 
 // tiles are the project's live sessions as the project page shows them: the
@@ -560,16 +586,23 @@ func (s *Server) tiles(ctx context.Context, sum ProjectSummary) []tile {
 	})
 	out := make([]tile, 0, len(ss))
 	for _, x := range ss {
-		out = append(out, tile{x, branches[x.TaskID], s.Transcript(ctx, x.ID)})
+		out = append(out, s.newTile(ctx, x, branches[x.TaskID]))
 	}
 	return out
 }
 
-// uiTile is one tile's transcript, polled by the project page. It is addressed
-// by session id only: the path comes from the database, never the request.
+// uiTile is one tile's transcript and the header and subagent strip that
+// go with it, polled by the page. It is addressed by session id only: the path
+// comes from the database, never the request.
 func (s *Server) uiTile(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	v := s.sessionView(r.Context(), id)
+	s.fragment(w, "tilepoll", tile{Session: Session{ID: id}, Items: v.Items, Info: v.Info})
+}
+
+func (s *Server) fragment(w http.ResponseWriter, name string, data any) {
 	var b bytes.Buffer
-	if err := pages["project"].ExecuteTemplate(&b, "tilebody", s.Transcript(r.Context(), r.PathValue("id"))); err != nil {
+	if err := pages["project"].ExecuteTemplate(&b, name, data); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -577,6 +610,32 @@ func (s *Server) uiTile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = b.WriteTo(w)
+}
+
+const sessionPageItems = 80
+
+// uiSession is a session's whole conversation, newest at the bottom, in pages
+// read back from the end of its transcript. With before it is only the page
+// before that byte offset, for the "Load earlier" button.
+func (s *Server) uiSession(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	head, err := s.store.SessionHead(ctx, id)
+	if err != nil {
+		s.uiError(w, r, 404, "No session '"+id+"'.")
+		return
+	}
+	h := s.harness(head.Agent)
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	items, earlier, _ := h.Page(head.Transcript, before, sessionPageItems)
+	if r.URL.Query().Has("before") {
+		s.fragment(w, "pagefrag", map[string]any{"ID": id, "Items": items, "Before": earlier})
+		return
+	}
+	s.render(w, r, "session", pageData{
+		"Title": "Session", "Project": head.ProjectID, "S": head, "Info": h.Info(head.Transcript, true),
+		"ID": id, "Items": items, "Before": earlier, "Live": false,
+	})
 }
 
 // excerpt is the first lines of a document that say something, for a preview.
@@ -728,12 +787,16 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 	sessions, _ := s.store.LiveSessions(ctx, SessionFilter{TaskID: t.ID})
 	var tiles []tile
 	for _, x := range sessions {
-		tiles = append(tiles, tile{x, shownBranch(t), s.Transcript(ctx, x.ID)})
+		tiles = append(tiles, s.newTile(ctx, x, shownBranch(t)))
 	}
+	agents := tiles
 	if len(tiles) == 0 {
 		if x, err := s.store.LastTaskSession(ctx, t.ID); err == nil {
 			x.TaskName = t.Name
-			tiles = append(tiles, tile{x, shownBranch(t), s.Transcript(ctx, x.ID)})
+			// An ended session's subagents are not running whatever their files say.
+			tl := s.newTile(ctx, x, shownBranch(t))
+			tl.Info.Subagents = nil
+			tiles = append(tiles, tl)
 		}
 	}
 	sc := Scope{ProjectID: t.ProjectID, TaskID: t.ID}
@@ -746,7 +809,7 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 	}
 	s.render(w, r, "task", pageData{
 		"Title": t.Name, "Project": t.ProjectID, "T": t, "Events": events, "Log": entries, "Todos": todos, "Docs": docs,
-		"Sessions": sessions, "Tiles": tiles, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body),
+		"Sessions": sessions, "Tiles": tiles, "Agents": agents, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body),
 		"MemorySlug": slug, "MemoryFiles": files,
 	})
 }

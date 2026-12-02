@@ -34,7 +34,9 @@
 <aside class="col-side">
   <section class="panel">
     <div class="head"><h2>Agents</h2></div>
-    <ul class="list">{{range .Sessions}}<li>{{template "state" .State}} <span class="muted" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span> {{.Role}}{{if .Pane}} <span class="muted">· pane {{.Pane}}</span>{{end}}{{if multi}} <span class="muted">· {{.ServerName}}</span>{{end}}{{if .Unknown}} <span class="warn">machine not reporting</span>{{end}}</li>{{else}}<li class="muted">No live session.</li>{{end}}</ul>
+    <ul class="list">{{range .Agents}}{{$i := .Info}}<li>{{template "state" .State}} <span class="muted" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span> {{.Role}}{{if .Pane}} <span class="muted">· pane {{.Pane}}</span>{{end}}{{if multi}} <span class="muted">· {{.ServerName}}</span>{{end}}{{if .Unknown}} <span class="warn">machine not reporting</span>{{end}}
+      {{with $i.Line}}<div class="agent-meta muted">{{.}}{{with $i.Version}} · {{$i.Product}} {{.}}{{end}}{{with $i.Permission}} · {{.}} mode{{end}}</div>{{end}}
+      {{template "subagents" $i.Subagents}}</li>{{else}}<li class="muted">No live session.</li>{{end}}</ul>
   </section>
   <section class="panel">
     <div class="head"><h2>Documents <span class="count">{{len .Docs}}</span></h2></div>

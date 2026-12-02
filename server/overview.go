@@ -68,3 +68,21 @@ func (s *Store) LastTaskSession(ctx context.Context, taskID string) (Session, er
 	}
 	return x, err
 }
+
+// SessionHead is a session, live or ended, with the names of its task and
+// project, for the page of its whole conversation.
+func (s *Store) SessionHead(ctx context.Context, id string) (Session, error) {
+	var x Session
+	var ended string
+	err := s.db.QueryRowContext(ctx, `SELECT x.id, x.agent, x.role, coalesce(x.task_id, ''), coalesce(t.name, ''), coalesce(x.project_id, ''),
+		coalesce(p.name, ''), coalesce(x.transcript, ''), x.state, x.state_at, coalesce(x.ended_at, '')
+		FROM sessions x LEFT JOIN tasks t ON t.id = x.task_id LEFT JOIN projects p ON p.id = x.project_id WHERE x.id = ?`, id).
+		Scan(&x.ID, &x.Agent, &x.Role, &x.TaskID, &x.TaskName, &x.ProjectID, &x.ProjectName, &x.Transcript, &x.State, &x.StateAt, &ended)
+	if errors.Is(err, sql.ErrNoRows) {
+		return x, ErrNotFound
+	}
+	if ended != "" {
+		x.State = "ended"
+	}
+	return x, err
+}

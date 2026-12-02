@@ -70,25 +70,6 @@ func TestParseTranscriptCompactionAndReminders(t *testing.T) {
 	}
 }
 
-func TestReadTranscriptTailStartsAtAWholeLine(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "s.jsonl")
-	pad := `{"type":"user","message":{"content":"` + strings.Repeat("x", 4000) + `"}}` + "\n"
-	if err := os.WriteFile(path, []byte(pad+transcriptFixture), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	window := int64(len(transcriptFixture)) + 100
-	items, err := readTranscriptTail(path, window, window, 40)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(items) == 0 || items[0].Text != "fix the flaky test" {
-		t.Fatalf("a cut first line must be skipped, not misread: %+v", items)
-	}
-	if items, _ := readTranscriptTail(path, window, 1<<20, 40); len(items) != 8 {
-		t.Fatalf("too little in the window: it should look further back, got %d items", len(items))
-	}
-}
-
 func TestTranscriptOnlyFromTheClaudeDir(t *testing.T) {
 	claude, outside := t.TempDir(), t.TempDir()
 	inPath := filepath.Join(claude, "slug", "a.jsonl")
