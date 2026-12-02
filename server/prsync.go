@@ -1,0 +1,515 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The PR sync asks GitHub, through whoever 'gh' is logged in as on this
+// machine, for the PRs that account opened in the last few days, plus the
+// ones tasks link to or todo gates name, in one GraphQL query per round where
+// it can. Several machines on one database each sync their own account.
+
+type PRSyncConfig struct {
+	On       bool
+	Interval time.Duration
+	Days     int
+	// The gh binary, a name looked up on PATH or a path.
+	GH string
+}
+
+type PRSyncStatus struct {
+	On bool `json:"on"`
+	// Why it is not syncing, when it is not.
+	Reason      string `json:"reason,omitempty"`
+	Account     string `json:"account,omitempty"`
+	LastSuccess string `json:"last_success,omitempty"`
+	LastError   string `json:"last_error,omitempty"`
+	LastErrorAt string `json:"last_error_at,omitempty"`
+	Interval    string `json:"interval,omitempty"`
+	Days        int    `json:"days,omitempty"`
+}
+
+const minPRSyncInterval = 30 * time.Second
+
+// ghRunner runs gh and returns what it printed; the tests stand in for it.
+type ghRunner func(ctx context.Context, args ...string) ([]byte, error)
+
+var errGHMissing = errors.New("gh is not installed")
+
+type ghError struct {
+	code   int
+	stderr string
+}
+
+func (e *ghError) Error() string {
+	line, _, _ := strings.Cut(e.stderr, "\n")
+	return fmt.Sprintf("gh exited %d: %s", e.code, line)
+}
+
+// gh exits 4 when it has no login.
+func ghNotLoggedIn(err error) bool {
+	var ge *ghError
+	return errors.As(err, &ge) && (ge.code == 4 || strings.Contains(ge.stderr, "gh auth login"))
+}
+
+func execGH(bin string) ghRunner {
+	return func(ctx context.Context, args ...string) ([]byte, error) {
+		path, err := exec.LookPath(bin)
+		if err != nil {
+			return nil, errGHMissing
+		}
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, path, args...)
+		cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "NO_COLOR=1", "GH_NO_UPDATE_NOTIFIER=1")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			code := -1
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				code = ee.ExitCode()
+			}
+			return out, &ghError{code: code, stderr: strings.TrimSpace(stderr.String())}
+		}
+		return out, nil
+	}
+}
+
+type prSyncer struct {
+	store *Store
+	cfg   PRSyncConfig
+	gh    ghRunner
+
+	mu     sync.Mutex
+	status PRSyncStatus
+	// Commits found in no release yet, by repo, commit and tag: asked again
+	// only once a newer release appears.
+	notReleased map[string]bool
+}
+
+// ConfigurePRSync sets up this server's PR sync; Background runs it.
+func (s *Store) ConfigurePRSync(cfg PRSyncConfig) {
+	s.prSync = newPRSyncer(s, cfg, execGH(cfg.GH))
+}
+
+func newPRSyncer(s *Store, cfg PRSyncConfig, gh ghRunner) *prSyncer {
+	if cfg.Interval < minPRSyncInterval {
+		cfg.Interval = minPRSyncInterval
+	}
+	if cfg.Days < 1 {
+		cfg.Days = 10
+	}
+	p := &prSyncer{store: s, cfg: cfg, gh: gh, notReleased: map[string]bool{}}
+	p.status = PRSyncStatus{On: cfg.On, Interval: cfg.Interval.String(), Days: cfg.Days}
+	if !cfg.On {
+		p.status.Reason = "turned off (IWORK_PR_SYNC=off)"
+	}
+	return p
+}
+
+// PRSyncStatus is whether this server syncs PRs, as whom, and how it went.
+func (s *Store) PRSyncStatus() PRSyncStatus {
+	if s.prSync == nil {
+		return PRSyncStatus{Reason: "not set up on this server"}
+	}
+	s.prSync.mu.Lock()
+	defer s.prSync.mu.Unlock()
+	return s.prSync.status
+}
+
+func (p *prSyncer) loop(ctx context.Context) {
+	if !p.cfg.On {
+		return
+	}
+	for {
+		_ = p.round(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(p.cfg.Interval):
+		}
+	}
+}
+
+func (p *prSyncer) failed(err error) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case errors.Is(err, errGHMissing):
+		p.status.On, p.status.Reason = false, fmt.Sprintf("gh is not installed here (looked for '%s'); set IWORK_GH", p.cfg.GH)
+	case ghNotLoggedIn(err):
+		p.status.On, p.status.Reason = false, "gh is not logged in on this machine ('gh auth login')"
+	default:
+		p.status.LastError, p.status.LastErrorAt = err.Error(), p.store.at()
+	}
+	return err
+}
+
+// round is one sync: fetch, record, link by branch, then open the gates the
+// new state decides.
+func (p *prSyncer) round(ctx context.Context) error {
+	extra, err := p.store.prsToRefresh(ctx)
+	if err != nil {
+		return p.failed(err)
+	}
+	from := p.store.now().AddDate(0, 0, -p.cfg.Days).UTC().Format("2006-01-02")
+	prs, login, answered, err := p.fetch(ctx, "is:pr author:@me created:>="+from, extra)
+	if !answered {
+		return p.failed(err)
+	}
+	if _, err := p.store.UpsertPRs(ctx, prs); err != nil {
+		return p.failed(err)
+	}
+	if _, err := p.store.LinkPRsByBranch(ctx); err != nil {
+		return p.failed(err)
+	}
+	if _, err := p.store.OpenDueGates(ctx); err != nil {
+		return p.failed(err)
+	}
+	deployErr := p.checkDeploys(ctx)
+	if err == nil {
+		err = deployErr
+	}
+	p.mu.Lock()
+	p.status.On, p.status.Reason, p.status.LastSuccess = true, "", p.store.at()
+	if login != "" {
+		p.status.Account = login
+	}
+	// A lookup that keeps failing (a PR linked by a typo, a repo this account
+	// cannot see) shows until it is fixed; one that passed is cleared.
+	if err == nil {
+		p.status.LastError, p.status.LastErrorAt = "", ""
+	}
+	p.mu.Unlock()
+	if err != nil {
+		return p.failed(err)
+	}
+	return nil
+}
+
+const ghPRFields = `number title url isDraft state createdAt updatedAt mergedAt headRefName baseRefName
+	author { login } repository { nameWithOwner } mergeCommit { oid } reviewDecision
+	commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`
+
+// Aliased lookups per query: GitHub caps a query's cost, and a few dozen
+// stays far below it.
+const ghAliasesPerQuery = 40
+
+func splitRepo(repo string) (owner, name string, ok bool) {
+	if !repoOwnRe.MatchString(repo) {
+		return "", "", false
+	}
+	owner, name, _ = strings.Cut(repo, "/")
+	return owner, name, true
+}
+
+func prQuery(search bool, extra []PRRef) string {
+	var b strings.Builder
+	if search {
+		b.WriteString("query($q: String!, $after: String) {\n  viewer { login }\n")
+		b.WriteString("  search(query: $q, type: ISSUE, first: 50, after: $after) { pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { ...pr } } }\n")
+	} else {
+		b.WriteString("query {\n  viewer { login }\n")
+	}
+	for i, r := range extra {
+		owner, name, _ := splitRepo(r.Repo)
+		fmt.Fprintf(&b, "  p%d: repository(owner: %q, name: %q) { pullRequest(number: %d) { ...pr } }\n", i, owner, name, r.Number)
+	}
+	if search || len(extra) > 0 {
+		b.WriteString("}\nfragment pr on PullRequest { " + ghPRFields + " }\n")
+	} else {
+		b.WriteString("}\n")
+	}
+	return b.String()
+}
+
+type ghPR struct {
+	Number      int     `json:"number"`
+	Title       string  `json:"title"`
+	URL         string  `json:"url"`
+	IsDraft     bool    `json:"isDraft"`
+	State       string  `json:"state"`
+	CreatedAt   string  `json:"createdAt"`
+	UpdatedAt   string  `json:"updatedAt"`
+	MergedAt    *string `json:"mergedAt"`
+	HeadRefName string  `json:"headRefName"`
+	BaseRefName string  `json:"baseRefName"`
+	Author      *struct {
+		Login string `json:"login"`
+	} `json:"author"`
+	Repository struct {
+		NameWithOwner string `json:"nameWithOwner"`
+	} `json:"repository"`
+	MergeCommit *struct {
+		Oid string `json:"oid"`
+	} `json:"mergeCommit"`
+	ReviewDecision *string `json:"reviewDecision"`
+	Commits        struct {
+		Nodes []struct {
+			Commit struct {
+				StatusCheckRollup *struct {
+					State string `json:"state"`
+				} `json:"statusCheckRollup"`
+			} `json:"commit"`
+		} `json:"nodes"`
+	} `json:"commits"`
+}
+
+func (g ghPR) pullRequest() (PullRequest, bool) {
+	if g.Number <= 0 || g.Repository.NameWithOwner == "" {
+		return PullRequest{}, false
+	}
+	p := PullRequest{Repo: g.Repository.NameWithOwner, Number: g.Number, Title: g.Title, URL: g.URL, Draft: g.IsDraft,
+		State: strings.ToLower(g.State), HeadRef: g.HeadRefName, BaseRef: g.BaseRefName, CreatedAt: g.CreatedAt, UpdatedAt: g.UpdatedAt,
+		Checks: "none", Review: "none"}
+	switch p.State {
+	case "open", "closed", "merged":
+	default:
+		return PullRequest{}, false
+	}
+	if g.Author != nil {
+		p.Author = g.Author.Login
+	}
+	if g.MergedAt != nil {
+		p.MergedAt = *g.MergedAt
+	}
+	if g.MergeCommit != nil {
+		p.MergeCommit = g.MergeCommit.Oid
+	}
+	if g.ReviewDecision != nil {
+		switch r := strings.ToLower(*g.ReviewDecision); r {
+		case "approved", "changes_requested", "review_required":
+			p.Review = r
+		}
+	}
+	if n := g.Commits.Nodes; len(n) > 0 && n[len(n)-1].Commit.StatusCheckRollup != nil {
+		switch n[len(n)-1].Commit.StatusCheckRollup.State {
+		case "SUCCESS":
+			p.Checks = "success"
+		case "FAILURE", "ERROR":
+			p.Checks = "failure"
+		case "PENDING", "EXPECTED":
+			p.Checks = "pending"
+		}
+	}
+	return p, true
+}
+
+type ghResponse struct {
+	Data   map[string]json.RawMessage `json:"data"`
+	Errors []struct {
+		Message string `json:"message"`
+	} `json:"errors"`
+}
+
+// graphql runs one query. GitHub answers a query with some lookups that failed
+// (a PR deleted, a repo out of reach) with the rest of the data and a list of
+// errors, and gh then exits non-zero: the data is kept, the error returned.
+func (p *prSyncer) graphql(ctx context.Context, query string, vars ...string) (map[string]json.RawMessage, error) {
+	args := []string{"api", "graphql", "-f", "query=" + query}
+	for _, v := range vars {
+		args = append(args, "-f", v)
+	}
+	out, runErr := p.gh(ctx, args...)
+	var res ghResponse
+	if len(bytes.TrimSpace(out)) == 0 || json.Unmarshal(out, &res) != nil || res.Data == nil {
+		if runErr == nil {
+			runErr = errors.New("gh api graphql: no data in its answer")
+		}
+		return nil, runErr
+	}
+	if len(res.Errors) > 0 {
+		return res.Data, fmt.Errorf("GitHub: %s", res.Errors[0].Message)
+	}
+	if ghNotLoggedIn(runErr) || errors.Is(runErr, errGHMissing) {
+		return res.Data, runErr
+	}
+	return res.Data, nil
+}
+
+func viewerLogin(data map[string]json.RawMessage) string {
+	var v struct {
+		Login string `json:"login"`
+	}
+	_ = json.Unmarshal(data["viewer"], &v)
+	return v.Login
+}
+
+// fetch returns the PRs the search finds, then the extra ones by number;
+// answered is whether GitHub answered at all.
+func (p *prSyncer) fetch(ctx context.Context, search string, extra []PRRef) (out []PullRequest, login string, answered bool, err error) {
+	var valid []PRRef
+	for _, r := range extra {
+		if _, _, ok := splitRepo(r.Repo); ok {
+			valid = append(valid, r)
+		}
+	}
+	var firstErr error
+	keep := func(err error) {
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	addAliases := func(data map[string]json.RawMessage, n int) {
+		for i := 0; i < n; i++ {
+			var repo struct {
+				PullRequest *ghPR `json:"pullRequest"`
+			}
+			if json.Unmarshal(data["p"+strconv.Itoa(i)], &repo) == nil && repo.PullRequest != nil {
+				if pr, ok := repo.PullRequest.pullRequest(); ok {
+					out = append(out, pr)
+				}
+			}
+		}
+	}
+
+	first := valid[:min(len(valid), ghAliasesPerQuery)]
+	rest := valid[len(first):]
+	cursor := ""
+	for page := 0; page < 20; page++ {
+		aliases := []PRRef(nil)
+		if page == 0 {
+			aliases = first
+		}
+		vars := []string{"q=" + search}
+		if cursor != "" {
+			vars = append(vars, "after="+cursor)
+		}
+		data, err := p.graphql(ctx, prQuery(true, aliases), vars...)
+		if err != nil {
+			if data == nil {
+				return out, login, answered, err
+			}
+			keep(err)
+		}
+		answered = true
+		if l := viewerLogin(data); l != "" {
+			login = l
+		}
+		addAliases(data, len(aliases))
+		var sr struct {
+			PageInfo struct {
+				HasNextPage bool   `json:"hasNextPage"`
+				EndCursor   string `json:"endCursor"`
+			} `json:"pageInfo"`
+			Nodes []ghPR `json:"nodes"`
+		}
+		_ = json.Unmarshal(data["search"], &sr)
+		for _, n := range sr.Nodes {
+			if pr, ok := n.pullRequest(); ok {
+				out = append(out, pr)
+			}
+		}
+		if !sr.PageInfo.HasNextPage || sr.PageInfo.EndCursor == "" {
+			break
+		}
+		cursor = sr.PageInfo.EndCursor
+	}
+	for len(rest) > 0 {
+		chunk := rest[:min(len(rest), ghAliasesPerQuery)]
+		rest = rest[len(chunk):]
+		data, err := p.graphql(ctx, prQuery(false, chunk))
+		if err != nil {
+			if data == nil {
+				return out, login, answered, err
+			}
+			keep(err)
+		}
+		addAliases(data, len(chunk))
+	}
+	return out, login, answered, firstErr
+}
+
+const releasesPerRepo = 5
+
+// checkDeploys opens deploy gates whose PR has merged and whose merge commit
+// is in a published release: GitHub's compare of the commit with the release
+// tag says "ahead" or "identical" when the tag contains it.
+func (p *prSyncer) checkDeploys(ctx context.Context) error {
+	waits, err := p.store.deployWaits(ctx)
+	if err != nil || len(waits) == 0 {
+		return err
+	}
+	var repos []string
+	alias := map[string]string{}
+	for _, w := range waits {
+		key := strings.ToLower(w.Repo)
+		if _, seen := alias[key]; !seen {
+			if _, _, ok := splitRepo(w.Repo); ok {
+				alias[key] = "r" + strconv.Itoa(len(repos))
+				repos = append(repos, w.Repo)
+			}
+		}
+	}
+	var b strings.Builder
+	b.WriteString("query {\n")
+	for i, r := range repos {
+		owner, name, _ := splitRepo(r)
+		fmt.Fprintf(&b, "  r%d: repository(owner: %q, name: %q) { releases(first: %d, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { tagName isDraft isPrerelease publishedAt } } }\n",
+			i, owner, name, releasesPerRepo)
+	}
+	b.WriteString("}\n")
+	data, qerr := p.graphql(ctx, b.String())
+	if data == nil {
+		return qerr
+	}
+	type release struct {
+		TagName      string `json:"tagName"`
+		IsDraft      bool   `json:"isDraft"`
+		IsPrerelease bool   `json:"isPrerelease"`
+		PublishedAt  string `json:"publishedAt"`
+	}
+	for _, w := range waits {
+		var rs struct {
+			Releases struct {
+				Nodes []release `json:"nodes"`
+			} `json:"releases"`
+		}
+		if json.Unmarshal(data[alias[strings.ToLower(w.Repo)]], &rs) != nil {
+			continue
+		}
+		for _, rel := range rs.Releases.Nodes {
+			// Drafts and pre-releases are not what "deployed" means; a release
+			// published before the merge cannot hold it.
+			if rel.IsDraft || rel.IsPrerelease || rel.TagName == "" || rel.PublishedAt == "" || rel.PublishedAt < w.MergedAt {
+				continue
+			}
+			key := strings.ToLower(w.Repo) + " " + w.MergeCommit + " " + rel.TagName
+			if p.notReleased[key] {
+				continue
+			}
+			tag := strings.ReplaceAll(url.PathEscape(rel.TagName), "%2F", "/")
+			out, err := p.gh(ctx, "api", "repos/"+w.Repo+"/compare/"+w.MergeCommit+"..."+tag, "--jq", ".status")
+			if err != nil {
+				if qerr == nil {
+					qerr = err
+				}
+				continue
+			}
+			switch strings.TrimSpace(string(out)) {
+			case "ahead", "identical":
+				if _, err := p.store.openDeployGates(ctx, w.Ref()); err != nil {
+					return err
+				}
+			default:
+				p.notReleased[key] = true
+				continue
+			}
+			break
+		}
+	}
+	return qerr
+}

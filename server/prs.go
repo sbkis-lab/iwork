@@ -1,0 +1,416 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// A pull request as the last sync saw it. One a task links before any sync
+// has seen it has only Repo and Number, and an empty SyncedAt.
+type PullRequest struct {
+	Repo        string `json:"repo"`
+	Number      int    `json:"number"`
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	Author      string `json:"author"`
+	State       string `json:"state"`
+	Draft       bool   `json:"draft"`
+	HeadRef     string `json:"head_ref"`
+	BaseRef     string `json:"base_ref"`
+	Checks      string `json:"checks"`
+	Review      string `json:"review"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+	MergedAt    string `json:"merged_at"`
+	MergeCommit string `json:"merge_commit"`
+	SyncedAt    string `json:"synced_at"`
+	// Set on the lists of a task's or a project's PRs.
+	TaskID   string `json:"task_id,omitempty"`
+	TaskName string `json:"task,omitempty"`
+	LinkedBy string `json:"linked_by,omitempty"`
+	LinkedAt string `json:"linked_at,omitempty"`
+}
+
+type PRRef struct {
+	Repo   string
+	Number int
+}
+
+func (r PRRef) String() string { return r.Repo + "#" + strconv.Itoa(r.Number) }
+
+func (p PullRequest) Ref() PRRef { return PRRef{p.Repo, p.Number} }
+
+// Summary is its state in a few words: "open, draft, checks failing, approved".
+func (p PullRequest) Summary() string {
+	if p.SyncedAt == "" {
+		return "not synced yet"
+	}
+	parts := []string{p.State}
+	if p.Draft && p.State == "open" {
+		parts = append(parts, "draft")
+	}
+	if p.State == "open" {
+		switch p.Checks {
+		case "success":
+			parts = append(parts, "checks pass")
+		case "failure":
+			parts = append(parts, "checks failing")
+		case "pending":
+			parts = append(parts, "checks running")
+		}
+		switch p.Review {
+		case "approved":
+			parts = append(parts, "approved")
+		case "changes_requested":
+			parts = append(parts, "changes requested")
+		case "review_required":
+			parts = append(parts, "review required")
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+var (
+	prURLRe   = regexp.MustCompile(`^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]+)(?:[/?#].*)?$`)
+	prRefRe   = regexp.MustCompile(`^([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)#([0-9]+)$`)
+	repoOwnRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+)
+
+// parsePRRef reads a PR URL, owner/repo#N or repo#N. The last has no owner;
+// ResolvePRRef finds it.
+func parsePRRef(s string) (PRRef, bool) {
+	s = strings.TrimSpace(s)
+	m := prURLRe.FindStringSubmatch(s)
+	if m == nil {
+		m = prRefRe.FindStringSubmatch(s)
+	}
+	if m == nil {
+		return PRRef{}, false
+	}
+	n, err := strconv.Atoi(m[2])
+	if err != nil || n <= 0 {
+		return PRRef{}, false
+	}
+	return PRRef{Repo: m[1], Number: n}, true
+}
+
+func repoName(repo string) string {
+	if i := strings.LastIndexByte(repo, '/'); i >= 0 {
+		return repo[i+1:]
+	}
+	return repo
+}
+
+// ResolvePRRef reads a PR reference. A repo given without its owner is
+// looked up among the PRs and links iwork knows; hint, when not empty, is the
+// owner/name the caller found for it (the CLI reads the repo's git remote).
+func (s *Store) ResolvePRRef(ctx context.Context, ref, hint string) (PRRef, error) {
+	r, ok := parsePRRef(ref)
+	if !ok {
+		return PRRef{}, invalidf("'%s' is not a pull request (a URL, owner/repo#N or repo#N)", ref)
+	}
+	repo, err := s.resolveRepo(ctx, r.Repo, hint)
+	if err != nil {
+		return PRRef{}, err
+	}
+	r.Repo = repo
+	return r, nil
+}
+
+func (s *Store) resolveRepo(ctx context.Context, repo, hint string) (string, error) {
+	if strings.Contains(repo, "/") {
+		return repo, nil
+	}
+	if repoOwnRe.MatchString(hint) && strings.EqualFold(repoName(hint), repo) {
+		return hint, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT repo FROM (
+		SELECT repo FROM pull_requests UNION SELECT repo FROM task_prs UNION SELECT gate_repo FROM todos WHERE gate_repo IS NOT NULL)
+		WHERE lower(substr(repo, instr(repo, '/') + 1)) = lower(?)`, repo)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var found []string
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			return "", err
+		}
+		found = append(found, r)
+	}
+	switch len(found) {
+	case 1:
+		return found[0], nil
+	case 0:
+		return "", invalidf("cannot tell whose repo '%s' is; write it as <owner>/%s", repo, repo)
+	}
+	return "", invalidf("'%s' could be %s; write it with its owner", repo, strings.Join(found, " or "))
+}
+
+const prCols = `pr.repo, pr.number, pr.title, pr.url, pr.author, pr.state, pr.draft, pr.head_ref, pr.base_ref, pr.checks, pr.review,
+	coalesce(pr.created_at, ''), coalesce(pr.updated_at, ''), coalesce(pr.merged_at, ''), coalesce(pr.merge_commit, ''), pr.synced_at`
+
+func scanPR(row interface{ Scan(...any) error }, extra ...any) (PullRequest, error) {
+	var p PullRequest
+	err := row.Scan(append([]any{&p.Repo, &p.Number, &p.Title, &p.URL, &p.Author, &p.State, &p.Draft, &p.HeadRef, &p.BaseRef,
+		&p.Checks, &p.Review, &p.CreatedAt, &p.UpdatedAt, &p.MergedAt, &p.MergeCommit, &p.SyncedAt}, extra...)...)
+	return p, err
+}
+
+func (s *Store) PR(ctx context.Context, r PRRef) (PullRequest, error) {
+	p, err := scanPR(s.db.QueryRowContext(ctx, `SELECT `+prCols+` FROM pull_requests pr WHERE pr.repo = ? AND pr.number = ?`, r.Repo, r.Number))
+	if errors.Is(err, sql.ErrNoRows) {
+		return PullRequest{Repo: r.Repo, Number: r.Number}, ErrNotFound
+	}
+	return p, err
+}
+
+type PRFilter struct {
+	ProjectID string
+	TaskID    string
+	// open, closed or merged; empty is every state.
+	State string
+	Limit int
+}
+
+// PRs lists pull requests: every one the syncs have seen, or with a task or
+// project, those linked to it (including links no sync has filled in yet),
+// newest first.
+func (s *Store) PRs(ctx context.Context, f PRFilter) ([]PullRequest, error) {
+	var where []string
+	var args []any
+	linked := f.TaskID != "" || f.ProjectID != ""
+	q := `SELECT ` + prCols + ` FROM pull_requests pr`
+	if linked {
+		q = `SELECT coalesce(pr.repo, l.repo), coalesce(pr.number, l.number), coalesce(pr.title, ''), coalesce(pr.url, ''), coalesce(pr.author, ''),
+			coalesce(pr.state, ''), coalesce(pr.draft, 0), coalesce(pr.head_ref, ''), coalesce(pr.base_ref, ''), coalesce(pr.checks, 'none'),
+			coalesce(pr.review, 'none'), coalesce(pr.created_at, ''), coalesce(pr.updated_at, ''), coalesce(pr.merged_at, ''),
+			coalesce(pr.merge_commit, ''), coalesce(pr.synced_at, ''), l.task_id, t.name, l.linked_by, l.linked_at
+			FROM task_prs l JOIN tasks t ON t.id = l.task_id LEFT JOIN pull_requests pr ON pr.repo = l.repo AND pr.number = l.number`
+		where = append(where, "l.unlinked_at IS NULL")
+		if f.TaskID != "" {
+			where = append(where, "l.task_id = ?")
+			args = append(args, f.TaskID)
+		}
+		if f.ProjectID != "" {
+			where = append(where, "t.project_id = ?")
+			args = append(args, f.ProjectID)
+		}
+	}
+	if f.State != "" {
+		switch f.State {
+		case "open", "closed", "merged":
+		default:
+			return nil, invalidf("state is open, closed or merged")
+		}
+		where = append(where, "pr.state = ?")
+		args = append(args, f.State)
+	}
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += " ORDER BY coalesce(pr.created_at, '9999') DESC, 1, 2"
+	if f.Limit > 0 {
+		q += " LIMIT ?"
+		args = append(args, f.Limit)
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PullRequest
+	for rows.Next() {
+		var p PullRequest
+		var err error
+		if linked {
+			var task, name, by, at string
+			p, err = scanPR(rows, &task, &name, &by, &at)
+			p.TaskID, p.TaskName, p.LinkedBy, p.LinkedAt = task, name, by, at
+		} else {
+			p, err = scanPR(rows)
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) TaskPRs(ctx context.Context, taskID string) ([]PullRequest, error) {
+	return s.PRs(ctx, PRFilter{TaskID: taskID})
+}
+
+func (s *Store) ProjectPRs(ctx context.Context, projectID string) ([]PullRequest, error) {
+	return s.PRs(ctx, PRFilter{ProjectID: projectID})
+}
+
+// UpsertPRs records what a sync saw. Several servers may sync overlapping PRs
+// into one database, so a row is replaced whole and the last writer wins; a
+// change is announced only when something the panel shows changed.
+func (s *Store) UpsertPRs(ctx context.Context, prs []PullRequest) (int, error) {
+	changed := 0
+	now := s.at()
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		for _, p := range prs {
+			if p.Repo == "" || p.Number <= 0 {
+				continue
+			}
+			old, err := scanPR(tx.QueryRowContext(ctx, `SELECT `+prCols+` FROM pull_requests pr WHERE pr.repo = ? AND pr.number = ?`, p.Repo, p.Number))
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			p.SyncedAt, old.SyncedAt = "", ""
+			if err == nil && old == p {
+				if _, err := tx.ExecContext(ctx, `UPDATE pull_requests SET synced_at = ? WHERE repo = ? AND number = ?`, now, p.Repo, p.Number); err != nil {
+					return err
+				}
+				continue
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO pull_requests(repo, number, title, url, author, state, draft, head_ref, base_ref, checks, review,
+				created_at, updated_at, merged_at, merge_commit, synced_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+				ON CONFLICT(repo, number) DO UPDATE SET repo = excluded.repo, title = excluded.title, url = excluded.url, author = excluded.author,
+					state = excluded.state, draft = excluded.draft, head_ref = excluded.head_ref, base_ref = excluded.base_ref,
+					checks = excluded.checks, review = excluded.review, created_at = excluded.created_at, updated_at = excluded.updated_at,
+					merged_at = excluded.merged_at, merge_commit = excluded.merge_commit, synced_at = excluded.synced_at`,
+				p.Repo, p.Number, p.Title, p.URL, p.Author, p.State, p.Draft, p.HeadRef, p.BaseRef, p.Checks, p.Review,
+				nullable(p.CreatedAt), nullable(p.UpdatedAt), nullable(p.MergedAt), nullable(p.MergeCommit), now)
+			if err != nil {
+				return fmt.Errorf("%s: %w", p.Ref(), err)
+			}
+			changed++
+		}
+		if changed == 0 {
+			return nil
+		}
+		return s.change(ctx, tx, "pr", "", "")
+	})
+	return changed, err
+}
+
+// LinkPR links a PR to a task; by is agent, operator or branch. A link by
+// hand brings back one that was removed; a link by branch never does.
+func (s *Store) LinkPR(ctx context.Context, taskID string, r PRRef, by string) (bool, error) {
+	switch by {
+	case "agent", "operator", "branch":
+	default:
+		return false, invalidf("linked_by is agent, operator or branch")
+	}
+	t, err := s.Task(ctx, taskID)
+	if err != nil {
+		return false, err
+	}
+	var added bool
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		added, err = s.linkPR(ctx, tx, t, r, by)
+		return err
+	})
+	return added, err
+}
+
+func (s *Store) linkPR(ctx context.Context, tx *sql.Tx, t Task, r PRRef, by string) (bool, error) {
+	q := `INSERT INTO task_prs(task_id, repo, number, linked_by, linked_at) VALUES(?,?,?,?,?)
+		ON CONFLICT(task_id, repo, number) DO UPDATE SET linked_by = excluded.linked_by, linked_at = excluded.linked_at, unlinked_at = NULL
+		WHERE task_prs.unlinked_at IS NOT NULL`
+	if by == "branch" {
+		q = `INSERT INTO task_prs(task_id, repo, number, linked_by, linked_at) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`
+	}
+	res, err := tx.ExecContext(ctx, q, t.ID, r.Repo, r.Number, by, s.at())
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	return true, s.change(ctx, tx, "pr", t.ProjectID, t.ID)
+}
+
+func (s *Store) UnlinkPR(ctx context.Context, taskID string, r PRRef) error {
+	t, err := s.Task(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE task_prs SET unlinked_at = ? WHERE task_id = ? AND repo = ? AND number = ? AND unlinked_at IS NULL`,
+			s.at(), t.ID, r.Repo, r.Number)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		return s.change(ctx, tx, "pr", t.ProjectID, t.ID)
+	})
+}
+
+// LinkPRsByBranch links each live task to the PRs opened from its branch, in
+// one of its repos (matched by name, without the owner). A PR merged or closed
+// before the task existed is an older use of the same branch name.
+func (s *Store) LinkPRsByBranch(ctx context.Context) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT t.id, pr.repo, pr.number
+		FROM tasks t JOIN task_repos tr ON tr.task_id = t.id AND tr.removed_at IS NULL
+		JOIN pull_requests pr ON lower(substr(pr.repo, instr(pr.repo, '/') + 1)) = lower(tr.repo)
+			AND (pr.head_ref = tr.branch OR pr.head_ref = t.branch)
+		WHERE t.status = 'active' AND (pr.state = 'open' OR pr.created_at >= t.created_at)
+			AND NOT EXISTS (SELECT 1 FROM task_prs l WHERE l.task_id = t.id AND l.repo = pr.repo AND l.number = pr.number)`)
+	if err != nil {
+		return 0, err
+	}
+	type link struct {
+		task string
+		ref  PRRef
+	}
+	var todo []link
+	for rows.Next() {
+		var l link
+		if err := rows.Scan(&l.task, &l.ref.Repo, &l.ref.Number); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		todo = append(todo, l)
+	}
+	rows.Close()
+	n := 0
+	for _, l := range todo {
+		added, err := s.LinkPR(ctx, l.task, l.ref, "branch")
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return n, err
+		}
+		if added {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// prsToRefresh are the PRs a sync looks up by number because its search may
+// not reach them: linked to a live task, or named by the gate of an open
+// todo, and not merged or closed already.
+func (s *Store) prsToRefresh(ctx context.Context) ([]PRRef, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT repo, number FROM (
+			SELECT l.repo, l.number FROM task_prs l JOIN tasks t ON t.id = l.task_id WHERE t.status = 'active' AND l.unlinked_at IS NULL
+			UNION SELECT gate_repo, gate_number FROM todos WHERE status = 'open' AND gate_kind IN ('merge', 'deploy') AND gate_opened_at IS NULL) x
+		WHERE NOT EXISTS (SELECT 1 FROM pull_requests pr WHERE pr.repo = x.repo AND pr.number = x.number
+			AND (pr.state = 'closed' OR (pr.state = 'merged' AND pr.merge_commit IS NOT NULL)))
+		ORDER BY repo, number`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PRRef
+	for rows.Next() {
+		var r PRRef
+		if err := rows.Scan(&r.Repo, &r.Number); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

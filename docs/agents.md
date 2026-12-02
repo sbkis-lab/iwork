@@ -49,7 +49,9 @@ may be the start of one, and case and accents are ignored.
 | When | Command |
 |---|---|
 | You chose between approaches | `iwork decided "chose X over Y because Z"` |
-| Something needs doing, but not in this change | `iwork todo "..."`, then move on |
+| Something needs doing, but not in this change | `iwork todo --fix\|--improve\|--check\|--decide "..."`, then move on |
+| A follow-up that waits on a PR or a date | `iwork todo --check --after "<repo>#<N> deploys" "..."` |
+| You opened a PR some other way than `gh pr create` here | `iwork pr <url>` |
 | A todo is done, or no longer wanted | `iwork done <id>` / `iwork drop <id>` |
 | A decision no longer holds | `iwork decided --replaces d12 "..."`, or `iwork revoke d12 "why"` |
 | You shipped something a PR URL does not explain | `iwork log --shipped "..."` |
@@ -60,6 +62,35 @@ Each is one entry, safe while sibling tasks record too. Entries are single
 lines of at most 800 characters. A PR URL is logged for you when `gh pr create`
 runs. When nothing is worth keeping, record nothing: a padded log is worse
 than a short one.
+
+Every todo has a kind, and `iwork todo` needs one:
+
+| Kind | When |
+|---|---|
+| `--fix` | something is broken or wrong and needs correcting |
+| `--improve` | it works, but should be better: a refactor, speed, polish |
+| `--check` | look at or verify something later, often once a PR merges or ships |
+| `--decide` | a question for the operator to settle; you cannot settle it yourself |
+
+A follow-up that only makes sense once something has happened takes
+`--after`, and waits until then: it cannot be queued, and `iwork context`
+lists it under "Waiting on", then under "Ready follow-ups" once it opens.
+
+```bash
+iwork todo --check --after "rent-frontend-v2#2389 deploys" "Look at the staff org page with real data"
+iwork todo --improve --after "rent-api#812 merges" "drop the offset fallback"
+iwork todo --decide "keep the legacy export, or drop it with the v2 API?"
+iwork todo --check --after 2026-12-24 "renew the trial plans?"
+```
+
+`<repo>#<N> merges` opens when that PR merges; `deploys` (or `is released`,
+`ships`) when its merge is in a published release; a date on that day; any
+other words only when someone runs `iwork gate open <id>`. A todo whose text
+starts with "after", "once" or "when" usually wants `--after`.
+
+Your task's PRs are in `iwork context` with their state, checks and review,
+and `iwork pr` lists them. A PR opened from the task's branch is linked by
+itself, as is one `gh pr create` opens here.
 
 Decisions carry an id in `iwork context` (`d12`). Replacing or revoking one
 keeps it, struck through, and stops agents being shown it; the context lists

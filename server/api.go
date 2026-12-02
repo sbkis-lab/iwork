@@ -45,6 +45,7 @@ func NewServer(store *Store, cfg ServeConfig) *Server {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Iwork-Api", strconv.Itoa(apiVersion))
+	w.Header().Set("X-Iwork-Features", serverFeatures)
 	if buildID != "" {
 		w.Header().Set("X-Iwork-Build", buildID)
 	}
@@ -173,6 +174,10 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/todos", s.postTodo)
 	m.HandleFunc("POST /api/todos/{handle}/{action}", s.todoAction)
 	m.HandleFunc("GET /api/queue", s.getQueue)
+	m.HandleFunc("GET /api/prs", s.listPRs)
+	m.HandleFunc("POST /api/prs/link", s.linkPR)
+	m.HandleFunc("POST /api/prs/unlink", s.unlinkPR)
+	m.HandleFunc("GET /api/prs/sync", s.prSyncStatus)
 	m.HandleFunc("POST /api/tasks/{ref}/todos", s.assignTodos)
 	m.HandleFunc("GET /api/docs", s.listDocs)
 	m.HandleFunc("GET /api/doc", s.getDoc)
@@ -296,7 +301,8 @@ func (s *Server) requireScope(w http.ResponseWriter, r *http.Request) (Scope, *P
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	self, _ := s.store.Server(r.Context(), s.store.Self)
 	writeJSON(w, map[string]any{"ok": true, "api_version": apiVersion, "min_client_api": max(s.config.MinClientAPI, 1),
-		"schema_version": s.store.SchemaVersion(r.Context()), "version": version, "build": buildID, "server": self})
+		"schema_version": s.store.SchemaVersion(r.Context()), "version": version, "build": buildID, "server": self,
+		"pr_sync": s.store.PRSyncStatus()})
 }
 
 func (s *Server) listServers(w http.ResponseWriter, r *http.Request) {
@@ -725,9 +731,14 @@ func (s *Server) postTodo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	t, err := s.store.AddTodo(r.Context(), sc, r.FormValue("text"))
+	t, err := s.store.CreateTodo(r.Context(), sc, NewTodo{Text: r.FormValue("text"), Kind: r.FormValue("kind"),
+		After: r.FormValue("after"), GateRepo: r.FormValue("gate_repo")})
 	if err != nil {
 		fail(w, err, "todo")
+		return
+	}
+	if wantsJSON(r) {
+		writeJSON(w, map[string]any{"api_version": apiVersion, "todo": t})
 		return
 	}
 	writeText(w, http.StatusCreated, t.Handle)
@@ -755,10 +766,14 @@ func (s *Server) todoAction(w http.ResponseWriter, r *http.Request) {
 		t, err = s.store.QueueTodo(r.Context(), sc, handle, nth)
 	case "unqueue":
 		t, err = s.store.UnqueueTodo(r.Context(), sc, handle, nth)
+	case "kind":
+		t, err = s.store.SetTodoKind(r.Context(), sc, handle, r.FormValue("kind"), nth)
+	case "open-gate":
+		t, err = s.store.OpenGate(r.Context(), sc, handle, nth, actor(sc))
 	default:
 		status := map[string]string{"done": "done", "drop": "dropped", "reopen": "open"}[action]
 		if status == "" {
-			writeText(w, http.StatusBadRequest, "action is done, drop, reopen, queue or unqueue")
+			writeText(w, http.StatusBadRequest, "action is done, drop, reopen, queue, unqueue, kind or open-gate")
 			return
 		}
 		t, err = s.store.SetTodoStatus(r.Context(), sc, handle, status, nth)
@@ -776,7 +791,7 @@ func (s *Server) todoAction(w http.ResponseWriter, r *http.Request) {
 
 // queueLine is one todo of the queue as the CLI prints it.
 func queueLine(d Todo) string {
-	line := fmt.Sprintf("(%s) %s — from %s", d.Handle, d.Text, todoOrigin(d))
+	line := fmt.Sprintf("(%s) %s%s — from %s", d.Handle, kindLabel(d), d.Text, todoOrigin(d))
 	switch {
 	case d.AssignedTaskName != "":
 		line += " — in progress (task " + d.AssignedTaskName + ")"

@@ -188,6 +188,9 @@ iw() {
     IWORK_SERVER_DB="$SB/iwork.db"
     IWORK_SERVER_BIN="${WANT_SERVER_BIN-${IWORKD_BIN:-$SB/no-iworkd}}"
     IWORK_SERVER_AUTOSTART="${WANT_AUTOSTART:-off}"
+    # A server this iwork starts syncs no PRs, and never with the real gh.
+    IWORK_PR_SYNC="${WANT_PR_SYNC:-off}"
+    IWORK_GH="${WANT_GH:-$SB/no-gh}"
     # A service manager only ever as a stub a test names: the real one would
     # load a service into this machine's login session.
     IWORK_LAUNCHCTL="${WANT_LAUNCHCTL:-$SB/no-launchctl}"
@@ -737,7 +740,7 @@ test_add_repo_refreshes_repos_block() {
 test_todo_infers_project_from_cwd() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "needs backoff" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "needs backoff" >/dev/null 2>&1
 
   assert_grep "todo appended" "needs backoff" "$(pf myproj TODO.md)"
   assert_grep "todo is unchecked" '^- \[ \]' "$(pf myproj TODO.md)"
@@ -748,7 +751,7 @@ test_todo_works_from_inside_a_worktree() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
   mkdir -p "$SB_TASKS/feat-one/backend/src/deep"
-  iw_in "$SB_TASKS/feat-one/backend/src/deep" todo "found deep down" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one/backend/src/deep" todo --fix "found deep down" >/dev/null 2>&1
 
   assert_grep "todo captured from a nested dir" "found deep down" \
     "$(pf myproj TODO.md)"
@@ -757,9 +760,9 @@ test_todo_works_from_inside_a_worktree() {
 test_todo_outside_a_task_fails_clearly() {
   mk_repo backend
   local out
-  out="$(iw_in "$SB" todo "orphan" 2>&1)"
+  out="$(iw_in "$SB" todo --fix "orphan" 2>&1)"
   assert_contains "error names the fix" "-p" "$out"
-  assert_fails "capture outside a task fails" iw_in "$SB" todo "orphan"
+  assert_fails "capture outside a task fails" iw_in "$SB" todo --fix "orphan"
 }
 
 test_log_and_decided_share_one_file() {
@@ -782,7 +785,7 @@ test_entries_carry_a_time_not_just_a_date() {
   iw feat/one -r backend -p myproj >/dev/null 2>&1
   iw_in "$SB_TASKS/feat-one" decided "first thing" >/dev/null 2>&1
   iw_in "$SB_TASKS/feat-one" decided "second thing" >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "a todo" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "a todo" >/dev/null 2>&1
 
   # Date alone made several entries from one day indistinguishable.
   assert_grep "log entries are stamped with a time" \
@@ -800,7 +803,7 @@ test_entries_carry_a_time_not_just_a_date() {
 test_time_stamps_do_not_break_the_parsers() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "close me" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "close me" >/dev/null 2>&1
   local id
   id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$(pf myproj TODO.md)" | head -1)"
 
@@ -822,7 +825,7 @@ test_capture_is_single_line() {
 test_capture_survives_shell_metacharacters() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo 'use $HOME and `date` and "quotes" and *glob*' >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix 'use $HOME and `date` and "quotes" and *glob*' >/dev/null 2>&1
 
   assert_grep "dollar survived" 'use \$HOME' "$(pf myproj TODO.md)"
   assert_grep "backticks survived" '`date`' "$(pf myproj TODO.md)"
@@ -835,7 +838,7 @@ test_parallel_captures_do_not_clobber() {
   local i
   local pids=()
   for i in $(seq 1 20); do
-    iw_in "$SB_TASKS/feat-one" todo "concurrent item $i" >/dev/null 2>&1 &
+    iw_in "$SB_TASKS/feat-one" todo --fix "concurrent item $i" >/dev/null 2>&1 &
     pids+=($!)
   done
   # Named pids, not a bare 'wait': the latter would also wait on the watchdog.
@@ -868,8 +871,8 @@ test_parallel_log_appends_do_not_clobber() {
 test_done_flips_the_checkbox() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "first thing" >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "second thing" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "first thing" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "second thing" >/dev/null 2>&1
 
   local id
   id="$(grep 'first thing' "$(pf myproj TODO.md)" | sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p')"
@@ -883,7 +886,7 @@ test_done_flips_the_checkbox() {
 test_done_with_unknown_id_fails_loudly() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "a thing" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "a thing" >/dev/null 2>&1
 
   assert_fails "unknown id is an error" iw_in "$SB_TASKS/feat-one" "done" tdead
   assert_grep "file untouched after failed flip" '^- \[ \]' "$(pf myproj TODO.md)"
@@ -892,7 +895,7 @@ test_done_with_unknown_id_fails_loudly() {
 test_drop_marks_without_completing() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "wont do this" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "wont do this" >/dev/null 2>&1
   local id
   id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$(pf myproj TODO.md)" | head -1)"
   iw_in "$SB_TASKS/feat-one" drop "$id" >/dev/null 2>&1
@@ -942,8 +945,8 @@ test_decided_replaces_an_earlier_decision() {
 test_queue_and_unqueue_a_todo() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "needs backoff" >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "already done" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "needs backoff" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "already done" >/dev/null 2>&1
   local id done_id out
   id="$(grep 'needs backoff' "$(pf myproj TODO.md)" | sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p')"
   done_id="$(grep 'already done' "$(pf myproj TODO.md)" | sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p')"
@@ -953,8 +956,8 @@ test_queue_and_unqueue_a_todo() {
   assert_ok "queue takes a todo id" iw_in "$SB_TASKS/feat-one" queue "$id"
   out="$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
   assert_contains "the queue is the project's" "Work queue (project 'myproj'):" "$out"
-  assert_contains "and lists it" "($id) needs backoff — from myproj, feat-one" "$out"
-  assert_contains "-a lists every project's, from anywhere" "($id) needs backoff" "$(iw_in "$SB" queue -a 2>&1)"
+  assert_contains "and lists it, with its kind" "($id) [fix] needs backoff — from myproj, feat-one" "$out"
+  assert_contains "-a lists every project's, from anywhere" "($id) [fix] needs backoff" "$(iw_in "$SB" queue -a 2>&1)"
   assert_contains "context marks it queued" "needs backoff — queued" "$(iw_in "$SB_TASKS/feat-one" context 2>&1 | grep "($id)")"
   assert_fails "a closed todo cannot be queued" iw_in "$SB_TASKS/feat-one" queue "$done_id"
   assert_fails "an unknown one neither" iw_in "$SB_TASKS/feat-one" queue tdeadbeef
@@ -967,7 +970,7 @@ test_assigned_todos_reach_the_task_and_come_back() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
   iw feat/two -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "needs backoff" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "needs backoff" >/dev/null 2>&1
   local id out
   id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$(pf myproj TODO.md)" | head -1)"
   iw_in "$SB_TASKS/feat-one" queue "$id" >/dev/null 2>&1
@@ -980,14 +983,128 @@ test_assigned_todos_reach_the_task_and_come_back() {
   assert_contains "the queue shows it in progress" "in progress (task feat-two)" "$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
 
   iw rm -f feat-two >/dev/null 2>&1
-  assert_contains "closing the task puts it back" "($id) needs backoff — from myproj, feat-one — back from task feat-two" \
+  assert_contains "closing the task puts it back" "($id) [fix] needs backoff — from myproj, feat-one — back from task feat-two" \
     "$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+}
+
+test_a_todo_needs_a_kind_and_can_be_sorted() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out id rc=0
+
+  out="$(iw_in "$SB_TASKS/feat-one" todo "no kind" 2>&1)" || rc=$?
+  assert_eq "a todo without a kind is refused" "1" "$rc"
+  assert_contains "with the kinds to pick from" "--decide   a question for the operator to settle" "$out"
+  assert_no_grep "and nothing captured" "no kind" "$(pf myproj TODO.md)"
+  assert_fails "one kind only" iw_in "$SB_TASKS/feat-one" todo --fix --check "two kinds"
+  assert_fails "a kind belongs to todo" iw_in "$SB_TASKS/feat-one" decided --fix "x"
+
+  out="$(iw_in "$SB_TASKS/feat-one" todo --decide "which plan names" 2>&1)"
+  id="$(printf '%s\n' "$out" | sed -n 's/^Captured \(t[0-9a-f]*\) in .*/\1/p')"
+  assert_contains "captured" "Captured t" "$out"
+  assert_contains "context shows the kind" "($id) [decide] which plan names" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "the queue too" "[decide] which plan names" "$(iw_in "$SB_TASKS/feat-one" queue "$id" >/dev/null 2>&1; iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+
+  assert_contains "todo kind changes it" "$id is now check" "$(iw_in "$SB_TASKS/feat-one" todo kind "$id" check 2>&1)"
+  assert_contains "and back to unsorted" "$id is now unsorted" "$(iw_in "$SB_TASKS/feat-one" todo kind "$id" unsorted 2>&1)"
+  out="$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "an unsorted one has no label" "($id) which plan names" "$out"
+  assert_contains "and the count says how to sort it" "1 unsorted, which 'iwork todo kind <id> <kind>' sorts" "$out"
+  assert_fails "an unknown kind is refused" iw_in "$SB_TASKS/feat-one" todo kind "$id" chore
+
+  out="$(iw_in "$SB_TASKS/feat-one" todo --check "after backend#7 merges, drop the flag" 2>&1)"
+  assert_contains "a todo that reads like a follow-up gets a hint" '--after "backend#7 merges"' "$out"
+  assert_no_grep_str "one with a gate does not" "Hint:" "$(iw_in "$SB_TASKS/feat-one" todo --check --after 2020-01-01 "after new year, look" 2>&1)"
+}
+
+test_a_gated_todo_waits_and_cannot_be_queued() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out id ready
+
+  out="$(iw_in "$SB_TASKS/feat-one" todo --check --after "backend#5 merges" "look at it" 2>&1)"
+  assert_contains "a repo whose owner nobody knows is refused" "cannot tell whose repo 'backend' is" "$out"
+  git -C "$SB_REPOS/backend" remote set-url origin "git@github.com:acme/backend.git"
+  out="$(iw_in "$SB_TASKS/feat-one" todo --check --after "backend#5 merges" "look at it" 2>&1)"
+  assert_contains "the owner comes from the repo's remote" "(gate: backend#5 merges)" "$out"
+  id="$(printf '%s\n' "$out" | sed -n 's/^Captured \(t[0-9a-f]*\) in .*/\1/p')"
+
+  out="$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "context lists it under what it waits on" "acme/backend#5 to merge  (not synced yet)" "$out"
+  assert_contains "with the todo under it" "    ($id) [check] look at it — from feat-one" "$out"
+  out="$(iw_in "$SB_TASKS/feat-one" queue "$id" 2>&1)"
+  assert_contains "it cannot be queued" "is waiting on acme/backend#5 to merge" "$out"
+  assert_no_grep_str "which is not an ambiguous id" "--nth" "$out"
+
+  assert_contains "gate open opens it by hand" "Opened the gate of $id" "$(iw_in "$SB_TASKS/feat-one" gate open "$id" 2>&1)"
+  assert_contains "then it is a ready follow-up" "($id) [check] look at it — acme/backend#5 merged, opened by the operator; from feat-one" \
+    "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_ok "and can be queued" iw_in "$SB_TASKS/feat-one" queue "$id"
+  assert_fails "a gate opens once" iw_in "$SB_TASKS/feat-one" gate open "$id"
+
+  ready="$(iw_in "$SB_TASKS/feat-one" todo --decide --after 2020-01-01 "a date gone by" 2>&1 | sed -n 's/^Captured \(t[0-9a-f]*\) in .*/\1/p')"
+  assert_ok "a date that has come is open at once" iw_in "$SB_TASKS/feat-one" queue "$ready"
+}
+
+test_prs_link_by_hand_by_hook_and_by_sync() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out waited=0
+
+  cat > "$SB/gh-stub" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "${0%/*}/gh.log"
+case "$2" in
+  graphql) cat "${0%/*}/gh-answer.json" ;;
+  *) echo behind ;;
+esac
+STUB
+  chmod +x "$SB/gh-stub"
+  cat > "$SB/gh-answer.json" <<'JSON'
+{"data": {"viewer": {"login": "stub-account"},
+ "search": {"pageInfo": {"hasNextPage": false}, "nodes": [
+  {"number": 12, "title": "Cursor pagination", "url": "https://github.com/acme/backend/pull/12", "isDraft": false, "state": "OPEN",
+   "createdAt": "2026-12-01T09:00:00Z", "updatedAt": "2026-12-01T09:00:00Z", "mergedAt": null, "headRefName": "feat/one", "baseRefName": "main",
+   "author": {"login": "stub-account"}, "repository": {"nameWithOwner": "acme/backend"}, "mergeCommit": null, "reviewDecision": "APPROVED",
+   "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]}}]},
+ "p0": {"pullRequest": {"number": 30, "title": "Drop offsets", "url": "https://github.com/acme/backend/pull/30", "isDraft": false, "state": "MERGED",
+   "createdAt": "2026-11-01T09:00:00Z", "updatedAt": "2026-11-02T09:00:00Z", "mergedAt": "2026-11-02T09:00:00Z", "headRefName": "other", "baseRefName": "main",
+   "author": {"login": "someone"}, "repository": {"nameWithOwner": "acme/backend"}, "mergeCommit": {"oid": "abc"}, "reviewDecision": null,
+   "commits": {"nodes": []}}}}}
+JSON
+
+  out="$(iw_in "$SB_TASKS/feat-one" pr https://github.com/acme/backend/pull/30 2>&1)"
+  assert_contains "a PR is linked by hand" "Linked to task 'feat-one': acme/backend#30  not synced yet" "$out"
+  assert_contains "linking again says so" "Already linked" "$(iw_in "$SB_TASKS/feat-one" pr acme/backend#30 2>&1)"
+  assert_contains "a todo can wait on it, its owner known from the link" "(gate: backend#30 merges)" \
+    "$(iw_in "$SB_TASKS/feat-one" todo --check --after "backend#30 merges" "look at the page" 2>&1)"
+  assert_contains "sync status says it is off" "off: turned off" "$(iw_in "$SB_TASKS/feat-one" pr sync 2>&1)"
+
+  stop_iworkd
+  start_iworkd "" --pr-sync on --gh "$SB/gh-stub" || { bad "could not restart iworkd"; return 0; }
+  while ! sbcurl -s "$SB_SERVER_URL/api/prs/sync" | grep -q "last synced" && (( waited < 50 )); do
+    command sleep 0.1
+    waited=$((waited + 1))
+  done
+  assert_contains "the sync runs as gh's account" "on, as stub-account" "$(iw_in "$SB_TASKS/feat-one" pr sync 2>&1)"
+  assert_grep "with one query for the account's PRs and the linked one" "author:@me" "$SB/gh.log"
+  out="$(iw_in "$SB_TASKS/feat-one" pr 2>&1)"
+  assert_contains "the branch's PR is linked by the sync" "acme/backend#12  open, checks failing, approved  Cursor pagination  (task feat-one, linked by branch)" "$out"
+  assert_contains "the one linked by hand is filled in" "acme/backend#30  merged  Drop offsets" "$out"
+  out="$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "its merge opened the gate" "[check] look at the page — acme/backend#30 merged; from feat-one" "$out"
+  assert_contains "the project lists its PRs" "Pull requests (1 open, 0 merged in the last 7 days)" "$out"
+  assert_contains "-p lists the project's" "(task feat-one, linked by branch)" "$(iw_in "$SB" pr -p myproj 2>&1)"
+
+  assert_contains "rm unlinks one" "Unlinked acme/backend#12" "$(iw_in "$SB_TASKS/feat-one" pr rm acme/backend#12 2>&1)"
+  assert_contains "and says when it is not linked" "is not linked to task 'feat-one'" "$(iw_in "$SB_TASKS/feat-one" pr rm acme/backend#12 2>&1)"
+  assert_fails "linking needs a task" iw_in "$SB" pr -p myproj acme/backend#12
 }
 
 test_stale_lock_does_not_wedge_capture() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "a thing" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "a thing" >/dev/null 2>&1
   local id
   id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$(pf myproj TODO.md)" | head -1)"
 
@@ -1009,7 +1126,7 @@ test_capture_ignores_lock_entirely() {
   echo "$$" > "$SB_PROJECTS/myproj/.lock/pid"
 
   assert_ok "capture works while the lock is held" \
-    iw_in "$SB_TASKS/feat-one" todo "captured under lock"
+    iw_in "$SB_TASKS/feat-one" todo --fix "captured under lock"
   assert_grep "todo landed" "captured under lock" "$(pf myproj TODO.md)"
   rm -rf "$SB_PROJECTS/myproj/.lock"
 }
@@ -1022,7 +1139,7 @@ test_project_show_assembles_state() {
   iw feat/one -r backend -p myproj >/dev/null 2>&1
   iw feat/two -r frontend -p myproj >/dev/null 2>&1
   iw_in "$SB_TASKS/feat-one" decided "cursor pagination" >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "needs backoff" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "needs backoff" >/dev/null 2>&1
 
   local out
   out="$(iw_in "$SB_TASKS/feat-one" project show 2>&1)"
@@ -1049,8 +1166,8 @@ test_project_show_derives_live_tasks() {
 test_project_show_closed_todos_hidden() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "open item" >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "closed item" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "open item" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "closed item" >/dev/null 2>&1
   local id
   id="$(grep 'closed item' "$(pf myproj TODO.md)" | sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p')"
   iw_in "$SB_TASKS/feat-one" "done" "$id" >/dev/null 2>&1
@@ -1108,7 +1225,7 @@ test_project_add_retrofits_existing_task() {
   assert_grep "the context names the project" "myproj" "$SB_TASKS/feat-old/CLAUDE.md"
   assert_grep "AGENTS.md too" "myproj" "$SB_TASKS/feat-old/AGENTS.md"
   assert_grep "opened event backfilled" "feat-old" "$(pf myproj history.tsv)"
-  assert_ok "capture works after retrofit" iw_in "$SB_TASKS/feat-old" todo "found later"
+  assert_ok "capture works after retrofit" iw_in "$SB_TASKS/feat-old" todo --fix "found later"
 }
 
 test_project_add_refuses_second_project() {
@@ -1579,7 +1696,7 @@ hook_fire() {
 test_hook_session_start_injects_brief() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "needs backoff" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "needs backoff" >/dev/null 2>&1
   iw_in "$SB_TASKS/feat-one" decided "cursor pagination" >/dev/null 2>&1
 
   local out
@@ -1632,6 +1749,8 @@ test_hook_autologs_a_pr() {
   hook_fire "$SB_TASKS/feat-one" "$payload" >/dev/null 2>&1
   assert_eq "PR logged exactly once" "1" \
     "$(grep -c 'pull/412' "$(pf myproj LOG.md)")"
+  assert_contains "and linked to the task, by its agent" "acme/backend#412  not synced yet  (task feat-one, linked by agent)" \
+    "$(iw_in "$SB_TASKS/feat-one" pr 2>&1)"
 }
 
 test_hook_ignores_bash_that_is_not_a_pr() {
@@ -1840,7 +1959,7 @@ test_todo_ids_are_wide_enough_to_not_collide() {
   # 16-bit ids collided at a couple of hundred todos, and a collision made both
   # entries permanently unclosable. Check the width, then check a realistic
   # volume actually stays unique.
-  iw_in "$SB_TASKS/feat-one" todo "width probe" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "width probe" >/dev/null 2>&1
   local id
   id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$(pf myproj TODO.md)" | head -1)"
   assert_eq "id is 8 hex digits" "9" "${#id}"
@@ -1848,7 +1967,7 @@ test_todo_ids_are_wide_enough_to_not_collide() {
   local i
   for i in $(seq 1 200); do
     printf -- '- [ ] (%s) filler %s — from feat-one, 2026-08-21\n' \
-      "$(iw_in "$SB_TASKS/feat-one" todo "item $i" | sed -n 's/^Captured \(t[0-9a-f]*\).*/\1/p')" \
+      "$(iw_in "$SB_TASKS/feat-one" todo --fix "item $i" | sed -n 's/^Captured \(t[0-9a-f]*\).*/\1/p')" \
       "$i" >/dev/null
   done
   local total unique
@@ -1863,7 +1982,7 @@ test_ambiguous_todo_id_is_recoverable() {
   # Seventeen handles over sixteen first digits: two must share a prefix.
   local i
   for i in $(seq 1 17); do
-    iw_in "$SB_TASKS/feat-one" todo "item $i" >/dev/null 2>&1
+    iw_in "$SB_TASKS/feat-one" todo --fix "item $i" >/dev/null 2>&1
   done
   local todo prefix
   todo="$(pf myproj TODO.md)"
@@ -1965,16 +2084,16 @@ test_project_link_beats_the_env_var() {
 
   # Exporting IWORK_PROJECT once used to misfile every capture from every other
   # project's tasks, silently.
-  WANT_PROJECT_ENV=beta iw_in "$SB_TASKS/feat-one" todo "belongs to alpha" >/dev/null 2>&1
+  WANT_PROJECT_ENV=beta iw_in "$SB_TASKS/feat-one" todo --fix "belongs to alpha" >/dev/null 2>&1
   assert_grep "capture went to the task's own project" "belongs to alpha" \
     "$(pf alpha TODO.md)"
   assert_no_grep "and not to the env var's project" "belongs to alpha" \
     "$(pf beta TODO.md)"
 
   # Outside a task it is still the fallback, and -p still wins everywhere.
-  WANT_PROJECT_ENV=beta iw_in "$SB" todo "outside any task" >/dev/null 2>&1
+  WANT_PROJECT_ENV=beta iw_in "$SB" todo --fix "outside any task" >/dev/null 2>&1
   assert_grep "env var applies outside a task" "outside any task" "$(pf beta TODO.md)"
-  WANT_PROJECT_ENV=beta iw_in "$SB_TASKS/feat-one" todo "explicit wins" -p beta >/dev/null 2>&1
+  WANT_PROJECT_ENV=beta iw_in "$SB_TASKS/feat-one" todo --fix "explicit wins" -p beta >/dev/null 2>&1
   assert_grep "-p overrides both" "explicit wins" "$(pf beta TODO.md)"
 }
 
@@ -2021,7 +2140,7 @@ test_detach_is_recorded_in_history() {
 test_done_and_drop_reject_kind_flags() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "a thing" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "a thing" >/dev/null 2>&1
   local id
   id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$(pf myproj TODO.md)" | head -1)"
 
@@ -2188,7 +2307,7 @@ test_project_names_differing_only_by_case() {
   assert_contains "first task listed as live" "feat-one" "$out"
   assert_contains "second task listed as live too" "feat-two" "$out"
 
-  iw_in "$SB_TASKS/feat-two" todo "captured via the other spelling" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-two" todo --fix "captured via the other spelling" >/dev/null 2>&1
   assert_grep "capture landed in the one project" "captured via the other spelling" \
     "$(pf myproj TODO.md)"
 }
@@ -3632,6 +3751,9 @@ test_config_set_checks_the_value() {
   assert_contains "and says what it knows" "knows claude and codex" \
     "$(iw config set agent emacs 2>&1)"
 
+  assert_fails "a PR sync interval must be a duration" iw config set pr-sync-interval often
+  assert_ok "such as 90s" iw config set pr-sync-interval 90s
+  assert_fails "PR sync is on or off" iw config set pr-sync sometimes
   assert_fails "a non-numeric line count is refused" iw config set show-log-lines lots
   assert_contains "and says what it wants" "positive integer" \
     "$(iw config set show-log-lines lots 2>&1)"
@@ -5256,7 +5378,8 @@ start_iworkd() {
   rm -f "$SB/iworkd.addr"
   HOME="$SB_HOME" IWORK_SERVER_TOKEN="$token" "$IWORKD_BIN" serve --db "$SB/iwork.db" --addr 127.0.0.1:0 --addr-file "$SB/iworkd.addr" \
     --state-dir "$SB_HOME/.local/share/iwork" \
-    --projects-dir "$SB_PROJECTS" --tasks-dir "$SB_TASKS" --claude-dir "$SB_HOME/.claude/projects" "$@" \
+    --projects-dir "$SB_PROJECTS" --tasks-dir "$SB_TASKS" --claude-dir "$SB_HOME/.claude/projects" \
+    --pr-sync off --gh "$SB/no-gh" "$@" \
     </dev/null >"$SB/iworkd.log" 2>&1 &
   SB_IWORKD_PID=$!
   while [[ ! -s "$SB/iworkd.addr" ]] && (( waited < 50 )); do
@@ -5374,7 +5497,7 @@ test_context_brief_report_docs_and_search() {
   assert_contains "and the agent is told to read it" "-m was not delivered" "$out"
 
   iw_in "$SB_TASKS/feat-one" decided "trial starts at approval" >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "backfill lapsed trials" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "backfill lapsed trials" >/dev/null 2>&1
   out="$(iw_in "$SB_TASKS/feat-one/backend" context 2>&1)"
   assert_contains "context starts with the brief" "Find out why Hvítibjörn lapsed." "$out"
   assert_contains "and what this task decided" "decision: trial starts at approval" "$out"
@@ -5412,7 +5535,7 @@ test_a_task_outside_any_project_keeps_its_own_memory() {
   local out
   out="$(iw_in "$SB_TASKS/feat-solo" decided "kept on its own" 2>&1)"
   assert_contains "a decision without a project is the task's" "in task 'feat-solo'" "$out"
-  iw_in "$SB_TASKS/feat-solo" todo "still to do" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-solo" todo --fix "still to do" >/dev/null 2>&1
   assert_contains "its context shows it" "kept on its own" "$(iw_in "$SB_TASKS/feat-solo" context 2>&1)"
 
   iw project add myproj feat-solo >/dev/null 2>&1
@@ -5495,26 +5618,26 @@ test_a_server_that_is_down_refuses_or_is_out_of_step() {
   iw feat/one -r backend -p myproj >/dev/null 2>&1
   local out rc=0
 
-  out="$(WANT_SERVER_URL=http://127.0.0.1:9 iw_in "$SB_TASKS/feat-one" todo "lost?" 2>&1)" || rc=$?
+  out="$(WANT_SERVER_URL=http://127.0.0.1:9 iw_in "$SB_TASKS/feat-one" todo --fix "lost?" 2>&1)" || rc=$?
   assert_eq "a write with no server fails" "1" "$rc"
   assert_contains "and says why" "cannot reach the iwork server" "$out"
-  out="$(IWORKD_BIN="$SB/no-iworkd" WANT_SERVER_URL=http://127.0.0.1:9 iw_in "$SB_TASKS/feat-one" todo "lost?" 2>&1)"
+  out="$(IWORKD_BIN="$SB/no-iworkd" WANT_SERVER_URL=http://127.0.0.1:9 iw_in "$SB_TASKS/feat-one" todo --fix "lost?" 2>&1)"
   assert_contains "with no server built, it says how to build one" "iwork server build" "$out"
   out="$(printf '%s' '{"hook_event_name":"SessionStart"}' | WANT_SERVER_URL=http://127.0.0.1:9 WANT_SESSION_ID=s iw_in "$SB_TASKS/feat-one" --hook 2>&1)"
   assert_eq "a hook with no server says nothing" "" "$out"
 
   stop_iworkd
   start_iworkd "" --min-client-api 99 || { bad "could not restart iworkd"; return 0; }
-  out="$(iw_in "$SB_TASKS/feat-one" todo "x" 2>&1)"
+  out="$(iw_in "$SB_TASKS/feat-one" todo --fix "x" 2>&1)"
   assert_contains "an iwork too old for its server is told to update" "update iwork" "$out"
   out="$(printf '%s' '{"hook_event_name":"SessionStart"}' | WANT_SESSION_ID=s iw_in "$SB_TASKS/feat-one" --hook 2>&1)"
   assert_contains "and a session it refuses is told it has no memory" "this session has no project memory" "$out"
 
   stop_iworkd
   start_iworkd s3cret-token || { bad "could not restart iworkd"; return 0; }
-  out="$(iw_in "$SB_TASKS/feat-one" todo "x" 2>&1)"
+  out="$(iw_in "$SB_TASKS/feat-one" todo --fix "x" 2>&1)"
   assert_contains "a server that wants a token says so" "IWORK_SERVER_TOKEN" "$out"
-  assert_contains "the token works" "Captured" "$(WANT_SERVER_TOKEN=s3cret-token iw_in "$SB_TASKS/feat-one" todo "x" 2>&1)"
+  assert_contains "the token works" "Captured" "$(WANT_SERVER_TOKEN=s3cret-token iw_in "$SB_TASKS/feat-one" todo --fix "x" 2>&1)"
 }
 
 test_server_calls_ignore_curlrc_and_proxies() {
@@ -5816,9 +5939,9 @@ test_folders_from_before_the_server_name_migrate() {
   mkdir -p "$SB_PROJECTS/legacy/notes" "$SB_TASKS/feat-old"
   printf '# Log\n' > "$SB_PROJECTS/legacy/LOG.md"
   local out
-  out="$(iw_in "$SB_PROJECTS/legacy/notes" todo "x" 2>&1)"
+  out="$(iw_in "$SB_PROJECTS/legacy/notes" todo --fix "x" 2>&1)"
   assert_contains "a legacy project folder names migrate" "iwork migrate" "$out"
-  out="$(iw_in "$SB_TASKS/feat-old" todo "x" 2>&1)"
+  out="$(iw_in "$SB_TASKS/feat-old" todo --fix "x" 2>&1)"
   assert_contains "a task folder with no marker is not migrated yet" "not migrated yet" "$out"
   assert_contains "and names migrate" "iwork migrate" "$out"
 }

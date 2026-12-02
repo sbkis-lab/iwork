@@ -252,7 +252,8 @@ func (s *Store) Reap(ctx context.Context) (int, error) {
 }
 
 // Background keeps this server's row fresh, ends sessions whose process died,
-// and turns the changes table into events for this server's panel. It returns
+// opens todo gates whose time has come, syncs PRs when set up to, and turns
+// the changes table into events for this server's panel. It returns
 // an error when another machine has upgraded the shared database past what
 // this binary can read; the caller stops serving.
 func (s *Store) Background(ctx context.Context) error {
@@ -266,12 +267,16 @@ func (s *Store) Background(ctx context.Context) error {
 	defer reap.Stop()
 	defer poll.Stop()
 	defer prune.Stop()
+	if s.prSync != nil {
+		go s.prSync.loop(ctx)
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-beat.C:
 			_ = s.Heartbeat(ctx)
+			_, _ = s.OpenDueGates(ctx)
 			if err := s.schemaReadable(ctx); err != nil {
 				return err
 			}

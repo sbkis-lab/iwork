@@ -253,7 +253,7 @@ iwork feat/token-api -r auth-service -p auth-rewrite
 
 # From inside a task: orient, capture, record — no flags needed
 iwork context
-iwork todo "auth-service retries need backoff"
+iwork todo --fix "auth-service retries need backoff"
 iwork decided "cursor pagination, not offset — offset was O(n) at 100k rows"
 
 # The control panel: every project, task and agent, live
@@ -377,12 +377,42 @@ is read from the `.iwork/task` marker:
 
 ```bash
 iwork decided "cursor pagination, not offset — offset was O(n) at 100k rows"
-iwork todo    "auth-service retries need backoff, hit this while wiring the client"
+iwork todo --fix "auth-service retries need backoff, hit this while wiring the client"
 iwork log --shipped "auth-service#412 opened"
 ```
 
 That is the answer to "something came up that doesn't belong in this PR": one
 command, no context switch, and it is waiting for whichever task picks it up.
+
+Every todo has a kind, and `iwork todo` asks for one: `--fix` (something is
+broken), `--improve` (it works but could be better), `--check` (look at or
+verify something later) or `--decide` (a question for the operator). Todos an
+older iwork captured have none; `iwork todo kind <id> <kind>` sorts them.
+
+A follow-up that only makes sense once something has happened takes a gate:
+
+```bash
+iwork todo --check --after "rent-frontend-v2#2389 deploys" "Look at the staff org page with real data"
+iwork todo --improve --after "auth-service#412 merges" "drop the offset fallback"
+iwork todo --decide --after 2026-12-24 "renew the trial plans or let them lapse?"
+```
+
+`<repo>#<N> merges` waits for that PR to merge; `deploys` (or `is released`,
+`ships`) for its merge commit to be in a published GitHub release of the repo;
+a date for that day; anything else until someone runs `iwork gate open <id>`.
+A waiting todo cannot be queued, and `iwork context` lists it under "Waiting
+on" and, once its gate opens, under "Ready follow-ups".
+
+### Pull requests
+
+The server syncs the pull requests that whoever `gh` is logged in as on its
+machine opened in the last `IWORK_PR_SYNC_DAYS` days, every
+`IWORK_PR_SYNC_INTERVAL`, with their state, checks and review, and links each to
+the live task whose branch it was opened from. `gh pr create` in a task links
+its PR at once, and `iwork pr <url|owner/repo#N|repo#N>` links any other.
+`iwork pr` lists a task's, `iwork pr -p <project>` a project's, `iwork pr sync`
+says whether the sync runs and as whom. Without `gh`, or logged out, the sync is
+off and says so; nothing else depends on it.
 
 ```bash
 iwork done t7dc4      # close a captured todo
@@ -1855,6 +1885,10 @@ overrides.
 | `IWORK_SERVER_BIN` | `iworkd` on `PATH`, else `server/iworkd` | The server binary (see [The iwork server](#the-iwork-server-one-store-and-a-control-panel)) |
 | `IWORK_SERVER_AUTOSTART` | `on` | Commands that find the server down start it. Hooks never do |
 | `IWORK_SERVER_TOKEN` | empty | Bearer token for the server; needed to serve anything beyond localhost. Not carried into the service `iwork server install` writes |
+| `IWORK_PR_SYNC` | `on` | The server syncs PRs from GitHub as whoever `gh` is logged in as on its machine (see [Pull requests](#pull-requests)). `off` stops it |
+| `IWORK_PR_SYNC_INTERVAL` | `90s` | How often it syncs: seconds, or a duration such as `5m`. At least 30s |
+| `IWORK_PR_SYNC_DAYS` | `10` | It syncs the PRs that account opened in this many recent days, plus every PR a live task links or a waiting todo names |
+| `IWORK_GH` | `gh` | The `gh` the server runs. These four reach the server when `iwork server start` starts it; one that runs as a service gets them from `iwork server install` |
 
 Leading flags `--no-tmux`, `--no-context`, `--detach` and `--big` apply
 per-invocation, e.g. `iwork --no-tmux claude feat-login-bug`.

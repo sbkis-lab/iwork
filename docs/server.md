@@ -100,6 +100,34 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   live task, whose context lists them. When the task closes, those still open
   go back to the queue, marked as back from that task.
 
+## Pull requests and todo gates
+
+- **The sync.** Every `IWORK_PR_SYNC_INTERVAL`, iworkd runs `gh api graphql`
+  as whoever `gh` is logged in as on its machine: one query for the PRs that
+  account opened in the last `IWORK_PR_SYNC_DAYS` days (paged), with the PRs a
+  live task links or a waiting todo names added to it by alias. It records
+  each PR's state, draft, branches, checks (the status rollup of its last
+  commit), review decision and merge commit in `pull_requests`. No names are in
+  the code: the account is `gh`'s. Without `gh`, or logged out, the sync is off
+  and `/api/health` and `iwork pr sync` say why. With several machines on one
+  database each syncs its own account; a PR is one row, written whole.
+- **Links.** `task_prs` links a PR to a task: by branch after every sync (a PR
+  whose head is the task's branch, or the branch recorded for that repo, in one
+  of its repos by name), by the PostToolUse hook when `gh pr create` prints its
+  URL, or by hand (`iwork pr <ref>`). A link may name a PR no sync has seen; the
+  next one looks it up. A link removed by hand stays removed by branch.
+- **Kinds.** A todo is `fix`, `improve`, `check` or `decide`, or has no kind
+  (unsorted). The server never requires one, so an older iwork keeps working;
+  this CLI does.
+- **Gates.** A todo created with `after` waits: `<repo>#<N> merges` until the
+  synced PR is merged; `<repo>#<N> deploys` until it is merged and its merge
+  commit is in a published release (the newest few releases, then GitHub's
+  compare of the commit with the tag: `ahead` or `identical` means contained;
+  drafts and pre-releases do not count); a date until that day on this
+  machine; anything else until `open-gate`. A waiting todo cannot be queued
+  or assigned. Date and merge gates are checked every minute and after each
+  sync; deploy gates after each sync.
+
 ## The panel
 
 - **Overview.** Agents waiting for you, every project (with the machines its
@@ -205,6 +233,10 @@ Rules for changing either:
 | `IWORK_SERVER_BIN` | `iworkd` on PATH, else `server/iworkd` | The binary |
 | `IWORK_SERVER_AUTOSTART` | `on` | Commands that find the server down start it, and rebuild and restart it when the checkout changed. Hooks never do |
 | `IWORK_SERVER_TOKEN` | empty | Bearer token; required to serve anything beyond localhost |
+| `IWORK_PR_SYNC` | `on` | `--pr-sync`: sync PRs from GitHub as this machine's `gh` account |
+| `IWORK_PR_SYNC_INTERVAL` | `90s` | `--pr-sync-interval`: how often; at least 30s |
+| `IWORK_PR_SYNC_DAYS` | `10` | `--pr-sync-days`: the account's PRs opened in this many days |
+| `IWORK_GH` | `gh` | `--gh`: the `gh` it runs |
 
 ## Security
 
@@ -234,7 +266,7 @@ writes.
 
 | Method and path | |
 |---|---|
-| `GET /api/health` | versions and this server; no token needed |
+| `GET /api/health` | versions, this server and its PR sync (`pr_sync`); no token needed |
 | `GET /api/servers`, `POST /api/servers/self` `name` | the machines; rename this one |
 | `GET`, `POST /api/projects` | list (`?server=self`: those with work on this machine); create |
 | `GET`, `DELETE /api/projects/{ref}` | one project; delete it and everything in it |
@@ -245,7 +277,11 @@ writes.
 | `POST /api/tasks/{ref}/{attach\|detach\|repos\|unrepo\|close\|move}` | change it |
 | `GET`, `POST /api/log` | entries, active ones unless `status=all` (or `revoked`, `superseded`); append (`kind text once`) |
 | `POST /api/log/{id}/{revoke\|revise}` | `d123` or `123`; revoke with `reason`, or record `text` in its place. A request naming a scope reaches only that scope's entries |
-| `GET`, `POST /api/todos`, `POST /api/todos/{handle}/{done\|drop\|reopen\|queue\|unqueue}` | todos; exact handle, then prefix, also among those assigned to the task; 409 lists candidates for `nth` |
+| `GET`, `POST /api/todos`, `POST /api/todos/{handle}/{done\|drop\|reopen\|queue\|unqueue}` | todos; exact handle, then prefix, also among those assigned to the task; 409 lists candidates for `nth`. `POST` takes `kind` (`fix`, `improve`, `check`, `decide`; none is unsorted, which stays valid) and `after` (a gate as written; `gate_repo=<owner/name>` names the owner of a `repo#N` in it) |
+| `POST /api/todos/{handle}/kind` `kind`, `POST /api/todos/{handle}/open-gate` | sort a todo (`unsorted` or empty clears it); open its gate by hand. Queuing or assigning a todo whose gate is shut is a 409 |
+| `GET /api/prs` | pull requests: every one synced, or with `task=` and `only_task=1` a task's links, or with `project=` its tasks'; `state=` narrows. Links not synced yet are included |
+| `POST /api/prs/{link\|unlink}` `task pr` | `pr` is a URL, `owner/repo#N` or `repo#N` (`repo=<owner/name>` is the caller's guess at its owner); `by=agent\|operator`, else who sent it. 201 for a new link |
+| `GET /api/prs/sync` | the PR sync: on or off and why, the `gh` account, last success, last error |
 | `GET /api/queue` | the work queue, oldest first: every project's, or the scope's; `assigned=1` adds the todos tasks are working on |
 | `POST /api/tasks/{ref}/todos` `todo=<id or handle>`... | assign open todos to a live task; they return to the queue if it closes with them open |
 | `GET /api/docs`, `GET`, `PUT`, `DELETE /api/doc?path=` | documents; `tasks/<task>/…` addresses a task's own within a project. `PUT` takes the document as the raw body, `kind=` optional; a form body gets 415 |

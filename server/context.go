@@ -104,6 +104,17 @@ func (s *Store) TaskContext(ctx context.Context, taskID string, logLines int) (s
 		b.WriteString("  Close each with 'iwork done <id>' when it is finished, or 'iwork drop <id>' if it is not wanted.\n")
 	}
 
+	prs, err := s.TaskPRs(ctx, t.ID)
+	if err != nil {
+		return "", err
+	}
+	if len(prs) > 0 {
+		b.WriteString("\nPull requests:\n")
+		for _, p := range prs {
+			fmt.Fprintf(&b, "  %s\n", prContextLine(p, false))
+		}
+	}
+
 	own, err := s.Log(ctx, LogFilter{TaskID: t.ID, Limit: 30})
 	if err != nil {
 		return "", err
@@ -156,6 +167,20 @@ func (s *Store) ProjectContext(ctx context.Context, projectID, except string, lo
 	fmt.Fprintf(&b, "Project: %s  (id %s)\n", p.Name, p.ID)
 	if goal := s.ProjectGoal(ctx, p.ID); goal != "" {
 		fmt.Fprintf(&b, "  %s\n", goal)
+	}
+	ready, err := s.ReadyFollowUps(ctx, p.ID, "")
+	if err != nil {
+		return "", err
+	}
+	if len(ready) > 0 {
+		b.WriteString("\nReady follow-ups (what they waited on has happened):\n")
+		for i, d := range ready {
+			if i == contextTodoLines {
+				fmt.Fprintf(&b, "  … and %d more (the panel)\n", len(ready)-i)
+				break
+			}
+			fmt.Fprintf(&b, "  (%s) %s%s — %s; from %s%s\n", d.Handle, kindLabel(d), d.Text, d.Gate.Opened(), taskLabel(d.TaskName), todoState(d))
+		}
 	}
 
 	sessions, err := s.LiveSessions(ctx, SessionFilter{ProjectID: p.ID})
@@ -217,13 +242,37 @@ func (s *Store) ProjectContext(ctx context.Context, projectID, except string, lo
 	if shown == 0 {
 		b.WriteString("  (none)\n")
 	}
+	if err := s.writeProjectPRs(ctx, &b, p.ID); err != nil {
+		return "", err
+	}
 
-	todos, err := s.Todos(ctx, TodoFilter{ProjectID: p.ID, Status: "open", Asc: true})
+	all, err := s.Todos(ctx, TodoFilter{ProjectID: p.ID, Status: "open", Asc: true})
 	if err != nil {
 		return "", err
 	}
-	fmt.Fprintf(&b, "\nOpen todos (%d):\n", len(todos))
+	var todos []Todo
+	for _, d := range all {
+		if d.Gate == nil {
+			todos = append(todos, d)
+		}
+	}
+	unsorted := 0
+	for _, d := range todos {
+		if d.Kind == "" {
+			unsorted++
+		}
+	}
+	if unsorted > 0 {
+		fmt.Fprintf(&b, "\nOpen todos (%d; %d unsorted, which 'iwork todo kind <id> <kind>' sorts):\n", len(todos), unsorted)
+	} else {
+		fmt.Fprintf(&b, "\nOpen todos (%d):\n", len(todos))
+	}
 	writeTodos(&b, todos, true, contextTodoLines)
+	waiting, err := s.WaitingOn(ctx, p.ID, "")
+	if err != nil {
+		return "", err
+	}
+	writeWaiting(&b, waiting, contextTodoLines)
 
 	var total int
 	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM log_entries WHERE project_id = ? AND status = 'active'`, p.ID).Scan(&total)
@@ -377,6 +426,25 @@ func todoState(d Todo) string {
 	return ""
 }
 
+// kindLabel is how a todo's kind leads its line.
+func kindLabel(d Todo) string {
+	if d.Kind == "" {
+		return ""
+	}
+	return "[" + d.Kind + "] "
+}
+
+// gateState is where a todo's gate stands, if it has one.
+func gateState(d Todo) string {
+	switch {
+	case d.Gate == nil || d.Status != "open":
+		return ""
+	case d.Gate.OpenedAt != "":
+		return " — ready: " + d.Gate.Opened()
+	}
+	return " — waiting on " + d.Gate.Until()
+}
+
 func writeTodos(b *strings.Builder, ts []Todo, withTask bool, max int) {
 	if len(ts) == 0 {
 		b.WriteString("  (none)\n")
@@ -388,11 +456,89 @@ func writeTodos(b *strings.Builder, ts []Todo, withTask bool, max int) {
 			return
 		}
 		if withTask {
-			fmt.Fprintf(b, "  (%s) %s — from %s, %s%s\n", d.Handle, d.Text, taskLabel(d.TaskName), localStamp(d.CreatedAt), todoState(d))
+			fmt.Fprintf(b, "  (%s) %s%s — from %s, %s%s%s\n", d.Handle, kindLabel(d), d.Text, taskLabel(d.TaskName), localStamp(d.CreatedAt), todoState(d), gateState(d))
 		} else {
-			fmt.Fprintf(b, "  (%s) %s%s\n", d.Handle, d.Text, todoState(d))
+			fmt.Fprintf(b, "  (%s) %s%s%s%s\n", d.Handle, kindLabel(d), d.Text, todoState(d), gateState(d))
 		}
 	}
+}
+
+// writeWaiting lists the todos held back by a gate, under what they wait on.
+func writeWaiting(b *strings.Builder, gs []GateGroup, max int) {
+	if len(gs) == 0 {
+		return
+	}
+	b.WriteString("\nWaiting on (these cannot be queued until then):\n")
+	shown := 0
+	for _, g := range gs {
+		if shown >= max {
+			rest := 0
+			for _, x := range gs {
+				rest += len(x.Todos)
+			}
+			fmt.Fprintf(b, "  … and %d more (the panel)\n", rest-shown)
+			return
+		}
+		head := g.Gate.Until()
+		if g.PR != nil {
+			head += "  (now " + g.PR.Summary() + ")"
+		} else if g.Gate.Repo != "" {
+			head += "  (not synced yet)"
+		}
+		fmt.Fprintf(b, "  %s\n", head)
+		for _, d := range g.Todos {
+			fmt.Fprintf(b, "    (%s) %s%s — from %s, %s\n", d.Handle, kindLabel(d), d.Text, taskLabel(d.TaskName), localStamp(d.CreatedAt))
+			shown++
+		}
+	}
+}
+
+func prContextLine(p PullRequest, withTask bool) string {
+	line := p.Ref().String() + "  " + p.Summary()
+	if p.Title != "" {
+		line += "  " + p.Title
+	}
+	if withTask && p.TaskName != "" {
+		line += "  (task " + p.TaskName + ")"
+	}
+	return line
+}
+
+const contextPRLines = 20
+
+// writeProjectPRs summarises the PRs the project's tasks link: the open ones,
+// and those merged in the last week.
+func (s *Store) writeProjectPRs(ctx context.Context, b *strings.Builder, projectID string) error {
+	prs, err := s.ProjectPRs(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	cutoff := s.revisedSince()
+	var shown []PullRequest
+	open, merged := 0, 0
+	for _, p := range prs {
+		switch {
+		case p.State == "open" || p.SyncedAt == "":
+			open++
+		case p.State == "merged" && p.MergedAt >= cutoff:
+			merged++
+		default:
+			continue
+		}
+		shown = append(shown, p)
+	}
+	if len(shown) == 0 {
+		return nil
+	}
+	fmt.Fprintf(b, "\nPull requests (%d open, %d merged in the last 7 days):\n", open, merged)
+	for i, p := range shown {
+		if i == contextPRLines {
+			fmt.Fprintf(b, "  … and %d more (iwork pr -p, or the panel)\n", len(shown)-i)
+			break
+		}
+		fmt.Fprintf(b, "  %s\n", prContextLine(p, true))
+	}
+	return nil
 }
 
 func writeDocs(b *strings.Builder, ds []Document, max int) {

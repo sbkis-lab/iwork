@@ -237,22 +237,26 @@ func TestATableRebuildKeepsTheRowsThatReferenceIt(t *testing.T) {
 	}
 	var before int
 	_ = s.db.QueryRow(`SELECT count(*) FROM log_entries`).Scan(&before)
-	init, _ := fs.ReadFile(migrationFS, "migrations/0001_init.sql")
-	withRebuild, err := loadMigrations(fstest.MapFS{
-		"migrations/0001_init.sql": {Data: init},
-		"migrations/0002_rebuild.sql": mig(`
+	shipped := fstest.MapFS{}
+	entries, _ := fs.ReadDir(migrationFS, "migrations")
+	for _, e := range entries {
+		body, _ := fs.ReadFile(migrationFS, "migrations/"+e.Name())
+		shipped["migrations/"+e.Name()] = &fstest.MapFile{Data: body}
+	}
+	next := fmt.Sprintf("migrations/%04d_rebuild.sql", len(entries)+1)
+	shipped[next] = mig(`
 CREATE TABLE projects_new(id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, created_on TEXT NOT NULL REFERENCES servers(id),
 	created_at TEXT NOT NULL, created_by TEXT REFERENCES sessions(id) ON DELETE SET NULL, archived_at TEXT, colour TEXT);
 INSERT INTO projects_new(id, name, created_on, created_at, created_by, archived_at)
 	SELECT id, name, created_on, created_at, created_by, archived_at FROM projects;
 DROP TABLE projects;
-ALTER TABLE projects_new RENAME TO projects;`, 1),
-	})
+ALTER TABLE projects_new RENAME TO projects;`, 1)
+	withRebuild, err := loadMigrations(shipped)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := migrateDB(ctx, s.db, s.Path, withRebuild, time.Now()); err != nil {
-		t.Fatal(err)
+	if r, err := migrateDB(ctx, s.db, s.Path, withRebuild, time.Now()); err != nil || r.To != len(entries)+1 {
+		t.Fatalf("the rebuild ran: %+v %v", r, err)
 	}
 	var after, fk int
 	_ = s.db.QueryRow(`SELECT count(*) FROM log_entries`).Scan(&after)
@@ -466,6 +470,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeQueueAndRevisions(t, s, sc)
+	writePRsAndGates(t, s, sc)
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -538,6 +543,52 @@ func writeQueueAndRevisions(t *testing.T, s *Store, sc Scope) {
 	}
 	if err := s.CloseTask(ctx, gone.ID, "removed", ""); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// writePRsAndGates fills what schema v4 added: synced PRs linked by branch, by
+// an agent and unlinked, and todos of each kind with each kind of gate, open
+// and waiting.
+func writePRsAndGates(t *testing.T, s *Store, sc Scope) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := s.UpsertPRs(ctx, []PullRequest{
+		{Repo: "example/api", Number: 12, Title: "Cursor pagination", URL: "https://github.com/example/api/pull/12", Author: "fixture",
+			State: "open", Draft: true, HeadRef: "feat-two", BaseRef: "main", Checks: "pending", Review: "review_required",
+			CreatedAt: "2026-12-01T09:00:00Z", UpdatedAt: "2026-12-01T10:00:00Z"},
+		{Repo: "example/web", Number: 7, Title: "Staff org page", URL: "https://github.com/example/web/pull/7", Author: "fixture",
+			State: "merged", HeadRef: "feat/web", BaseRef: "main", Checks: "success", Review: "approved",
+			CreatedAt: "2026-11-28T09:00:00Z", UpdatedAt: "2026-11-30T10:00:00Z", MergedAt: "2026-11-30T10:00:00Z", MergeCommit: "0123abcd"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LinkPRsByBranch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []PRRef{{"example/web", 7}, {"example/api", 99}} {
+		if _, err := s.LinkPR(ctx, sc.TaskID, r, "agent"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.UnlinkPR(ctx, sc.TaskID, PRRef{"example/api", 99}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []NewTodo{
+		{Text: "a fix", Kind: "fix"},
+		{Text: "after the pagination merges, drop offsets", Kind: "improve", After: "api#12 merges", GateRepo: "example/api"},
+		{Text: "look at the staff page", Kind: "check", After: "example/web#7 deploys"},
+		{Text: "which plan names", Kind: "decide", After: "2026-11-30"},
+		{Text: "once legal signs off", Kind: "check", After: "legal signs off"},
+	} {
+		d, err := s.CreateTodo(ctx, sc, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Gate != nil && d.Gate.Kind == "manual" {
+			if _, err := s.OpenGate(ctx, sc, d.Handle, 0, "operator"); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 

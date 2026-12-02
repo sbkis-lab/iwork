@@ -15,7 +15,11 @@ Yours to run:
   iwork project agents                 who is live, in which task, on which machine
   iwork context | search | doc ls | doc cat   the shared memory
   iwork report <task>                  what a task wrote up
-  iwork decided "..."  iwork todo "..."   record as you go
+  iwork decided "..."  iwork todo --fix|--improve|--check|--decide "..."
+                                       record as you go; --decide is a question for
+                                       the operator, --after holds a follow-up back
+  iwork pr -p <project>                the PRs the project's tasks link
+  iwork gate open <todo-id>            open a todo's gate by hand
   iwork handoff -f <file>              hand over to the next master session
   iwork cull <task...>                 tear down tasks git can give back
 

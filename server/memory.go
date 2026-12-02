@@ -55,6 +55,9 @@ type Todo struct {
 	AssignedAt           string `json:"assigned_at"`
 	ReturnedFromTaskID   string `json:"returned_from_task_id"`
 	ReturnedFromTaskName string `json:"returned_from_task"`
+	// fix, improve, check or decide; empty is unsorted.
+	Kind string    `json:"kind"`
+	Gate *TodoGate `json:"gate,omitempty"`
 }
 
 // AmbiguousError lists the todos a handle prefix matched, for --nth.
@@ -281,15 +284,29 @@ func todoScopeWhere(sc Scope) (string, []any) {
 }
 
 func (s *Store) AddTodo(ctx context.Context, sc Scope, text string) (Todo, error) {
+	return s.CreateTodo(ctx, sc, NewTodo{Text: text})
+}
+
+func (s *Store) CreateTodo(ctx context.Context, sc Scope, n NewTodo) (Todo, error) {
 	if err := sc.valid(); err != nil {
 		return Todo{}, err
 	}
-	text = oneline(text)
+	text := oneline(n.Text)
 	if text == "" {
 		return Todo{}, invalidf("nothing to capture")
 	}
+	kind, err := todoKind(n.Kind)
+	if err != nil {
+		return Todo{}, err
+	}
+	var gate TodoGate
+	if after := oneline(n.After); after != "" {
+		if gate, err = s.gateFor(ctx, after, n.GateRepo); err != nil {
+			return Todo{}, err
+		}
+	}
 	var id int64
-	err := s.tx(ctx, func(tx *sql.Tx) error {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
 		scope, args := todoScopeWhere(sc)
 		var handle string
 		for attempt := 0; ; attempt++ {
@@ -313,8 +330,14 @@ func (s *Store) AddTodo(ctx context.Context, sc Scope, text string) (Todo, error
 				supersedes = old
 			}
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO todos(handle, project_id, task_id, session_id, server_id, text, supersedes, created_at) VALUES(?,?,?,?,?,?,?,?)`,
-			handle, nullable(sc.ProjectID), nullable(sc.TaskID), nullable(sc.SessionID), nullable(s.Self), text, supersedes, s.at())
+		var number any
+		if gate.Number > 0 {
+			number = gate.Number
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO todos(handle, project_id, task_id, session_id, server_id, text, supersedes, created_at,
+			kind, gate_kind, gate_repo, gate_number, gate_date, gate_text) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			handle, nullable(sc.ProjectID), nullable(sc.TaskID), nullable(sc.SessionID), nullable(s.Self), text, supersedes, s.at(),
+			nullable(kind), nullable(gate.Kind), nullable(gate.Repo), number, nullable(gate.Date), nullable(gate.Text))
 		if err != nil {
 			return err
 		}
@@ -324,17 +347,20 @@ func (s *Store) AddTodo(ctx context.Context, sc Scope, text string) (Todo, error
 	if err != nil {
 		return Todo{}, err
 	}
-	ts, err := s.queryTodos(ctx, `WHERE d.id = ?`, id)
-	if err != nil || len(ts) == 0 {
-		return Todo{}, err
+	// A gate that is open already (a PR merged, a date passed) opens at once.
+	if gate.Kind != "" {
+		if _, err := s.OpenDueGates(ctx); err != nil {
+			return Todo{}, err
+		}
 	}
-	return ts[0], nil
+	return s.TodoByID(ctx, id)
 }
 
 const todoSelect = `SELECT d.id, d.handle, coalesce(d.project_id, ''), coalesce(p.name, ''), coalesce(d.task_id, ''), coalesce(t.name, ''),
 	coalesce(sv.name, ''), d.text, d.status, coalesce(old.handle, ''), d.created_at, coalesce(d.closed_at, ''), coalesce(ct.name, ''),
 	coalesce(d.queued_at, ''), coalesce(d.assigned_task_id, ''), coalesce(ast.name, ''), coalesce(d.assigned_at, ''),
-	coalesce(d.returned_from_task_id, ''), coalesce(rft.name, '')
+	coalesce(d.returned_from_task_id, ''), coalesce(rft.name, ''), coalesce(d.kind, ''), coalesce(d.gate_kind, ''), coalesce(d.gate_repo, ''),
+	coalesce(d.gate_number, 0), coalesce(d.gate_date, ''), coalesce(d.gate_text, ''), coalesce(d.gate_opened_at, ''), coalesce(d.gate_opened_by, '')
 	FROM todos d LEFT JOIN projects p ON p.id = d.project_id LEFT JOIN tasks t ON t.id = d.task_id
 	LEFT JOIN servers sv ON sv.id = d.server_id LEFT JOIN todos old ON old.id = d.supersedes
 	LEFT JOIN tasks ct ON ct.id = d.closed_by_task LEFT JOIN tasks ast ON ast.id = d.assigned_task_id
@@ -349,10 +375,14 @@ func (s *Store) queryTodos(ctx context.Context, where string, args ...any) ([]To
 	var out []Todo
 	for rows.Next() {
 		var d Todo
+		var g TodoGate
 		if err := rows.Scan(&d.ID, &d.Handle, &d.ProjectID, &d.ProjectName, &d.TaskID, &d.TaskName, &d.ServerName, &d.Text, &d.Status,
 			&d.Supersedes, &d.CreatedAt, &d.ClosedAt, &d.ClosedBy, &d.QueuedAt, &d.AssignedTaskID, &d.AssignedTaskName, &d.AssignedAt,
-			&d.ReturnedFromTaskID, &d.ReturnedFromTaskName); err != nil {
+			&d.ReturnedFromTaskID, &d.ReturnedFromTaskName, &d.Kind, &g.Kind, &g.Repo, &g.Number, &g.Date, &g.Text, &g.OpenedAt, &g.OpenedBy); err != nil {
 			return nil, err
+		}
+		if g.Kind != "" {
+			d.Gate = &g
 		}
 		out = append(out, d)
 	}
@@ -538,6 +568,9 @@ func (s *Store) SetTodoQueued(ctx context.Context, id int64, queued bool) (Todo,
 		}
 		return t, nil
 	}
+	if queued && t.Waiting() {
+		return Todo{}, waitingError(t)
+	}
 	var q string
 	var args []any
 	switch {
@@ -605,6 +638,9 @@ func (s *Store) AssignTodos(ctx context.Context, taskID string, ids []int64) ([]
 		}
 		if d.Status != "open" {
 			return nil, invalidf("%s is %s; only open todos can be assigned", d.Handle, d.Status)
+		}
+		if d.Waiting() {
+			return nil, waitingError(d)
 		}
 		todos = append(todos, d)
 	}

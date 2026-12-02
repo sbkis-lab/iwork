@@ -72,7 +72,8 @@ type Store struct {
 	Migration MigrationResult
 	Path      string
 	// The newest schema version this binary knows.
-	known int
+	known  int
+	prSync *prSyncer
 }
 
 func OpenStore(dbPath string, events *Broker) (*Store, error) {

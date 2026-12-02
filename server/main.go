@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -29,6 +30,7 @@ Usage:
   iworkd serve  --db <file> [--addr 127.0.0.1:7420] [--state-dir <d>] [--token <t>]
                 [--projects-dir <d>] [--tasks-dir <d>] [--claude-dir <d>]
                 [--iwork <path>] [--allow-spawn] [--min-client-api N]
+                [--pr-sync on|off] [--pr-sync-interval 90s] [--pr-sync-days 10] [--gh <path>]
   iworkd import --db <file> --projects-dir <d> [--tasks-dir <d>] [--project <p>]...
                 [--dry-run] [--write-markers]
   iworkd verify --db <file> --projects-dir <d> [--tasks-dir <d>] [--project <p>]...
@@ -120,6 +122,35 @@ func openDB(path string, migrate bool) (*Store, error) {
 	return s, nil
 }
 
+func envOr(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func onOff(v string) (bool, error) {
+	switch strings.ToLower(v) {
+	case "on", "1", "yes", "true":
+		return true, nil
+	case "off", "0", "no", "false":
+		return false, nil
+	}
+	return false, fmt.Errorf("on or off, not %q", v)
+}
+
+// parseInterval takes a Go duration (90s, 5m) or a number of seconds.
+func parseInterval(v string) (time.Duration, error) {
+	if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		return time.Duration(n) * time.Second, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("a duration such as 90s or 5m, not %q", v)
+	}
+	return d, nil
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		usage()
@@ -162,7 +193,20 @@ func cmdServe(args []string) error {
 	allowSpawn := fs.Bool("allow-spawn", false, "let the UI start tasks by running iwork on this machine")
 	minClient := fs.Int("min-client-api", 1, "refuse iwork CLIs that speak an older API than this")
 	stateDir := fs.String("state-dir", defaultStateDir(), "where this machine's identity file lives")
+	prSync := fs.String("pr-sync", "on", "sync this machine's gh account's pull requests from GitHub (on or off)")
+	prInterval := fs.String("pr-sync-interval", "90s", "how often to sync pull requests (at least 30s)")
+	prDays := fs.Int("pr-sync-days", 10, "sync the pull requests opened in this many recent days")
+	ghBin := fs.String("gh", envOr("IWORK_GH", "gh"), "the gh binary the PR sync runs")
 	_ = fs.Parse(args)
+
+	syncOn, err := onOff(*prSync)
+	if err != nil {
+		return fmt.Errorf("--pr-sync: %w", err)
+	}
+	interval, err := parseInterval(*prInterval)
+	if err != nil {
+		return fmt.Errorf("--pr-sync-interval: %w", err)
+	}
 
 	host := *addr
 	if h, _, err := net.SplitHostPort(*addr); err == nil {
@@ -182,6 +226,7 @@ func cmdServe(args []string) error {
 		return err
 	}
 	defer store.Close()
+	store.ConfigurePRSync(PRSyncConfig{On: syncOn, Interval: interval, Days: *prDays, GH: *ghBin})
 	if *addrFile != "" {
 		if err := os.WriteFile(*addrFile, []byte(ln.Addr().String()+"\n"), 0o600); err != nil {
 			return err

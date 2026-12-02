@@ -3,7 +3,7 @@ set -euo pipefail
 
 SELF_PATH="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/$(basename "${BASH_SOURCE[0]:-$0}")"
 IWORK_CONFIG_FILE="${IWORK_CONFIG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/iwork/config}"
-IWORK_CONFIG_VARS=(IWORK_REPO_DIR IWORK_TASKS_DIR IWORK_PROJECTS_DIR IWORK_TMUX_SESSION IWORK_PROJECTS_TMUX_SESSION IWORK_REPOS_TMUX_SESSION IWORK_EDITOR IWORK_NO_TMUX IWORK_NO_CONTEXT IWORK_DETACH IWORK_BIG IWORK_ASSUME_YES IWORK_PROJECT IWORK_SHOW_LOG_LINES IWORK_SESSION_MARKERS IWORK_UPDATE_CLAUDE IWORK_UPDATE_CODEX IWORK_RESUME_CLAUDE IWORK_RESUME_CODEX IWORK_AGENT IWORK_AGENT_ARGS_CLAUDE IWORK_AGENT_ARGS_CODEX IWORK_MASTER_REMOTE_CONTROL IWORK_SERVER_URL IWORK_SERVER_TOKEN IWORK_SERVER_DB IWORK_SERVER_BIN IWORK_SERVER_AUTOSTART)
+IWORK_CONFIG_VARS=(IWORK_REPO_DIR IWORK_TASKS_DIR IWORK_PROJECTS_DIR IWORK_TMUX_SESSION IWORK_PROJECTS_TMUX_SESSION IWORK_REPOS_TMUX_SESSION IWORK_EDITOR IWORK_NO_TMUX IWORK_NO_CONTEXT IWORK_DETACH IWORK_BIG IWORK_ASSUME_YES IWORK_PROJECT IWORK_SHOW_LOG_LINES IWORK_SESSION_MARKERS IWORK_UPDATE_CLAUDE IWORK_UPDATE_CODEX IWORK_RESUME_CLAUDE IWORK_RESUME_CODEX IWORK_AGENT IWORK_AGENT_ARGS_CLAUDE IWORK_AGENT_ARGS_CODEX IWORK_MASTER_REMOTE_CONTROL IWORK_SERVER_URL IWORK_SERVER_TOKEN IWORK_SERVER_DB IWORK_SERVER_BIN IWORK_SERVER_AUTOSTART IWORK_PR_SYNC IWORK_PR_SYNC_INTERVAL IWORK_PR_SYNC_DAYS IWORK_GH)
 
 # Names that arrived from the environment rather than the config file, filled
 # in by load_config and read only by 'iwork config'.
@@ -92,6 +92,11 @@ IWORK_SERVER_TOKEN="${IWORK_SERVER_TOKEN:-}"
 IWORK_SERVER_DB="${IWORK_SERVER_DB:-${XDG_DATA_HOME:-$HOME/.local/share}/iwork/iwork.db}"
 IWORK_SERVER_BIN="${IWORK_SERVER_BIN:-}"
 IWORK_SERVER_AUTOSTART="${IWORK_SERVER_AUTOSTART:-on}"
+# What this machine's server syncs from GitHub, as whoever 'gh' is logged in as.
+IWORK_PR_SYNC="${IWORK_PR_SYNC:-on}"
+IWORK_PR_SYNC_INTERVAL="${IWORK_PR_SYNC_INTERVAL:-90s}"
+IWORK_PR_SYNC_DAYS="${IWORK_PR_SYNC_DAYS:-10}"
+IWORK_GH="${IWORK_GH:-gh}"
 SERVER_TIMEOUT=10
 # The server API this iwork speaks. Sent with every request, so a server can
 # tell an iwork that is too old or too new from a broken one.
@@ -149,7 +154,9 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork project rm [<project>] [<task>]
        iwork project delete [-rf] <project>
 
-       iwork todo "<what needs doing>" [-p <project>]
+       iwork todo --fix|--improve|--check|--decide [--after "<condition>"]
+                  "<what needs doing>" [-p <project>]
+       iwork todo kind <todo-id> <fix|improve|check|decide|unsorted>
        iwork log [--decision|--shipped|--note] "<what>" [-p <project>]
        iwork decided [--replaces <d-id>] "<what and why>" [-p <project>]
        iwork revoke <d-id> [<reason>...] [-p <project>]
@@ -157,6 +164,8 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork drop <todo-id> [--nth <n>] [-p <project>]
        iwork queue [-a | <todo-id>...] [-p <project>]
        iwork unqueue <todo-id>... [-p <project>]
+       iwork gate open <todo-id>... [-p <project>]
+       iwork pr [<url|owner/repo#N|repo#N> | rm <ref> | sync] [-p <project>]
        iwork context [-n <count>]
        iwork search <words> [--task | --all]
        iwork doc [ls | cat <path> | put <path> -f <file> | rm <path>] [--task]
@@ -2172,6 +2181,8 @@ _iwork() {
           COMPREPLY=( $(compgen -W "-p --project --replaces" -- "$cur") )
         elif [[ "$cmd" == "queue" ]]; then
           COMPREPLY=( $(compgen -W "-p --project -a --all" -- "$cur") )
+        elif [[ "$cmd" == "todo" ]]; then
+          COMPREPLY=( $(compgen -W "-p --project --fix --improve --check --decide --after" -- "$cur") )
         else
           COMPREPLY=( $(compgen -W "-p --project" -- "$cur") )
         fi
@@ -2260,7 +2271,7 @@ _iwork() {
   fi
 
   if [[ -z "$cmd" ]]; then
-    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo log decided revoke done drop queue unqueue context search doc task whoami guide handoff brief report server migrate export refresh-context template init install-hooks --no-tmux --no-context --detach -d --big --agent --from -b --branch --message -m -h --help --completion" -- "$cur") )
+    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo log decided revoke done drop queue unqueue gate pr context search doc task whoami guide handoff brief report server migrate export refresh-context template init install-hooks --no-tmux --no-context --detach -d --big --agent --from -b --branch --message -m -h --help --completion" -- "$cur") )
     return 0
   fi
 
@@ -2475,6 +2486,8 @@ _iwork() {
       'drop[abandon a captured todo by id]' \
       'queue[list the work queue, or add todos to it]' \
       'unqueue[take todos out of the work queue]' \
+      'gate[open the gate a todo waits on]' \
+      'pr[list this task'"'"'s pull requests, or link one]' \
       'context[what this task and its project know]' \
       'search[search the log, todos and documents]' \
       'doc[documents kept with the project or task]' \
@@ -2557,7 +2570,12 @@ _iwork() {
       esac
       return 0
       ;;
-    todo|done|drop|revoke|unqueue)
+    todo)
+      _values 'option' '-p[project to write to]' '--fix[something broken]' '--improve[works, could be better]' \
+        '--check[look at or verify later]' '--decide[a question for the operator]' '--after[hold it back until a PR merges or deploys, or a date]'
+      return 0
+      ;;
+    done|drop|revoke|unqueue)
       _values 'option' '-p[project to write to]'
       return 0
       ;;
@@ -3920,11 +3938,22 @@ validate_config_value() {
       [[ "$value" =~ ^[A-Za-z0-9._~+/=-]+$ ]] ||
         die "$key may hold letters, digits and . _ ~ + / = - only (e.g. from 'openssl rand -hex 32')"
       ;;
-    IWORK_SESSION_MARKERS|IWORK_MASTER_REMOTE_CONTROL)
+    IWORK_SESSION_MARKERS|IWORK_MASTER_REMOTE_CONTROL|IWORK_PR_SYNC)
       case "$value" in
         on|off|1|0|yes|no|true|false) ;;
         *) die "$key is on or off, got '$value'" ;;
       esac
+      ;;
+    IWORK_PR_SYNC_INTERVAL)
+      [[ "$value" =~ ^[1-9][0-9]*(s|m|h)?$ ]] ||
+        die "$key is a number of seconds or a duration such as 90s or 5m, got '$value'"
+      ;;
+    IWORK_PR_SYNC_DAYS)
+      [[ "$value" =~ ^[1-9][0-9]*$ ]] || die "$key must be a positive integer, got '$value'"
+      ;;
+    IWORK_GH)
+      [[ -n "$value" ]] || die "$key names the gh binary; it may not be empty"
+      command -v "$value" >/dev/null 2>&1 || warn "'$value' is not a command here; the server's PR sync stays off until it is"
       ;;
     IWORK_TMUX_SESSION|IWORK_PROJECTS_TMUX_SESSION|IWORK_REPOS_TMUX_SESSION)
       case "$value" in
@@ -6192,6 +6221,9 @@ SERVER_CURL_RC=""
 # The X-Iwork-Build of the last response, when SERVER_BUILD_WATCH asked for it.
 SERVER_BUILD=""
 SERVER_BUILD_WATCH=1
+# The X-Iwork-Features of the last response, while server_supports asks.
+SERVER_FEATURES=""
+SERVER_FEATURES_WATCH=""
 # Documents can be large; everything else should answer at once.
 SERVER_DOC_TIMEOUT=120
 
@@ -6227,6 +6259,7 @@ server_request_once() {
   SERVER_BODY=""
   SERVER_CURL_RC=""
   SERVER_BUILD=""
+  SERVER_FEATURES=""
 
   if ! command -v curl >/dev/null 2>&1; then
     SERVER_BODY="curl is required: iwork talks to its server over HTTP"
@@ -6307,8 +6340,30 @@ server_upgrade_enabled() {
 }
 
 server_note_build() {
-  [[ -n "$SERVER_BUILD_WATCH" ]] || return 0
-  SERVER_BUILD="$(tr -d '\r' <"$1" 2>/dev/null | awk -F': *' 'tolower($1) == "x-iwork-build" { v = $2 } END { print v }' || true)"
+  local hdr=""
+  local tab=$'\t'
+
+  [[ -n "$SERVER_BUILD_WATCH$SERVER_FEATURES_WATCH" ]] || return 0
+  hdr="$(tr -d '\r' <"$1" 2>/dev/null |
+    awk -F': *' 'tolower($1) == "x-iwork-build" { b = $2 } tolower($1) == "x-iwork-features" { f = $2 } END { print b "\t" f }' || true)"
+  [[ -z "$SERVER_BUILD_WATCH" ]] || SERVER_BUILD=${hdr%%$tab*}
+  [[ -z "$SERVER_FEATURES_WATCH" ]] || SERVER_FEATURES=${hdr#*$tab}
+}
+
+# A server built before a feature ignores the form fields it adds, so a todo
+# sent a kind or a gate would be stored without them. Asked before sending.
+# The first answer of a run can come from a server this run then restarted for
+# a new build, so a "no" is checked once more.
+server_supports() {
+  local want="$1"
+  local SERVER_OUT=""
+  local SERVER_FEATURES_WATCH=1
+
+  server_request GET /api/health || die_server
+  case ",$SERVER_FEATURES," in *",$want,"*) return 0 ;; esac
+  server_request_once GET /api/health || return 1
+  case ",$SERVER_FEATURES," in *",$want,"*) return 0 ;; esac
+  return 1
 }
 
 # The checkout's own server/iworkd, when that is the binary server_bin runs:
@@ -7317,7 +7372,7 @@ hook_pre_compact() {
   fi
   echo "Anything you worked out that is not recorded in iwork yet will be lost with it."
   echo "  iwork decided \"<what you settled and why>\""
-  echo "  iwork todo \"<needs doing, but not in this PR>\""
+  echo "  iwork todo --fix|--improve|--check|--decide \"<needs doing, but not in this PR>\""
   echo "Nothing worth keeping? Then record nothing — a padded log is worse."
 }
 
@@ -7432,10 +7487,10 @@ hook_post_tool_use() {
       ;;
     "pr "*)
       url="${what#pr }"
-      server_post /api/log "$(hook_scope_query)" "kind=shipped" "text=$url" "once=1" || return 0
-      if [[ "$SERVER_STATUS" == "201" ]]; then
+      if server_post /api/log "$(hook_scope_query)" "kind=shipped" "text=$url" "once=1" && [[ "$SERVER_STATUS" == "201" ]]; then
         echo "iwork: recorded $url"
       fi
+      [[ "$HOOK_ROLE" != "task" ]] || server_post /api/prs/link "task=$HOOK_TASK_ID" "pr=$url" "by=agent" || true
       ;;
   esac
   return 0
@@ -7449,8 +7504,17 @@ cmd_capture() {
   local nth=""
   local replaces=""
   local nargs=0
+  local todo_kind=""
+  local after=""
+  local gate_repo=""
+  local gated=""
 
   shift
+  if [[ "$verb" == "todo" && "${1:-}" == "kind" ]]; then
+    shift
+    cmd_todo_kind "$@"
+    return
+  fi
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -7474,6 +7538,16 @@ cmd_capture() {
       --shipped) kind="shipped"; shift ;;
       --note) kind="note"; shift ;;
       --checkpoint) kind="checkpoint"; shift ;;
+      --fix|--improve|--check|--decide)
+        [[ -z "$todo_kind" || "$todo_kind" == "${1#--}" ]] || die "a todo has one kind; got --$todo_kind and $1"
+        todo_kind="${1#--}"
+        shift
+        ;;
+      --after)
+        [[ $# -ge 2 && -n "$2" ]] || die "--after needs a condition, like \"rent-api#123 merges\", \"rent-api#123 deploys\" or 2026-12-24"
+        after="$2"
+        shift 2
+        ;;
       --)
         shift
         while [[ $# -gt 0 ]]; do
@@ -7500,6 +7574,7 @@ cmd_capture() {
     todo|log|decided) [[ -z "$nth" ]] || die "--nth applies only to done/drop" ;;
   esac
   [[ -z "$replaces" || "$verb" == "decided" ]] || die "--replaces applies only to decided"
+  [[ -z "$todo_kind$after" || "$verb" == "todo" ]] || die "--fix, --improve, --check, --decide and --after apply only to todo"
   [[ -z "$replaces" ]] || validate_entry_id "$replaces"
 
   resolve_scope "$proj"
@@ -7508,9 +7583,18 @@ cmd_capture() {
 
   case "$verb" in
     todo)
-      (( nargs > 0 )) || die "usage: iwork todo \"<what needs doing>\""
-      server_post /api/todos ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "text=$text" || die_server "could not capture the todo"
-      echo "Captured $SERVER_BODY in $(scope_label)"
+      (( nargs > 0 )) || die "usage: iwork todo --fix|--improve|--check|--decide [--after \"<condition>\"] \"<what needs doing>\""
+      [[ -n "$todo_kind" ]] || todo_kind_missing
+      server_supports todo-gates || die_server_predates "todo --$todo_kind"
+      if [[ -n "$after" ]]; then
+        after="$(oneline "$after")"
+        gate_repo="$(gate_repo_hint "$after" || true)"
+        gated=" (gate: $after)"
+      fi
+      server_post /api/todos ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "text=$text" "kind=$todo_kind" \
+        ${after:+"after=$after"} ${gate_repo:+"gate_repo=$gate_repo"} || die_server "could not capture the todo"
+      echo "Captured $SERVER_BODY in $(scope_label)$gated"
+      [[ -n "$after" ]] || todo_gate_hint "$text" "$todo_kind" "$SERVER_BODY"
       ;;
     log|decided)
       (( nargs > 0 )) || die "usage: iwork $verb \"<what>\""
@@ -7545,6 +7629,260 @@ cmd_capture() {
   esac
 }
 
+todo_kind_missing() {
+  cat >&2 <<'EOF'
+Error: iwork todo needs a kind:
+  --fix      something is broken or wrong and needs correcting
+  --improve  it works, but should be better: a refactor, speed, polish
+  --check    look at or verify something later, often once a PR merges or ships
+  --decide   a question for the operator to settle
+For example: iwork todo --fix "retries need backoff". Add --after "<repo>#<N> merges"
+(or deploys, or a date) to hold it back until then.
+EOF
+  exit 1
+}
+
+# The owner/name a repo#N in an --after condition means, from that repo's
+# GitHub remote under IWORK_REPO_DIR; the server falls back on the PRs it knows.
+gate_repo_hint() {
+  local re='(^|[[:space:]])([A-Za-z0-9_.-]+)#[0-9]+'
+
+  [[ "$1" =~ $re ]] || return 1
+  repo_github_slug "${BASH_REMATCH[2]}"
+}
+
+repo_github_slug() {
+  local repo="$1"
+  local url=""
+
+  [[ -n "$REPO_DIR" && "$repo" != */* && -d "$REPO_DIR/$repo" ]] || return 1
+  url="$(git -C "$REPO_DIR/$repo" remote get-url origin 2>/dev/null)" || return 1
+  url="${url%.git}"
+  case "$url" in
+    *://*github.com*/*) url="${url#*://}"; url="${url#*/}" ;;
+    *github.com*:*) url="${url#*:}" ;;
+    *) return 1 ;;
+  esac
+  [[ "$url" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+  printf '%s\n' "$url"
+}
+
+# A todo that says it waits on something but was given no gate goes into the
+# queue at once; say how to hold it back instead.
+todo_gate_hint() {
+  local text="$1"
+  local kind="$2"
+  local id="$3"
+  local lower=""
+  local cond="<repo>#<N> merges"
+  local re='([A-Za-z0-9_./-]+#[0-9]+)'
+
+  lower="$(printf '%s' "$text" | tr '[:upper:]' '[:lower:]')"
+  [[ "$lower" =~ ^(after|once|when)[[:space:]] ]] || return 0
+  [[ "$text" =~ $re ]] && cond="${BASH_REMATCH[1]} merges"
+  echo "Hint: this reads like a follow-up that waits on something, but it has no gate, so it can be" >&2
+  echo "queued at once. To hold it back until then, capture it with --after and drop this one:" >&2
+  echo "  iwork todo --$kind --after \"$cond\" \"...\"   (or \"... deploys\", or a date YYYY-MM-DD)" >&2
+  echo "  iwork drop $id" >&2
+}
+
+cmd_todo_kind() {
+  local proj=""
+  local nth=""
+  local args=()
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--project)
+        [[ $# -ge 2 ]] || die "expected a project name after $1"
+        proj="$2"
+        validate_project_name "$proj"
+        shift 2
+        ;;
+      --nth)
+        [[ $# -ge 2 ]] || die "--nth needs a number"
+        nth="$2"
+        shift 2
+        ;;
+      -h|--help)
+        echo "usage: iwork todo kind <todo-id> <fix|improve|check|decide|unsorted>   sort a todo, or change its kind"
+        return 0
+        ;;
+      -*) die "unknown option '$1'" ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  (( ${#args[@]} == 2 )) || die "usage: iwork todo kind <todo-id> <fix|improve|check|decide|unsorted>"
+  validate_todo_id "${args[0]}"
+  case "${args[1]}" in
+    fix|improve|check|decide|unsorted) ;;
+    *) die "a todo's kind is fix, improve, check, decide or unsorted, not '${args[1]}'" ;;
+  esac
+  [[ -z "$nth" || "$nth" =~ ^[1-9][0-9]*$ ]] || die "--nth needs a positive number"
+  resolve_scope "$proj"
+  scope_args
+  server_post "/api/todos/${args[0]}/kind" ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "kind=${args[1]}" ${nth:+"nth=$nth"} ||
+    todo_refused "todo kind" "${args[0]}"
+  echo "$SERVER_BODY is now ${args[1]} in $(scope_label)"
+}
+
+cmd_gate() {
+  local sub="${1:-}"
+  local proj=""
+  local nth=""
+  local ids=()
+  local id=""
+
+  shift || true
+  case "$sub" in
+    open) ;;
+    ""|-h|--help)
+      cat <<'EOF'
+iwork gate — a todo captured with --after waits until its gate opens: a PR
+merging, its merge reaching a published release, a date, or someone saying so.
+Until then it cannot be queued, and 'iwork context' lists it under "Waiting on".
+The server opens PR and date gates by itself.
+
+  iwork gate open <todo-id>...   open them by hand (a condition only you can
+                                 tell, or one that has happened another way)
+EOF
+      return 0
+      ;;
+    *) die "unknown 'iwork gate' subcommand: $sub (run 'iwork gate -h')" ;;
+  esac
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--project)
+        [[ $# -ge 2 ]] || die "expected a project name after $1"
+        proj="$2"
+        validate_project_name "$proj"
+        shift 2
+        ;;
+      --nth)
+        [[ $# -ge 2 ]] || die "--nth needs a number"
+        nth="$2"
+        shift 2
+        ;;
+      -*) die "unknown option '$1'" ;;
+      *) ids+=("$1"); shift ;;
+    esac
+  done
+  (( ${#ids[@]} > 0 )) || die "usage: iwork gate open <todo-id>..."
+  [[ -z "$nth" || ${#ids[@]} -eq 1 ]] || die "--nth applies to one todo id"
+  [[ -z "$nth" || "$nth" =~ ^[1-9][0-9]*$ ]] || die "--nth needs a positive number"
+  for id in "${ids[@]}"; do
+    validate_todo_id "$id"
+  done
+  resolve_scope "$proj"
+  scope_args
+  for id in "${ids[@]}"; do
+    server_post "/api/todos/$id/open-gate" ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} ${nth:+"nth=$nth"} || todo_refused "gate open" "$id"
+    echo "Opened the gate of $SERVER_BODY in $(scope_label); it can be queued now"
+  done
+}
+
+pr_usage() {
+  cat <<'EOF'
+iwork pr — the pull requests a task links to. The server syncs PRs from GitHub
+as whoever 'gh' is logged in as on its machine, and links each one opened from a
+task's branch by itself; 'gh pr create' in a task links its PR as well.
+
+  iwork pr                        this task's PRs: state, checks, review
+  iwork pr -p <project>           every PR the project's tasks link
+  iwork pr <url|owner/repo#N|repo#N>
+                                  link one to this task; the next sync fills it in
+  iwork pr rm <url|owner/repo#N|repo#N>
+                                  unlink one
+  iwork pr sync                   whether this machine's server syncs, as whom,
+                                  and how the last round went
+EOF
+}
+
+pr_refused() {
+  server_predates && die_server_predates "pr"
+  die_server
+}
+
+cmd_pr() {
+  local proj=""
+  local sub=""
+  local ref=""
+  local hint=""
+  local label=""
+  local short='^([A-Za-z0-9_.-]+)#[0-9]+$'
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--project)
+        [[ $# -ge 2 ]] || die "expected a project name after $1"
+        proj="$2"
+        validate_project_name "$proj"
+        shift 2
+        ;;
+      -h|--help) pr_usage; return 0 ;;
+      -*) die "unknown option '$1' (run 'iwork pr -h')" ;;
+      rm|sync)
+        [[ -z "$sub" && -z "$ref" ]] || die "usage: iwork pr [rm] [<ref>] (run 'iwork pr -h')"
+        sub="$1"
+        shift
+        ;;
+      *)
+        [[ -z "$ref" ]] || die "one pull request at a time"
+        ref="$1"
+        shift
+        ;;
+    esac
+  done
+
+  if [[ "$sub" == "sync" ]]; then
+    [[ -z "$ref$proj" ]] || die "usage: iwork pr sync"
+    require_config
+    server_request GET /api/prs/sync || pr_refused
+    printf 'PR sync on this machine'"'"'s server: %s\n' "$SERVER_BODY"
+    return 0
+  fi
+
+  if [[ -z "$sub" && -z "$ref" ]]; then
+    resolve_scope "$proj"
+    if [[ -n "$RESOLVED_TASK_ID" && -z "$proj" ]]; then
+      label="task '$RESOLVED_TASK'"
+      server_request GET "/api/prs?task=$RESOLVED_TASK_ID&only_task=1" || pr_refused
+    else
+      label="$(scope_label)"
+      server_request GET "/api/prs?$(scope_query)" || pr_refused
+    fi
+    echo "Pull requests ($label):"
+    if [[ -z "$SERVER_BODY" ]]; then
+      echo "  (none linked; 'iwork pr <url>' links one, and the sync links those opened from the task's branch)"
+    else
+      printf '%s\n' "$SERVER_BODY" | sed 's/^/  /'
+    fi
+    return 0
+  fi
+
+  [[ -n "$ref" ]] || die "usage: iwork pr rm <url|owner/repo#N|repo#N>"
+  [[ -z "$proj" ]] || die "a pull request is linked to the task you are in; -p does not apply"
+  resolve_scope ""
+  [[ -n "$RESOLVED_TASK_ID" ]] || die "a pull request is linked to a task: run this inside the task's folder"
+  if [[ "$ref" =~ $short ]]; then
+    hint="$(repo_github_slug "${BASH_REMATCH[1]}" || true)"
+  fi
+  if [[ "$sub" == "rm" ]]; then
+    server_post /api/prs/unlink "task=$RESOLVED_TASK_ID" "pr=$ref" ${hint:+"repo=$hint"} || {
+      [[ "$SERVER_STATUS" != "404" ]] || server_predates || die "$ref is not linked to task '$RESOLVED_TASK'"
+      pr_refused
+    }
+    echo "Unlinked $SERVER_BODY from task '$RESOLVED_TASK'"
+    return 0
+  fi
+  server_post /api/prs/link "task=$RESOLVED_TASK_ID" "pr=$ref" ${hint:+"repo=$hint"} || pr_refused
+  if [[ "$SERVER_STATUS" == "201" ]]; then
+    echo "Linked to task '$RESOLVED_TASK': $SERVER_BODY"
+  else
+    echo "Already linked to task '$RESOLVED_TASK': $SERVER_BODY"
+  fi
+}
+
 # Why a todo verb was refused: no such todo, or a handle that matches several,
 # listed so one can be picked with --nth.
 todo_refused() {
@@ -7557,6 +7895,8 @@ todo_refused() {
   case "$SERVER_STATUS" in
     404) die "no todo with id '$id' in $(scope_label)" ;;
     409)
+      # Other conflicts (a todo waiting on its gate) are a message of their own.
+      [[ "$SERVER_BODY" == "- ["* ]] || die_server
       echo "id '$id' matches $(printf '%s\n' "$SERVER_BODY" | grep -c .) todos:" >&2
       while IFS= read -r line; do
         [[ -n "$line" ]] || continue
@@ -7584,7 +7924,8 @@ entry_refused() {
 # the todo actions, with the list of the ones it knows.
 server_predates() {
   [[ "$SERVER_STATUS" == "404" && "$SERVER_BODY" == "404 page not found" ]] ||
-    [[ "$SERVER_STATUS" == "400" && "$SERVER_BODY" == "action is done, drop or reopen" ]]
+    [[ "$SERVER_STATUS" == "400" && "$SERVER_BODY" == "action is done, drop or reopen" ]] ||
+    [[ "$SERVER_STATUS" == "400" && "$SERVER_BODY" == "action is done, drop, reopen, queue or unqueue" ]]
 }
 
 die_server_predates() {
@@ -8150,7 +8491,15 @@ Reading — safe to run at any time:
   iwork guide                    how agents are meant to use all of this
 
 Recording — each is one entry, safe while sibling tasks record too:
-  iwork todo "<needs doing, but not in this PR>"
+  iwork todo --fix|--improve|--check|--decide "<needs doing, but not in this PR>"
+                                 its kind is required: --fix something broken,
+                                 --improve something that works but could be
+                                 better, --check something to look at later,
+                                 --decide a question for the operator
+     add --after "<repo>#<N> merges" (or deploys, or YYYY-MM-DD, or any words)
+     to hold it back until then; 'iwork gate open <todo-id>' opens one by hand
+  iwork todo kind <todo-id> <kind>  sort or re-sort one (or unsorted)
+  iwork pr [<url>]               this task's PRs, or link one (iwork pr -h)
   iwork decided "<what you settled and why>"
   iwork decided --replaces <d-id> "<what you settle on instead>"
   iwork revoke <d-id> "<why it no longer holds>"
@@ -8437,6 +8786,14 @@ server_state_dir() {
   printf '%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}/iwork"
 }
 
+# Only the PR sync settings that differ from iworkd's defaults go on its command
+# line, so an iworkd from PATH that predates them still starts.
+SERVER_PR_SYNC_ARGS=()
+[[ "$IWORK_PR_SYNC" == "on" ]] || SERVER_PR_SYNC_ARGS+=(--pr-sync "$IWORK_PR_SYNC")
+[[ "$IWORK_PR_SYNC_INTERVAL" == "90s" ]] || SERVER_PR_SYNC_ARGS+=(--pr-sync-interval "$IWORK_PR_SYNC_INTERVAL")
+[[ "$IWORK_PR_SYNC_DAYS" == "10" ]] || SERVER_PR_SYNC_ARGS+=(--pr-sync-days "$IWORK_PR_SYNC_DAYS")
+[[ "$IWORK_GH" == "gh" ]] || SERVER_PR_SYNC_ARGS+=(--gh "$IWORK_GH")
+
 # Starts this machine's server in the background and waits for it to answer.
 # A schema upgrade (backup, then migrations) runs before it listens, so on a
 # large database that can take a while: it waits as long as the process lives.
@@ -8479,7 +8836,7 @@ server_start() {
   IWORK_SERVER_TOKEN="$IWORK_SERVER_TOKEN" nohup "$bin" serve --db "$IWORK_SERVER_DB" --addr "$addr" \
     --addr-file "$addr_file" --state-dir "${XDG_DATA_HOME:-$HOME/.local/share}/iwork" \
     --projects-dir "$PROJECTS_DIR" --tasks-dir "$TASKS_DIR" --iwork "$SELF_PATH" --allow-spawn \
-    </dev/null >>"$state/iworkd.log" 2>&1 &
+    ${SERVER_PR_SYNC_ARGS[@]+"${SERVER_PR_SYNC_ARGS[@]}"} </dev/null >>"$state/iworkd.log" 2>&1 &
   pid="$!"
   SERVER_AUTOSTARTED=1
   while ! server_request_once GET /api/health; do
@@ -8655,7 +9012,7 @@ server_install() {
   # its die cannot end the install.
   ( server_stop_pid ) >/dev/null 2>&1 || true
   args=("$bin" serve --db "$IWORK_SERVER_DB" --addr "$addr" --state-dir "$data"
-    --projects-dir "$PROJECTS_DIR" --tasks-dir "$TASKS_DIR" --iwork "$SELF_PATH" --allow-spawn)
+    --projects-dir "$PROJECTS_DIR" --tasks-dir "$TASKS_DIR" --iwork "$SELF_PATH" --allow-spawn ${SERVER_PR_SYNC_ARGS[@]+"${SERVER_PR_SYNC_ARGS[@]}"})
   # The service starts with a bare PATH, and the iwork the panel spawns needs
   # git, tmux and the agents: it gets the PATH of whoever installed it.
   case "$(uname -s)" in
@@ -8756,8 +9113,11 @@ and task's memory and serves the panel. Commands that need it start it.
   iwork server rename <name>   what this machine is called in the panel
 
 Settings (iwork config set ...): IWORK_SERVER_URL, IWORK_SERVER_TOKEN,
-IWORK_SERVER_DB, IWORK_SERVER_BIN, IWORK_SERVER_AUTOSTART. Moving project
-files from an older iwork in: 'iwork migrate' (docs/migrate.md).
+IWORK_SERVER_DB, IWORK_SERVER_BIN, IWORK_SERVER_AUTOSTART; and the PR sync,
+which the server runs as whoever 'gh' is logged in as here: IWORK_PR_SYNC,
+IWORK_PR_SYNC_INTERVAL, IWORK_PR_SYNC_DAYS, IWORK_GH. 'iwork pr sync' shows how
+it is going. Moving project files from an older iwork in: 'iwork migrate'
+(docs/migrate.md).
 EOF
 }
 
@@ -9192,6 +9552,8 @@ if [[ "${2:-}" != "-r" ]]; then
     export) shift; cmd_export "$@"; exit 0 ;;
     revoke) shift; cmd_revoke "$@"; exit 0 ;;
     queue|unqueue) queue_verb="$1"; shift; cmd_queue "$queue_verb" "$@"; exit 0 ;;
+    pr) shift; cmd_pr "$@"; exit 0 ;;
+    gate) shift; cmd_gate "$@"; exit 0 ;;
   esac
 fi
 

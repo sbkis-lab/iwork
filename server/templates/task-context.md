@@ -32,7 +32,8 @@ handoff{{end}}. The git log cannot tell you this: the reasoning was never commit
 - `iwork context`, `iwork search <words>`, `iwork doc ls`, `iwork doc cat <path>`: read
 - `iwork brief`: the brief written for this task, if any
 - `iwork decided "chose X over Y because Z"`: a decision, as you make it
-- `iwork todo "..."`: something that needs doing, but not in this change; then move on
+- `iwork todo --fix|--improve|--check|--decide "..."`: something that needs doing, but not in this change; then move on. `--after "<repo>#<N> merges"` (or `deploys`, or a date) holds a follow-up back until then
+- `iwork pr`: this task's pull requests; `gh pr create` links yours by itself
 - `iwork done <id>` / `iwork drop <id>`: close a todo
 - `iwork report -f <file>`: your findings, kept with this task
 - `iwork doc put notes/<name>.md -f <file>`: anything else worth keeping
