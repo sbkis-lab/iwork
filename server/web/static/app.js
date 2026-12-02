@@ -33,5 +33,15 @@
     }
   });
 
+  // A filter box narrows a list of checkboxes; ticked ones stay visible.
+  document.addEventListener("input", function (e) {
+    var id = e.target.dataset && e.target.dataset.filter;
+    if (!id) return;
+    var q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll("#" + id + " label.choice").forEach(function (l) {
+      l.hidden = q !== "" && !l.querySelector("input").checked && l.textContent.toLowerCase().indexOf(q) < 0;
+    });
+  });
+
   connect();
 })();

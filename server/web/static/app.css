@@ -13,7 +13,9 @@
     --idle: #8c94a6; --idle-soft: #242933; --danger: #ff8a80;
   }
 }
+:root { color-scheme: light dark; }
 * { box-sizing: border-box; }
+input[type=checkbox] { accent-color: var(--accent); }
 body { margin: 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -109,6 +111,14 @@ form.capture { display: flex; flex-direction: column; gap: 8px; }
 form.stack { display: flex; flex-direction: column; gap: 12px; max-width: 640px; }
 form.stack label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
 form.stack input, form.stack select, form.stack textarea { color: var(--text); }
+.narrow { max-width: 680px; }
+.narrow form.stack { max-width: none; }
+fieldset.choices { border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 8px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+fieldset.choices legend { color: var(--muted); padding: 0 4px; }
+.choice-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 2px 14px; max-height: 300px; overflow: auto; }
+.choice-grid.groups { grid-template-columns: 1fr; max-height: none; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+form.stack label.choice { flex-direction: row; align-items: baseline; gap: 6px; color: var(--text); cursor: pointer; }
+label.choice:has(input:checked) { color: var(--accent); }
 .editor textarea { min-height: 70vh; font-family: var(--mono); font-size: 13px; }
 
 pre.text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }

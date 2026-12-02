@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"embed"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"path"
 	"sort"
 	"strconv"
@@ -618,21 +620,75 @@ func (s *Server) uiSaveTemplate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) uiNew(w http.ResponseWriter, r *http.Request) {
-	projects, _ := s.store.Projects(r.Context(), false)
-	s.render(w, r, "new", pageData{"Title": "New task", "Projects": projects, "Selected": r.URL.Query().Get("project"), "Live": false})
+	s.render(w, r, "new", s.newTaskPage(r.Context(), pageData{"Selected": r.URL.Query().Get("project")}, nil))
+}
+
+// newTaskPage fills in what the form offers to pick from, so nothing has to be
+// typed from memory.
+func (s *Server) newTaskPage(ctx context.Context, data pageData, chosen []string) pageData {
+	data["Title"] = "New task"
+	data["Live"] = false
+	data["Projects"], _ = s.store.Projects(ctx, false)
+	data["Groups"], _ = s.store.RepoGroups(ctx)
+	data["Repos"] = s.repoChoices(ctx)
+	var names []string
+	if tasks, err := s.store.Tasks(ctx, TaskFilter{Status: "active"}); err == nil {
+		for _, t := range tasks {
+			names = append(names, t.Name)
+		}
+		sort.Strings(names)
+	}
+	data["Tasks"] = names
+	picked := map[string]bool{}
+	for _, c := range chosen {
+		picked[c] = true
+	}
+	data["Chosen"] = picked
+	return data
+}
+
+// repoChoices asks iwork, which is what will create the worktrees, so the list
+// is exactly the repos '-r' accepts on this machine.
+func (s *Server) repoChoices(ctx context.Context) []string {
+	if s.config.IworkBin == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, s.config.IworkBin, "--complete-repos", "")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	var repos []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "@") && repoRe.MatchString(l) {
+			repos = append(repos, l)
+		}
+	}
+	sort.Strings(repos)
+	return repos
 }
 
 func (s *Server) uiSpawn(w http.ResponseWriter, r *http.Request) {
-	projects, _ := s.store.Projects(r.Context(), false)
+	var repos []string
+	seen := map[string]bool{}
+	for _, v := range append(r.Form["repo"], strings.Fields(r.FormValue("repos"))...) {
+		if v = strings.TrimSpace(v); v != "" && !seen[v] {
+			seen[v] = true
+			repos = append(repos, v)
+		}
+	}
 	req := SpawnRequest{Project: r.FormValue("project"), Branch: strings.TrimSpace(r.FormValue("branch")),
-		Repos: strings.Fields(r.FormValue("repos")), From: strings.TrimSpace(r.FormValue("from")), Message: strings.TrimSpace(r.FormValue("message"))}
+		Repos: repos, From: strings.TrimSpace(r.FormValue("from")), Message: strings.TrimSpace(r.FormValue("message"))}
 	if req.Project != "" {
 		if p, err := s.store.ResolveProject(r.Context(), req.Project); err == nil {
 			req.Project = p.Name
 		}
 	}
 	out, err := s.Spawn(r.Context(), req)
-	data := pageData{"Title": "New task", "Projects": projects, "Selected": req.Project, "Req": req, "Output": out, "Live": false}
+	data := s.newTaskPage(r.Context(), pageData{"Selected": req.Project, "Req": req, "Output": out}, req.Repos)
 	if err != nil {
 		data["Error"] = err.Error()
 	} else {

@@ -1,4 +1,5 @@
 {{define "content"}}
+<div class="narrow">
 <h1>New task</h1>
 <p class="note">Runs <code>iwork --detach</code> on {{with .Me}}{{.Name}}{{end}}, as a master would: worktrees are created on this machine, the agent starts in a background window, and your tmux client stays where it is.</p>
 {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
@@ -9,9 +10,27 @@
     <select name="project"><option value="">none</option>{{range .Projects}}<option{{if eq2 .Name $.Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select>
   </label>
   <label>Branch <input name="branch" required placeholder="feat/thing" value="{{with .Req}}{{.Branch}}{{end}}"></label>
-  <label>Repos <input name="repos" required placeholder="rent-api rent-frontend-v2 or @group" value="{{with .Req}}{{range .Repos}}{{.}} {{end}}{{end}}"></label>
-  <label>Stack on (optional) <input name="from" placeholder="task or branch" value="{{with .Req}}{{.From}}{{end}}"></label>
+  <fieldset class="choices">
+    <legend>Repos</legend>
+    {{if or .Groups .Repos}}
+    <input type="search" placeholder="Filter" data-filter="repo-choices" autocomplete="off">
+    <div id="repo-choices">
+      {{if .Groups}}<div class="choice-grid groups">{{range .Groups}}
+        <label class="choice"><input type="checkbox" name="repo" value="@{{.Name}}"{{if index $.Chosen (printf "@%s" .Name)}} checked{{end}}> <span>@{{.Name}}</span> <span class="muted small">{{.Repos}}</span></label>{{end}}
+      </div>{{end}}
+      <div class="choice-grid">{{range .Repos}}
+        <label class="choice"><input type="checkbox" name="repo" value="{{.}}"{{if index $.Chosen .}} checked{{end}}> {{.}}</label>{{end}}
+      </div>
+    </div>
+    <label class="small">Not listed? <input name="repos" placeholder="repo or @group, by name"></label>
+    {{else}}
+    <input name="repos" required placeholder="rent-api rent-frontend-v2 or @group" value="{{with .Req}}{{range .Repos}}{{.}} {{end}}{{end}}">
+    {{end}}
+  </fieldset>
+  <label>Stack on (optional) <input name="from" list="live-tasks" placeholder="task or branch" value="{{with .Req}}{{.From}}{{end}}"></label>
+  <datalist id="live-tasks">{{range .Tasks}}<option value="{{.}}">{{end}}</datalist>
   <label>First prompt (optional) <textarea name="message" rows="6" placeholder="What the agent should do first">{{with .Req}}{{.Message}}{{end}}</textarea></label>
   <button>Start task</button>
 </form>
+</div>
 {{end}}

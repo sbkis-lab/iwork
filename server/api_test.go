@@ -364,3 +364,28 @@ func TestPanelEditorKeepsLineEndsAndLeadingNewline(t *testing.T) {
 		}
 	}
 }
+
+func TestNewTaskFormOffersReposAndGroups(t *testing.T) {
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "iwork")
+	args := filepath.Join(dir, "args")
+	script := "#!/bin/sh\nif [ \"$1\" = --complete-repos ]; then printf 'web\\napi\\n@stack\\n'; exit 0; fi\nprintf '%s\\n' \"$@\" > " + args + "\n"
+	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, c := newTestServer(t, ServeConfig{IworkBin: stub, AllowSpawn: true})
+	if err := s.SetRepoGroup(context.Background(), "stack", "api web"); err != nil {
+		t.Fatal(err)
+	}
+	code, page := c.do("GET", "/new", nil, nil)
+	for _, want := range []string{`value="api"`, `value="web"`, `value="@stack"`, "api web"} {
+		if code != 200 || !strings.Contains(page, want) {
+			t.Fatalf("the form offers %s: %d", want, code)
+		}
+	}
+	code, page = c.do("POST", "/new", url.Values{"branch": {"feat/x"}, "repo": {"@stack", "api"}, "repos": {"extra api"}}, nil)
+	got, _ := os.ReadFile(args)
+	if code != 200 || string(got) != "--detach\nfeat/x\n-r\n@stack\napi\nextra\n" {
+		t.Fatalf("ticked and typed repos reach iwork once each: %d %q\n%s", code, got, page)
+	}
+}
