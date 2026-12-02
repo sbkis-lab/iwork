@@ -158,6 +158,7 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork todo --fix|--improve|--check|--decide [--after "<condition>"]
                   "<what needs doing>" [-p <project>]
        iwork todo kind <todo-id> <fix|improve|check|decide|unsorted>
+       iwork todo gate <todo-id> "<condition>" | --clear
        iwork log [--decision|--shipped|--note] "<what>" [-p <project>]
        iwork decided [--replaces <d-id>] "<what and why>" [-p <project>]
        iwork revoke <d-id> [<reason>...] [-p <project>]
@@ -2193,10 +2194,12 @@ _iwork() {
         elif [[ "$cmd" == "queue" ]]; then
           COMPREPLY=( $(compgen -W "-p --project -a --all" -- "$cur") )
         elif [[ "$cmd" == "todo" ]]; then
-          COMPREPLY=( $(compgen -W "-p --project --fix --improve --check --decide --after" -- "$cur") )
+          COMPREPLY=( $(compgen -W "-p --project --fix --improve --check --decide --after --clear" -- "$cur") )
         else
           COMPREPLY=( $(compgen -W "-p --project" -- "$cur") )
         fi
+      elif [[ "$cmd" == "todo" ]] && (( COMP_CWORD == cmd_i + 1 )); then
+        COMPREPLY=( $(compgen -W "kind gate" -- "$cur") )
       fi
       return 0
       ;;
@@ -2597,7 +2600,8 @@ _iwork() {
       ;;
     todo)
       _values 'option' '-p[project to write to]' '--fix[something broken]' '--improve[works, could be better]' \
-        '--check[look at or verify later]' '--decide[a question for the operator]' '--after[hold it back until a PR merges or deploys, or a date]'
+        '--check[look at or verify later]' '--decide[a question for the operator]' '--after[hold it back until a PR merges or deploys, or a date]' \
+        '--clear[with "todo gate <id>": remove its gate]'
       return 0
       ;;
     done|drop|revoke|unqueue)
@@ -7645,6 +7649,11 @@ cmd_capture() {
     cmd_todo_kind "$@"
     return
   fi
+  if [[ "$verb" == "todo" && "${1:-}" == "gate" ]]; then
+    shift
+    cmd_todo_gate "$@"
+    return
+  fi
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -7854,6 +7863,58 @@ cmd_todo_kind() {
   server_post "/api/todos/${args[0]}/kind" ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "kind=${args[1]}" ${nth:+"nth=$nth"} ||
     todo_refused "todo kind" "${args[0]}"
   echo "$SERVER_BODY is now ${args[1]} in $(scope_label)"
+}
+
+cmd_todo_gate() {
+  local proj=""
+  local nth=""
+  local clear=""
+  local after=""
+  local gate_repo=""
+  local usage='usage: iwork todo gate <todo-id> "<condition>" | iwork todo gate <todo-id> --clear'
+  local args=()
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--project)
+        [[ $# -ge 2 ]] || die "expected a project name after $1"
+        proj="$2"
+        validate_project_name "$proj"
+        shift 2
+        ;;
+      --nth)
+        [[ $# -ge 2 ]] || die "--nth needs a number"
+        nth="$2"
+        shift 2
+        ;;
+      --clear) clear=1; shift ;;
+      -h|--help)
+        echo "$usage"
+        echo "  holds a todo back until the condition (as for 'iwork todo --after') happens, replacing its gate; --clear removes it"
+        return 0
+        ;;
+      -*) die "unknown option '$1'" ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  (( ${#args[@]} == (clear ? 1 : 2) )) || die "$usage"
+  validate_todo_id "${args[0]}"
+  [[ -z "$nth" || "$nth" =~ ^[1-9][0-9]*$ ]] || die "--nth needs a positive number"
+  if [[ -z "$clear" ]]; then
+    after="$(oneline "${args[1]}")"
+    [[ -n "$after" ]] || die "$usage"
+    gate_repo="$(gate_repo_hint "$after" || true)"
+  fi
+  resolve_scope "$proj"
+  scope_args
+  server_supports todo-set-gate || die_server_predates "todo gate"
+  server_post "/api/todos/${args[0]}/gate" ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "after=$after" \
+    ${gate_repo:+"gate_repo=$gate_repo"} ${nth:+"nth=$nth"} || todo_refused "todo gate" "${args[0]}"
+  if [[ -n "$clear" ]]; then
+    echo "$SERVER_BODY has no gate in $(scope_label)"
+  else
+    echo "$SERVER_BODY now waits on: $after (in $(scope_label))"
+  fi
 }
 
 cmd_gate() {
@@ -8629,6 +8690,8 @@ Recording — each is one entry, safe while sibling tasks record too:
      add --after "<repo>#<N> merges" (or deploys, or YYYY-MM-DD, or any words)
      to hold it back until then; 'iwork gate open <todo-id>' opens one by hand
   iwork todo kind <todo-id> <kind>  sort or re-sort one (or unsorted)
+  iwork todo gate <todo-id> "<condition>"
+                                 give one a gate, or change it; --clear removes it
   iwork pr [<url>]               this task's PRs, or link one (iwork pr -h)
   iwork decided "<what you settled and why>"
   iwork decided --replaces <d-id> "<what you settle on instead>"

@@ -277,6 +277,7 @@ details.kp > summary { display: inline; font-size: 10.5px; color: var(--k); padd
 details.kp > summary::before { content: none; }
 details.kp[open] > summary { box-shadow: inset 0 0 0 1px var(--k); }
 details.kp > form { display: inline; }
+details.kp input { font-size: 11.5px; padding: 0 6px; line-height: 18px; }
 .clamp:has(details.kp[open]) { display: block; -webkit-line-clamp: unset; -webkit-mask-image: none; mask-image: none; }
 .kindfilter { display: flex; gap: 3px; flex-wrap: wrap; margin: 0 0 4px; }
 .kindfilter .tk { margin: 0; }

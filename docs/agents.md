@@ -87,6 +87,7 @@ iwork todo --check --after 2026-12-24 "renew the trial plans?"
 `ships`) when its merge is in a published release; a date on that day; any
 other words only when someone runs `iwork gate open <id>`. A todo whose text
 starts with "after", "once" or "when" usually wants `--after`.
+`iwork todo gate <id> "<condition>"` gives an existing todo a gate or changes it; `--clear` removes it.
 
 Your task's PRs are in `iwork context` with their state, checks and review,
 and `iwork pr` lists them. A PR opened from the task's branch is linked by

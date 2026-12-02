@@ -384,3 +384,127 @@ func TestAV3DatabaseComesUpUnsortedAndUngated(t *testing.T) {
 		t.Fatalf("no PRs yet: %v %v", prs, err)
 	}
 }
+
+func TestSetTodoGateGivesReplacesAndClears(t *testing.T) {
+	ctx := context.Background()
+	s, sc, task := gateFixture(t)
+	changes := func() (n int) {
+		s.db.QueryRow(`SELECT count(*) FROM changes`).Scan(&n)
+		return
+	}
+	d, _ := s.AddTodo(ctx, sc, "drop the old endpoint")
+	if _, err := s.SetTodoQueued(ctx, d.ID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	before := changes()
+	d, err := s.SetTodoGate(ctx, sc, d.Handle, "api#5 merges", "acme/api", 0)
+	if err != nil || !d.Waiting() || d.Gate.Kind != "merge" || d.Gate.Repo != "acme/api" || d.Gate.Number != 5 {
+		t.Fatalf("given a gate: %+v %v", d.Gate, err)
+	}
+	if d.QueuedAt != "" || changes() != before+1 {
+		t.Fatalf("a gated todo leaves the queue, and the change is recorded: %q %d", d.QueuedAt, changes()-before)
+	}
+
+	if d, err = s.SetTodoGate(ctx, sc, d.Handle, "2999-01-01", "", 0); err != nil || d.Gate.Kind != "date" || d.Gate.Repo != "" || d.Gate.Number != 0 || !d.Waiting() {
+		t.Fatalf("replaced by a date: %+v %v", d.Gate, err)
+	}
+	if d, err = s.OpenGate(ctx, sc, d.Handle, 0, "operator"); err != nil || !d.Ready() {
+		t.Fatalf("opened by hand: %+v %v", d.Gate, err)
+	}
+	if d, err = s.SetTodoGate(ctx, sc, d.Handle, "legal signs off", "", 0); err != nil || !d.Waiting() || d.Gate.Kind != "manual" || d.Gate.OpenedBy != "" {
+		t.Fatalf("a new gate starts shut: %+v %v", d.Gate, err)
+	}
+	if _, err = s.SetTodoGate(ctx, sc, d.Handle, "nowhere#5 merges", "", 0); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("an owner nobody knows: %v", err)
+	}
+	if _, err = s.SetTodoGate(ctx, sc, d.Handle, "2026-13-45", "", 0); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("not a date: %v", err)
+	}
+	if d, _ = s.TodoByID(ctx, d.ID); d.Gate == nil || d.Gate.Kind != "manual" {
+		t.Fatalf("a refused gate leaves the old one: %+v", d.Gate)
+	}
+
+	if d, err = s.SetTodoGate(ctx, sc, d.Handle, "", "", 0); err != nil || d.Gate != nil || d.Waiting() {
+		t.Fatalf("cleared: %+v %v", d.Gate, err)
+	}
+	if d, err = s.SetTodoGate(ctx, sc, d.Handle, "  ", "", 0); err != nil || d.Gate != nil {
+		t.Fatalf("clearing what is not there: %+v %v", d.Gate, err)
+	}
+
+	if _, err := s.UpsertPRs(ctx, []PullRequest{{Repo: "acme/api", Number: 9, State: "merged", Checks: "none", Review: "none", MergeCommit: "c0ffee"}}); err != nil {
+		t.Fatal(err)
+	}
+	if d, err = s.SetTodoGate(ctx, sc, d.Handle, "acme/api#9 merges", "", 0); err != nil || !d.Ready() || d.Gate.OpenedBy != "sync" {
+		t.Fatalf("a PR merged already opens it at once: %+v %v", d.Gate, err)
+	}
+	if d, err = s.SetTodoGate(ctx, sc, d.Handle, "2020-01-01", "", 0); err != nil || !d.Ready() {
+		t.Fatalf("so does a date gone by: %+v %v", d.Gate, err)
+	}
+
+	if _, err := s.AssignTodos(ctx, task.ID, []int64{d.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetTodoGate(ctx, sc, d.Handle, "api#5 merges", "", 0); !errors.Is(err, ErrConflict) {
+		t.Fatalf("a todo a task is working on: %v", err)
+	}
+	if d, err = s.SetTodoGate(ctx, sc, d.Handle, "", "", 0); err != nil || d.Gate != nil {
+		t.Fatalf("though its gate can go: %+v %v", d.Gate, err)
+	}
+
+	done, _ := s.AddTodo(ctx, sc, "already done")
+	if _, err := s.SetTodoStatus(ctx, sc, done.Handle, "done", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetTodoGate(ctx, sc, done.Handle, "2999-01-01", "", 0); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a closed todo: %v", err)
+	}
+
+	other, _ := s.CreateProject(ctx, "other", "")
+	if _, err := s.SetTodoGate(ctx, Scope{ProjectID: other.ID}, d.Handle, "2999-01-01", "", 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another project's todo: %v", err)
+	}
+}
+
+func TestSetTodoGateOverTheAPI(t *testing.T) {
+	_, c := newTestServer(t, ServeConfig{})
+	_, out := c.do("POST", "/api/projects", url.Values{"name": {"billing"}}, nil)
+	pid := field(out, 0)
+	c.do("POST", "/api/projects", url.Values{"name": {"other"}}, nil)
+	_, h := c.do("POST", "/api/todos", url.Values{"project": {pid}, "text": {"retry webhooks"}, "kind": {"fix"}}, nil)
+	h = strings.TrimSpace(h)
+	form := func(kv ...string) url.Values {
+		v := url.Values{"project": {pid}}
+		for i := 0; i+1 < len(kv); i += 2 {
+			v.Add(kv[i], kv[i+1])
+		}
+		return v
+	}
+	if code, out := c.do("POST", "/api/todos/"+h+"/gate", form("after", "web#7 deploys", "gate_repo", "acme/web"), nil); code != 200 || strings.TrimSpace(out) != h {
+		t.Fatalf("set: %d %s", code, out)
+	}
+	if code, out := c.do("POST", "/api/todos/"+h+"/queue", form(), nil); code != 409 || !strings.Contains(out, "acme/web#7 to be released") {
+		t.Fatalf("it waits now: %d %s", code, out)
+	}
+	if code, out := c.do("POST", "/api/todos/"+h+"/gate", form("after", "2999-01-01", "format", "json"), map[string]string{"Accept": "application/json"}); code != 200 || !strings.Contains(out, `"kind": "date"`) {
+		t.Fatalf("replaced, as JSON: %d %s", code, out)
+	}
+	if code, out := c.do("POST", "/api/todos/"+h+"/gate", form("after", "nowhere#5 merges"), nil); code != 400 {
+		t.Fatalf("an owner nobody knows: %d %s", code, out)
+	}
+	if code, out := c.do("POST", "/api/todos/t00000000/gate", form("after", "2999-01-01"), nil); code != 404 {
+		t.Fatalf("no such todo: %d %s", code, out)
+	}
+	if code, out := c.do("POST", "/api/todos/"+h+"/gate", url.Values{"project": {"other"}, "after": {"2999-01-01"}}, nil); code != 404 {
+		t.Fatalf("another project's scope: %d %s", code, out)
+	}
+	if code, out := c.do("POST", "/api/todos/"+h+"/gate", form("after", ""), nil); code != 200 {
+		t.Fatalf("cleared: %d %s", code, out)
+	}
+	if code, out := c.do("POST", "/api/todos/"+h+"/queue", form(), nil); code != 200 {
+		t.Fatalf("and it can be queued: %d %s", code, out)
+	}
+	if code, out := c.do("POST", "/api/todos/"+h+"/gate", form("after", "x", "nth", "0"), nil); code != 400 {
+		t.Fatalf("a bad nth: %d %s", code, out)
+	}
+}

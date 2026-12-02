@@ -123,3 +123,38 @@ func TestPanelShowsPRs(t *testing.T) {
 		t.Fatal("failing checks come first")
 	}
 }
+
+func TestPanelSetsChangesAndClearsAGate(t *testing.T) {
+	ctx := context.Background()
+	s, c := newTestServer(t, ServeConfig{})
+	b := newPanelBrowser(t, c)
+	p, _ := s.CreateProject(ctx, "billing", "")
+	d, _ := s.AddTodo(ctx, Scope{ProjectID: p.ID}, "retry webhooks")
+	id := strconv.FormatInt(d.ID, 10)
+
+	_, page := c.do("GET", "/p/billing", nil, nil)
+	if !strings.Contains(page, "/todos/"+id+"/gate") || strings.Contains(page, ">clear</button>") {
+		t.Fatal("an open todo offers to set a gate, and to clear one only once it has one")
+	}
+	if code, page := b.post("/todos/"+id+"/gate", "/p/billing", url.Values{"after": {"legal signs off"}}); code != 200 || !strings.Contains(page, "after legal signs off") || !strings.Contains(page, ">clear</button>") {
+		t.Fatalf("set: %d", code)
+	}
+	if d, _ = s.TodoByID(ctx, d.ID); !d.Waiting() || d.Gate.Kind != "manual" {
+		t.Fatalf("stored: %+v", d.Gate)
+	}
+	if code, _ := b.post("/todos/"+id+"/gate", "/p/billing", url.Values{"after": {"2999-01-01"}}); code != 200 {
+		t.Fatalf("change: %d", code)
+	}
+	if d, _ = s.TodoByID(ctx, d.ID); d.Gate.Kind != "date" {
+		t.Fatalf("changed: %+v", d.Gate)
+	}
+	if code, page := b.post("/todos/"+id+"/gate", "/p/billing", url.Values{"after": {"nowhere#5 merges"}}); code != 200 || !strings.Contains(page, "cannot tell whose repo") || !strings.Contains(page, `class="flash"`) {
+		t.Fatalf("a refused gate says why: %d", code)
+	}
+	if code, _ := b.post("/todos/"+id+"/gate", "/p/billing", url.Values{"after": {""}}); code != 200 {
+		t.Fatalf("clear: %d", code)
+	}
+	if d, _ = s.TodoByID(ctx, d.ID); d.Gate != nil {
+		t.Fatalf("cleared: %+v", d.Gate)
+	}
+}

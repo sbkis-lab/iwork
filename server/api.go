@@ -819,10 +819,12 @@ func (s *Server) todoAction(w http.ResponseWriter, r *http.Request) {
 		t, err = s.store.SetTodoKind(r.Context(), sc, handle, r.FormValue("kind"), nth)
 	case "open-gate":
 		t, err = s.store.OpenGate(r.Context(), sc, handle, nth, actor(sc))
+	case "gate":
+		t, err = s.store.SetTodoGate(r.Context(), sc, handle, r.FormValue("after"), r.FormValue("gate_repo"), nth)
 	default:
 		status := map[string]string{"done": "done", "drop": "dropped", "reopen": "open"}[action]
 		if status == "" {
-			writeText(w, http.StatusBadRequest, "action is done, drop, reopen, queue, unqueue, kind or open-gate")
+			writeText(w, http.StatusBadRequest, "action is done, drop, reopen, queue, unqueue, kind, open-gate or gate")
 			return
 		}
 		t, err = s.store.SetTodoStatus(r.Context(), sc, handle, status, nth)

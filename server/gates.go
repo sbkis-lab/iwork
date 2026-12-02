@@ -45,6 +45,14 @@ type TodoGate struct {
 
 func (g TodoGate) PR() PRRef { return PRRef{g.Repo, g.Number} }
 
+// number is the PR number as the column holds it: NULL when the gate has none.
+func (g TodoGate) number() any {
+	if g.Number > 0 {
+		return g.Number
+	}
+	return nil
+}
+
 // Until is what the gate waits for, in words.
 func (g TodoGate) Until() string {
 	switch g.Kind {
@@ -193,6 +201,51 @@ func (s *Store) setTodoKind(ctx context.Context, t Todo, k string) (Todo, error)
 	})
 	if err != nil {
 		return Todo{}, err
+	}
+	return s.TodoByID(ctx, t.ID)
+}
+
+// SetTodoGate gives an open todo a gate, replaces its gate, or with an empty
+// after removes it. The new gate starts closed, and opens at once when what it
+// waits for has happened already, as at creation. A todo that was queued is
+// taken out of the queue: a waiting todo cannot be in it.
+func (s *Store) SetTodoGate(ctx context.Context, sc Scope, handle, after, gateRepo string, nth int) (Todo, error) {
+	t, err := s.ResolveTodo(ctx, sc, handle, nth)
+	if err != nil {
+		return Todo{}, err
+	}
+	return s.setTodoGate(ctx, t, after, gateRepo)
+}
+
+func (s *Store) setTodoGate(ctx context.Context, t Todo, after, gateRepo string) (Todo, error) {
+	if t.Status != "open" {
+		return Todo{}, invalidf("%s is %s", t.Handle, t.Status)
+	}
+	var g TodoGate
+	if after = oneline(after); after != "" {
+		if t.AssignedTaskID != "" {
+			return Todo{}, conflictf("%s is in progress in task %s; a gate holds back a todo that has not started", t.Handle, t.AssignedTaskName)
+		}
+		var err error
+		if g, err = s.gateFor(ctx, after, gateRepo); err != nil {
+			return Todo{}, err
+		}
+	}
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE todos SET gate_kind = ?, gate_repo = ?, gate_number = ?, gate_date = ?, gate_text = ?,
+			gate_opened_at = NULL, gate_opened_by = NULL, queued_at = CASE WHEN ? THEN NULL ELSE queued_at END WHERE id = ?`,
+			nullable(g.Kind), nullable(g.Repo), g.number(), nullable(g.Date), nullable(g.Text), g.Kind != "", t.ID); err != nil {
+			return err
+		}
+		return s.change(ctx, tx, "todo", t.ProjectID, t.TaskID)
+	})
+	if err != nil {
+		return Todo{}, err
+	}
+	if g.Kind != "" {
+		if _, err := s.OpenDueGates(ctx); err != nil {
+			return Todo{}, err
+		}
 	}
 	return s.TodoByID(ctx, t.ID)
 }

@@ -335,14 +335,10 @@ func (s *Store) CreateTodo(ctx context.Context, sc Scope, n NewTodo) (Todo, erro
 				supersedes = old
 			}
 		}
-		var number any
-		if gate.Number > 0 {
-			number = gate.Number
-		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO todos(handle, project_id, task_id, session_id, server_id, text, supersedes, created_at,
 			kind, gate_kind, gate_repo, gate_number, gate_date, gate_text) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			handle, nullable(sc.ProjectID), nullable(sc.TaskID), nullable(sc.SessionID), nullable(s.Self), text, supersedes, s.at(),
-			nullable(kind), nullable(gate.Kind), nullable(gate.Repo), number, nullable(gate.Date), nullable(gate.Text))
+			nullable(kind), nullable(gate.Kind), nullable(gate.Repo), gate.number(), nullable(gate.Date), nullable(gate.Text))
 		if err != nil {
 			return err
 		}

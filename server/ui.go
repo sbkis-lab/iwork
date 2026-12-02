@@ -1035,6 +1035,8 @@ func (s *Server) uiTodo(w http.ResponseWriter, r *http.Request) {
 		}
 	case "open-gate":
 		_, err = s.store.openGate(r.Context(), t, "operator")
+	case "gate":
+		_, err = s.store.setTodoGate(r.Context(), t, r.FormValue("after"), "")
 	default:
 		status := map[string]string{"done": "done", "drop": "dropped", "reopen": "open"}[action]
 		if status == "" {

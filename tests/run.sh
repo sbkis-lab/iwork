@@ -1047,6 +1047,29 @@ test_a_gated_todo_waits_and_cannot_be_queued() {
   assert_ok "a date that has come is open at once" iw_in "$SB_TASKS/feat-one" queue "$ready"
 }
 
+test_todo_gate_sets_changes_and_clears_a_gate() {
+  mk_repo backend
+  git -C "$SB_REPOS/backend" remote set-url origin "git@github.com:acme/backend.git"
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out id
+
+  id="$(iw_in "$SB_TASKS/feat-one" todo --check "look at it later" 2>&1 | sed -n 's/^Captured \(t[0-9a-f]*\) in .*/\1/p')"
+  assert_ok "a todo can be queued before it has a gate" iw_in "$SB_TASKS/feat-one" queue "$id"
+  out="$(iw_in "$SB_TASKS/feat-one" todo gate "$id" "backend#5 merges" 2>&1)"
+  assert_contains "a gate can be given to it" "$id now waits on: backend#5 merges" "$out"
+  assert_contains "context lists it as waiting" "acme/backend#5 to merge" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "it cannot be queued any more" "is waiting on acme/backend#5 to merge" "$(iw_in "$SB_TASKS/feat-one" queue "$id" 2>&1)"
+  assert_contains "the gate can be changed" "$id now waits on" "$(iw_in "$SB_TASKS/feat-one" todo gate "$id" 2999-01-01 2>&1)"
+  assert_contains "to a date" "2999-01-01" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "and cleared" "$id has no gate" "$(iw_in "$SB_TASKS/feat-one" todo gate "$id" --clear 2>&1)"
+  assert_ok "after which it can be queued" iw_in "$SB_TASKS/feat-one" queue "$id"
+  assert_ok "a date gone by opens at once" iw_in "$SB_TASKS/feat-one" todo gate "$id" 2020-01-01
+  assert_fails "a gate needs a condition or --clear" iw_in "$SB_TASKS/feat-one" todo gate "$id"
+  assert_fails "not both" iw_in "$SB_TASKS/feat-one" todo gate "$id" 2999-01-01 --clear
+  assert_fails "an unknown todo is refused" iw_in "$SB_TASKS/feat-one" todo gate t00000000 2999-01-01
+  assert_contains "its help" "--clear removes it" "$(iw_in "$SB_TASKS/feat-one" todo gate --help 2>&1)"
+}
+
 test_prs_link_by_hand_by_hook_and_by_sync() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
