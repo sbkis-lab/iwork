@@ -118,9 +118,10 @@ iwork server install    # optional: start it at login (launchd on macOS, systemd
 ```
 
 Any command that needs the server starts it when it is down, so `install` is a
-convenience. A new install needs nothing else. Without a build, those commands stop and say so. Already using an
-older iwork that kept project memory in files? Run `iwork migrate` once after
-this: see [Moving over from an older iwork](#moving-over-from-an-older-iwork).
+convenience. A new install needs nothing else. Without a build, those commands
+stop and say so. Already using an older iwork that kept project memory in files?
+Run `iwork migrate` once after this: see
+[Moving over from an older iwork](#moving-over-from-an-older-iwork).
 
 ### 5. Enable shell integration (recommended)
 
@@ -792,14 +793,14 @@ uses, so it works from any depth inside a worktree:
 cd ~/dev/projects/tasks/feat-oops/backend-api
 iwork project add auth-refactor      # this task joins the project
 iwork add-repo -r shared-lib         # this task gains a repo
-iwork project rm                     # detaches it again; project read from the link
+iwork project rm                     # detaches it again; project read from the task's marker
 ```
 
 `iwork rm` is deliberately excluded: it destroys worktrees, so it wants
 `--current` spelled out rather than treating a bare `iwork rm` as "this one".
 
-One caveat when retrofitting: `project add` reads the branch from one of the
-task's worktrees, so a task folder with no worktree in it is rejected.
+One caveat when retrofitting: `project add` needs a task the iwork server knows.
+A task folder from an older iwork is registered by `iwork migrate` first.
 
 ### When a task's repos are on different branches
 
@@ -832,9 +833,7 @@ bring a repo in on a branch of its own, which is how a task ends up mixed in the
 first place. It applies to `add-repo` only; when creating a task the branch is
 the first argument.
 
-`project add` hits the same wall, because a task records one branch.
-There `-b` does not apply: put the worktrees on one branch first, or attach a
-task that already is.
+`project add` is not affected: attaching a task does not read its branch.
 
 `add-repo` records the new repos with the server and re-renders the task's
 `CLAUDE.md` / `AGENTS.md`, so the repo list there stays right. Only the marked
@@ -861,8 +860,9 @@ open "$(iwork server url)"
 
 Any command that needs the server starts it if it is down; the hooks never do
 (`IWORK_SERVER_AUTOSTART`). `start`, `stop` and `restart` are there for when you
-want to do it yourself, and `rename <name>` sets what this machine is called in the
-panel.
+want to do it yourself; once `install` has set up a service, they go through
+launchd or systemd and an autostart asks the service instead of starting a
+second iworkd. `rename <name>` sets what this machine is called in the panel.
 
 The data is one SQLite file, `~/.local/share/iwork/iwork.db` (`IWORK_SERVER_DB`),
 with `iwork.db-wal` and `iwork.db-shm` beside it while the server runs; they belong
@@ -873,17 +873,21 @@ use `iwork export <new-directory>`, which writes plain files anyone can read, or
 `sqlite3 iwork.db .backup`.
 
 To move it, stop the server, move all three files together, and point iwork at the
-new place. `iwork server install` writes the path into the login service, so run it
-again if you installed one:
+new place, while no agent is running iwork commands (one would start the server
+again on the old path). `iwork server install` writes the path into the login
+service, so run it again if you installed one; without one, the next command that
+needs the server starts it on the new path:
 
 ```bash
-iwork server stop
+iwork server stop       # through launchd or systemd, if 'server install' set one up
 mv ~/.local/share/iwork/iwork.db* /new/place/
 iwork config set IWORK_SERVER_DB /new/place/iwork.db
 iwork server install    # only if it starts at login
-``` Never put the database on a network drive or
-a synced folder: SQLite's locking does not hold there, and iworkd refuses to open a
-database on a network filesystem it can detect.
+```
+
+Never put the database on a network drive or a synced folder: SQLite's locking
+does not hold there, and iworkd refuses to open a database on a network filesystem
+it can detect.
 
 Each server registers itself in the database, and every project, task and agent
 session records the machine that made it. The panel shows which machine each task's
@@ -939,8 +943,12 @@ Agents can keep running while it runs. The first `iwork` command each one makes
 afterwards uses the server; nothing needs restarting. Re-run `iwork install-hooks`
 once to add the hook that points out stray files. Everything is verified against
 the files first, and nothing is deleted: the old files go to
-`IWORK_PROJECTS_DIR/.before-server-<time>/`. It is safe to run again, and `-p <project>` limits a run to the projects named. `migrate` runs on the machine that
-holds the database. [docs/migrate.md](docs/migrate.md) has the details.
+`IWORK_PROJECTS_DIR/.before-server-<time>-<pid>/`, along with a copy of every
+`CLAUDE.md` / `AGENTS.md` the old iwork wrote before it is replaced. One you wrote
+yourself stays where it is and gains the server's marked block. It is safe to run
+again, and `-p <project>` limits a run to the projects named. `migrate` runs on
+the machine that holds the database. [docs/migrate.md](docs/migrate.md) has the
+details.
 
 ### Upgrades
 

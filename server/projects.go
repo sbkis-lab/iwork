@@ -35,9 +35,6 @@ func (s *Store) CreateProject(ctx context.Context, name, sessionID string) (Proj
 	if !ValidName(name) {
 		return Project{}, invalidf("invalid project name %q", name)
 	}
-	if _, err := s.ResolveProject(ctx, name); err == nil {
-		return Project{}, ErrExists
-	}
 	id := newID()
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO projects(id, name, created_on, created_at, created_by) VALUES(?,?,?,?,?)`,
@@ -159,15 +156,17 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 		// deleting the tasks. Their own project-less rows go with them; what they
 		// wrote in a project they left is that project's memory, so it stays:
 		// unattributed, and documents under the path they were shown at there.
-		const mine = `(SELECT id FROM tasks WHERE project_id = ?)`
+		// Rows in this project are left to the cascade: two tasks that shared a
+		// name would otherwise collide on one path before it runs.
+		const mine = `(SELECT id FROM tasks WHERE project_id = ?1)`
 		for _, q := range []string{
 			`DELETE FROM log_entries WHERE project_id IS NULL AND task_id IN ` + mine,
 			`DELETE FROM todos WHERE project_id IS NULL AND task_id IN ` + mine,
 			`DELETE FROM documents WHERE project_id IS NULL AND task_id IN ` + mine,
-			`UPDATE log_entries SET task_id = NULL WHERE task_id IN ` + mine,
-			`UPDATE todos SET task_id = NULL WHERE task_id IN ` + mine,
+			`UPDATE log_entries SET task_id = NULL WHERE project_id IS NOT ?1 AND task_id IN ` + mine,
+			`UPDATE todos SET task_id = NULL WHERE project_id IS NOT ?1 AND task_id IN ` + mine,
 			`UPDATE documents SET path = 'tasks/' || (SELECT name FROM tasks WHERE id = documents.task_id) || '/' || path,
-				task_id = NULL WHERE task_id IN ` + mine,
+				task_id = NULL WHERE project_id IS NOT ?1 AND task_id IN ` + mine,
 			`UPDATE todos SET closed_by_task = NULL WHERE closed_by_task IN ` + mine,
 		} {
 			if _, err := tx.ExecContext(ctx, q, id); err != nil {
@@ -225,6 +224,40 @@ func (s *Store) Workspaces(ctx context.Context, projectID string) ([]Workspace, 
 			return nil, err
 		}
 		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// ProjectActivity is what the overview shows of a project at a glance.
+func (s *Store) ProjectActivity(ctx context.Context, projectID string) (openTodos int, lastAt string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM todos WHERE project_id = ?1 AND status = 'open'),
+		(SELECT coalesce(max(at), '') FROM log_entries WHERE project_id = ?1)`, projectID).Scan(&openTodos, &lastAt)
+	return openTodos, lastAt, err
+}
+
+// LocalFolder is a directory on this machine that iwork runs an agent in: a
+// project's workspace or a task's folder, current or former.
+type LocalFolder struct {
+	Kind string
+	Name string
+	ID   string
+	Path string
+}
+
+func (s *Store) LocalFolders(ctx context.Context) ([]LocalFolder, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT 'project', p.name, p.id, w.path FROM project_workspaces w JOIN projects p ON p.id = w.project_id WHERE w.server_id = ?1
+		UNION ALL SELECT 'task', t.name, t.id, l.path FROM task_locations l JOIN tasks t ON t.id = l.task_id WHERE l.server_id = ?1`, s.Self)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LocalFolder
+	for rows.Next() {
+		var f LocalFolder
+		if err := rows.Scan(&f.Kind, &f.Name, &f.ID, &f.Path); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
 	}
 	return out, rows.Err()
 }

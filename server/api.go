@@ -272,12 +272,8 @@ func (s *Server) scope(w http.ResponseWriter, r *http.Request) (Scope, *Project,
 			proj = &p
 		}
 	}
-	if id := strings.TrimSpace(r.Header.Get("X-Iwork-Session")); id != "" {
-		var n int
-		_ = s.store.db.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE id = ?`, id).Scan(&n)
-		if n > 0 {
-			sc.SessionID = id
-		}
+	if id := strings.TrimSpace(r.Header.Get("X-Iwork-Session")); id != "" && s.store.SessionExists(ctx, id) {
+		sc.SessionID = id
 	}
 	return sc, proj, task, true
 }
@@ -353,7 +349,10 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
-	sc, _, _, _ := s.scope(w, r)
+	sc, _, _, ok := s.scope(w, r)
+	if !ok {
+		return
+	}
 	p, err := s.store.CreateProject(r.Context(), r.FormValue("name"), sc.SessionID)
 	if err != nil {
 		fail(w, err, "project '"+r.FormValue("name")+"'")
@@ -712,13 +711,13 @@ func (s *Server) docScope(w http.ResponseWriter, r *http.Request) (Scope, string
 	if rest, found := strings.CutPrefix(p, "tasks/"); found && sc.ProjectID != "" && r.FormValue("task") == "" {
 		name, rel, ok := strings.Cut(rest, "/")
 		if ok && ValidName(name) {
-			ts, err := s.store.queryTasks(r.Context(), `WHERE t.name = ? AND t.project_id = ? ORDER BY t.status = 'active' DESC, t.created_at DESC LIMIT 1`, name, sc.ProjectID)
-			if err != nil {
+			t, err := s.store.TaskInProject(r.Context(), sc.ProjectID, name)
+			switch {
+			case err == nil:
+				sc.TaskID, p = t.ID, rel
+			case !errors.Is(err, ErrNotFound):
 				fail(w, err, "task")
 				return sc, "", false
-			}
-			if len(ts) == 1 {
-				sc.TaskID, p = ts[0].ID, rel
 			}
 		}
 	}
@@ -915,12 +914,6 @@ func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 // null rather than "" for what is absent, so a consumer testing for a pane
 // does not have to know that an empty string means there is none.
 func agentsJSON(sc Scope, ss []Session) map[string]any {
-	orNull := func(v string) any {
-		if v == "" {
-			return nil
-		}
-		return v
-	}
 	agents := []map[string]any{}
 	project := ""
 	for _, x := range ss {
@@ -934,12 +927,12 @@ func agentsJSON(sc Scope, ss []Session) map[string]any {
 			age = int(time.Since(t).Seconds())
 		}
 		agents = append(agents, map[string]any{
-			"task": orNull(x.TaskName), "task_id": orNull(x.TaskID), "role": x.Role, "session": x.ID, "pid": pid,
-			"pane": orNull(x.Pane), "transcript": orNull(x.Transcript), "last_active_seconds": age,
+			"task": nullable(x.TaskName), "task_id": nullable(x.TaskID), "role": x.Role, "session": x.ID, "pid": pid,
+			"pane": nullable(x.Pane), "transcript": nullable(x.Transcript), "last_active_seconds": age,
 			"server": x.ServerName, "state": x.State, "unknown": x.Unknown,
 		})
 	}
-	return map[string]any{"api_version": apiVersion, "project": orNull(project), "project_id": orNull(sc.ProjectID), "agents": agents}
+	return map[string]any{"api_version": apiVersion, "project": nullable(project), "project_id": nullable(sc.ProjectID), "agents": agents}
 }
 
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
@@ -1025,12 +1018,15 @@ func (s *Server) putTemplate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxTemplateBytes+1))
 	if err != nil {
 		fail(w, err, "body")
 		return
 	}
-	sc, _, _, _ := s.scope(w, r)
+	sc, _, _, ok := s.scope(w, r)
+	if !ok {
+		return
+	}
 	if err := s.store.SetTemplate(r.Context(), r.PathValue("name"), projectID, string(body), sc.SessionID); err != nil {
 		fail(w, err, "template")
 		return

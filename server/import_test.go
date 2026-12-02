@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func mustProject(t *testing.T, s *Store, name string) Project {
@@ -317,5 +318,83 @@ func TestVerifyCoversTaskFoldersAndSkipsWhatTheImportSkips(t *testing.T) {
 	issues, _, err := Verify(ctx, s, projects, tasks, nil)
 	if err != nil || len(issues) != 1 || issues[0].Project != "task feat-two" || issues[0].Path != "notes/later.md" {
 		t.Fatalf("a task folder's file the database lacks: %+v %v", issues, err)
+	}
+}
+
+func TestExportKeepsTasksThatShareAName(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	p, _ := s.CreateProject(ctx, "billing", "")
+	put := func(sc Scope, path, body string) {
+		t.Helper()
+		if _, err := s.PutDoc(ctx, sc, path, "", []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	task := func(n NewTask, closed bool) Task {
+		t.Helper()
+		x, err := s.CreateTask(ctx, n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if closed {
+			if err := s.CloseTask(ctx, x.ID, "removed", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return x
+	}
+	old := task(NewTask{Name: "feat-x", ProjectID: p.ID, Branch: "feat/x"}, true)
+	put(Scope{ProjectID: p.ID, TaskID: old.ID}, "plan.md", "old plan")
+	cur := task(NewTask{Name: "feat-x", ProjectID: p.ID, Branch: "feat/x"}, false)
+	put(Scope{ProjectID: p.ID, TaskID: cur.ID}, "plan.md", "new plan")
+	gone := task(NewTask{Name: "fix-y", Branch: "fix/y"}, true)
+	put(Scope{TaskID: gone.ID}, "notes.md", "first")
+	again := task(NewTask{Name: "fix-y", Branch: "fix/y"}, false)
+	put(Scope{TaskID: again.ID}, "notes.md", "second")
+
+	out := filepath.Join(t.TempDir(), "export")
+	if _, err := Export(ctx, s, out, nil); err != nil {
+		t.Fatal(err)
+	}
+	for file, want := range map[string]string{
+		"billing/tasks/feat-x/plan.md":                         "new plan",
+		"billing/tasks/feat-x~" + shortID(old.ID) + "/plan.md": "old plan",
+		"_tasks/fix-y/notes.md":                                "second",
+		"_tasks/fix-y~" + shortID(gone.ID) + "/notes.md":       "first",
+	} {
+		if b, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(file))); err != nil || string(b) != want {
+			t.Errorf("%s: %q %v, want %q", file, b, err, want)
+		}
+	}
+}
+
+func TestVerifyAcceptsAPanelEdit(t *testing.T) {
+	ctx := context.Background()
+	projects, tasks := writeFixture(t)
+	plan := filepath.Join(projects, "billing", "notes", "plan.md")
+	earlier := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(plan, earlier, earlier); err != nil {
+		t.Fatal(err)
+	}
+	s := newStore(t)
+	if _, err := Import(ctx, s, ImportOptions{ProjectsDir: projects, TasksDir: tasks}); err != nil {
+		t.Fatal(err)
+	}
+	p := mustProject(t, s, "billing")
+	d, _ := s.Doc(ctx, Scope{ProjectID: p.ID}, "notes/plan.md")
+	if _, err := s.PutDocOver(ctx, Scope{ProjectID: p.ID}, "notes/plan.md", "", []byte("edited in the panel\n"), d.SHA); err != nil {
+		t.Fatal(err)
+	}
+	if issues, _, err := Verify(ctx, s, projects, tasks, nil); err != nil || len(issues) > 0 {
+		t.Fatalf("an edit made after the import: %+v %v", issues, err)
+	}
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(plan, later, later); err != nil {
+		t.Fatal(err)
+	}
+	issues, _, err := Verify(ctx, s, projects, tasks, nil)
+	if err != nil || len(issues) != 1 || issues[0].Problem != "content differs" {
+		t.Fatalf("a file changed after the edit: %+v %v", issues, err)
 	}
 }

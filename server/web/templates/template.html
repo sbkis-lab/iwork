@@ -3,7 +3,8 @@
 <h1>{{.Name}} {{if eq .Source "default"}}<span class="badge">built in</span>{{else}}<span class="badge working">edited</span>{{end}}</h1>
 <p class="note">Go template syntax. Available: .Task (Name, ID, Branch, Base, Repos, ProjectName, Location), .Project (Name, ID), .Goal, .Server (Name). Saving checks that it parses.</p>
 <form method="post" action="/templates/{{.Name}}" class="editor">
-  <textarea name="body" spellcheck="false">{{.Body}}</textarea>
+  <textarea name="body" spellcheck="false">
+{{.Body}}</textarea>
   <div><button>Save</button>{{if ne .Source "default"}} <button class="quiet" name="reset" value="1">Back to the built-in one</button>{{end}}</div>
 </form>
 {{end}}

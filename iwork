@@ -979,6 +979,31 @@ resolve_park_target_path() {
   printf '%s\n' "$TASKS_DIR/$folder_name/$repo_name"
 }
 
+# What park refuses, checked before it creates or moves anything. Dies with the
+# reason; current_branch_name refuses a detached HEAD.
+park_check() {
+  local folder_name="$1"
+  local repo_root=""
+  local branch=""
+  local wt_path=""
+
+  validate_worktree_folder_name "$folder_name"
+  repo_root="$(current_repo_root)"
+  validate_primary_repo_root "$repo_root"
+  branch="$(current_branch_name "$repo_root")"
+  wt_path="$TASKS_DIR/$folder_name/$(current_repo_name "$repo_root")"
+
+  case "$branch" in
+    main|master|trunk)
+      die "refusing to park base branch '$branch'"
+      ;;
+  esac
+
+  if [[ -e "$wt_path" ]]; then
+    die "destination already exists: $wt_path"
+  fi
+}
+
 park_current_repo() {
   local folder_name="$1"
   local project="${2:-}"
@@ -991,24 +1016,12 @@ park_current_repo() {
   local stash_created=""
   local stash_ref=""
 
-  validate_worktree_folder_name "$folder_name"
-
+  park_check "$folder_name"
   repo_root="$(current_repo_root)"
-  validate_primary_repo_root "$repo_root"
   repo_name="$(current_repo_name "$repo_root")"
   branch="$(current_branch_name "$repo_root")"
   folder_path="$TASKS_DIR/$folder_name"
   wt_path="$folder_path/$repo_name"
-
-  case "$branch" in
-    main|master|trunk)
-      die "refusing to park base branch '$branch'"
-      ;;
-  esac
-
-  if [[ -e "$wt_path" ]]; then
-    die "destination already exists: $wt_path"
-  fi
 
   status_output="$(git -C "$repo_root" status --porcelain --untracked-files=all)"
   if [[ -n "$status_output" ]]; then
@@ -1144,29 +1157,36 @@ list_task_worktrees() {
   done
 }
 
-# Everything in a task folder that is neither a worktree nor iwork's own: the
-# files an agent left at the task root rather than inside a repo. Dotfiles are
-# included -- a stray .env is exactly the kind of thing that keeps a folder
-# alive -- but the four iwork writes itself are not, since they are removed by
-# name further down and listing them twice would be noise.
-list_task_strays() {
-  local folder_path="$1"
+# What iwork (and Finder) put in a task folder or project workspace by itself:
+# never an agent's work, so never a stray, and removed by name with the task.
+OWN_FOLDER_ENTRIES=(CLAUDE.md AGENTS.md .claude .iwork .project .DS_Store)
+
+is_own_folder_entry() {
+  local own=""
+
+  for own in "${OWN_FOLDER_ENTRIES[@]}"; do
+    [[ "$1" == "$own" ]] && return 0
+  done
+  return 1
+}
+
+# Everything in a task folder (or a project workspace) that is neither a
+# worktree nor iwork's own, by name: what an agent left where no other agent or
+# machine sees it. Dotfiles are included -- a stray .env is exactly the kind of
+# thing that keeps a folder alive. rm, cull, migrate and the hooks all use this
+# one list, so they cannot disagree about what counts as a stray.
+stray_files() {
+  local dir="$1"
   local child=""
   local name=""
 
-  for child in "$folder_path"/* "$folder_path"/.[!.]* "$folder_path"/..?*; do
+  for child in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
     [[ -e "$child" || -L "$child" ]] || continue
-
     name="${child##*/}"
-    case "$name" in
-      CLAUDE.md|AGENTS.md|.claude|.project|.iwork) continue ;;
-    esac
-
+    is_own_folder_entry "$name" && continue
     # A worktree, or a directory that was one: both are handled as worktrees.
-    is_worktree_root "$child" && continue
     [[ -d "$child" && -e "$child/.git" ]] && continue
-
-    printf '%s\n' "$child"
+    printf '%s\n' "$name"
   done
 }
 
@@ -1409,8 +1429,8 @@ remove_worktrees() {
   # left you to finish it by hand. They are listed with the rest now and go
   # with it.
   while IFS= read -r wt; do
-    [[ -n "$wt" ]] && strays+=("$wt")
-  done < <(list_task_strays "$folder_path")
+    [[ -n "$wt" ]] && strays+=("$folder_path/$wt")
+  done < <(stray_files "$folder_path")
 
   if (( ${#worktrees[@]} == 0 && ${#orphans[@]} == 0 )); then
     if [[ -z "$remove_all" ]]; then
@@ -1553,7 +1573,8 @@ remove_worktrees() {
   # Generated for the agent that ran here, so they go with the task. No trailing
   # slash on .project: an older iwork made it a symlink into the project dir,
   # and 'rm -rf link/' would delete what it points at instead of the link.
-  for target in "$folder_path/CLAUDE.md" "$folder_path/AGENTS.md" "$folder_path/.claude" "$folder_path/.iwork" "$folder_path/.project"; do
+  for target in "${OWN_FOLDER_ENTRIES[@]}"; do
+    target="$folder_path/$target"
     [[ -e "$target" || -L "$target" ]] || continue
     rm -rf "$target" || warn "could not remove $target"
   done
@@ -3124,9 +3145,6 @@ switch_to_window() {
   fi
 }
 
-
-
-
 # Claude Code loads a project's skills from the directory the session is rooted
 # in. An iwork task is rooted *above* its worktrees, so a skill defined in one
 # of them is simply out of scope -- and every "invoke the <x>-skill" line in
@@ -3239,29 +3257,6 @@ report_task_skills() {
   done
 }
 
-
-
-
-SERVER_HOST_NAME=""
-
-
-
-SERVER_STATUS=""
-SERVER_BODY=""
-# Set in hooks: once the server has failed to answer, later requests in the
-# same run fail at once instead of each waiting out its own timeout.
-SERVER_FAIL_FAST=""
-SERVER_WAS_DOWN=""
-
-
-
-
-
-
-
-
-
-
 require_projects_dir() {
   if [[ -z "$PROJECTS_DIR" ]]; then
     die "IWORK_PROJECTS_DIR is not set and could not be derived. Add it to $IWORK_CONFIG_FILE:
@@ -3295,9 +3290,6 @@ project_path() {
   printf '%s\n' "$PROJECTS_DIR/$1"
 }
 
-
-
-
 # A project and a task must not share a name: they would compete for the same
 # tmux window name, and the status hook would not know which directory it means.
 assert_project_name_free() {
@@ -3307,9 +3299,6 @@ assert_project_name_free() {
     die "'$project' is already a task folder; a project cannot share a name with a task (rename one of them)"
   fi
 }
-
-
-
 
 confirm_new_project() {
   local project="$1"
@@ -3328,9 +3317,6 @@ confirm_new_project() {
 
   confirm "Create project '$project'?"
 }
-
-
-
 
 # Standing in a project directory and not in a task: the master's own position.
 # One predicate for all three behaviours that key off it — inferring -p when a
@@ -3367,7 +3353,6 @@ resolve_task_arg() {
   printf '%s\n' "$inferred"
 }
 
-
 task_repos_csv() {
   local task="$1"
   local wt=""
@@ -3380,11 +3365,6 @@ task_repos_csv() {
 
   printf '%s\n' "$csv"
 }
-
-RESOLVED_PROJECT=""
-RESOLVED_TASK=""
-
-
 
 # Replaces the <!-- iwork:MARKER --> ... <!-- /iwork:MARKER --> block in $file
 # with $content, appending it if absent and removing it when $content is empty.
@@ -3435,9 +3415,6 @@ replace_marked_block() {
 strip_marked_block() {
   replace_marked_block "$1" "$2" ""
 }
-
-
-
 
 # A task's window belongs in its project's session, so attaching or detaching a
 # live task moves it. Only when the target session already exists: tmux cannot
@@ -3522,9 +3499,6 @@ move_task_window() {
   move_window_to_session "$window_id" "$window_name" "$session" "$base" || true
 }
 
-
-
-
 # The session branch of kill_task_tmux, for the session a project owns. Killing
 # the session the caller is sitting in is deferred the same way rather than
 # refused.
@@ -3562,7 +3536,6 @@ task_has_uncommitted() {
 
   return 1
 }
-
 
 # --- cull --------------------------------------------------------------------
 
@@ -3631,8 +3604,8 @@ task_cull_blockers() {
   # that rm would silently take, or the reverse.
   while IFS= read -r child; do
     [[ -n "$child" ]] || continue
-    printf '%s was never committed anywhere\n' "${child##*/}"
-  done < <(list_task_strays "$folder_path")
+    printf '%s was never committed anywhere\n' "$child"
+  done < <(stray_files "$folder_path")
 }
 
 cmd_cull() {
@@ -4056,12 +4029,15 @@ cmd_config_group() {
       name="${1:-}"
       [[ -n "$name" ]] || die "usage: iwork config group rm <name>"
       require_config
+      key="$(repo_group_var "$name")"
+      # A copy left in the config file would bring the group straight back.
       if server_request DELETE "/api/repo-groups/$(urlencode "$name")"; then
+        config_file_remove "$key" || true
         echo "Removed @$name"
-      elif config_file_remove "$(repo_group_var "$name")"; then
-        echo "Removed @$name from $IWORK_CONFIG_FILE"
       elif server_refused; then
         die_server "could not remove @$name"
+      elif config_file_remove "$key"; then
+        echo "Removed @$name from $IWORK_CONFIG_FILE"
       else
         die "no repo group '$name'"
       fi
@@ -4167,8 +4143,6 @@ oneline() {
   printf '%s' "$text"
 }
 
-
-
 validate_todo_id() {
   [[ "$1" =~ ^t[0-9a-f]{1,8}$ ]] || die "'$1' is not a todo id (expected something like t1a2f9c04)"
 }
@@ -4177,10 +4151,6 @@ validate_todo_id() {
 # environment does not carry.
 HOOK_TRANSCRIPT=""
 HOOK_END_REASON=""
-
-
-
-
 
 # Seconds since $1 was last written. GNU first: BSD stat rejects -c outright,
 # whereas GNU's -f means *filesystem* status and would answer '?' rather than
@@ -4211,17 +4181,6 @@ human_age() {
     printf '%dd\n' "$(( s / 86400 ))"
   fi
 }
-
-
-
-
-
-
-
-
-
-
-
 
 # Environment for the panes iwork creates, most of which it then types a
 # command into. oh-my-zsh asks "Would you like to update? [Y/n]" at shell start,
@@ -5593,7 +5552,6 @@ resurrect_find_master() {
   printf '%s\n' "${line%% *}"
 }
 
-
 # A dead server takes every master window with it, and resurrect used to bring
 # back only masters whose window had survived, i.e. none, after the one event
 # it exists for. A project whose master died rather than being closed, and
@@ -5799,21 +5757,6 @@ extend_task_session() {
   (( added > 0 )) && echo "Added $added window(s) to tmux session '$session'"
   return 0
 }
-
-HOOK_TASK=""
-HOOK_PROJECT=""
-HOOK_ROLE=""
-
-
-
-
-# SessionStart and UserPromptSubmit both put plain stdout in front of the model,
-# so a queued message can simply be printed there.
-
-
-
-
-
 
 # The session list (prefix + s, switch-client, list-sessions) shows session
 # names and nothing else, so a marker that lives only on windows never reaches
@@ -6138,15 +6081,6 @@ PY
 PROJECT_FLAG=""
 BRANCH_FLAG=""
 
-
-
-
-
-
-
-
-
-
 # iworkd is looked for where 'iwork server build' puts it, next to this script,
 # unless IWORK_SERVER_BIN or PATH says otherwise.
 server_bin() {
@@ -6179,11 +6113,6 @@ server_listen_addr() {
     *) return 1 ;;
   esac
 }
-
-
-
-
-
 
 # Everything a project or task knows lives in the iwork server, one iworkd per
 # machine; this CLI talks only to its own. What stays on disk is what has to:
@@ -6309,7 +6238,11 @@ server_autostart() {
   server_listen_addr >/dev/null || return 1
   server_bin >/dev/null 2>&1 || return 1
   SERVER_AUTOSTARTED=1
-  echo "iwork: starting this machine's server ('iwork server stop' stops it)" >&2
+  if server_service >/dev/null; then
+    echo "iwork: asking $(server_service) to start this machine's server" >&2
+  else
+    echo "iwork: starting this machine's server ('iwork server stop' stops it)" >&2
+  fi
   server_start >&2
 }
 
@@ -6381,7 +6314,6 @@ write_marker() {
 # .iwork/task, else a direct child of TASKS_DIR (a folder older than markers).
 task_dir_from_cwd() {
   local dir="$PWD"
-  local parent=""
 
   while [[ -n "$dir" && "$dir" != "/" ]]; do
     if [[ -f "$dir/.iwork/task" ]]; then
@@ -6391,12 +6323,20 @@ task_dir_from_cwd() {
     dir="${dir%/*}"
   done
 
-  [[ -n "$TASKS_DIR" && -d "$TASKS_DIR" ]] || return 1
-  dir="$PWD"
+  cwd_child_of "$TASKS_DIR"
+}
+
+# The direct child of $1 that holds the current directory.
+cwd_child_of() {
+  local top="$1"
+  local dir="$PWD"
+  local parent=""
+
+  [[ -n "$top" && -d "$top" ]] || return 1
   while [[ -n "$dir" && "$dir" != "/" ]]; do
     parent="${dir%/*}"
     [[ -n "$parent" ]] || parent="/"
-    if [[ -d "$parent" && "$parent" -ef "$TASKS_DIR" ]]; then
+    if [[ -d "$parent" && "$parent" -ef "$top" ]]; then
       printf '%s\n' "$dir"
       return 0
     fi
@@ -6443,7 +6383,8 @@ task_project_name() {
   marker_get "$(task_marker "$1")" IWORK_PROJECT
 }
 
-# The task's id: its marker's, else the server's live task of that name.
+# The task's id: its marker's, else the server's live task of that name in
+# this folder (one on another machine shares the name, not the folder).
 task_id_of() {
   local id=""
 
@@ -6453,7 +6394,7 @@ task_id_of() {
     return 0
   fi
   server_request GET "/api/tasks/$(urlencode "$1")" || return 1
-  [[ "$(field "$SERVER_BODY" 3)" == "active" ]] || return 1
+  [[ "$(field "$SERVER_BODY" 3)" == "active" && "$(field "$SERVER_BODY" 8)" == "$TASKS_DIR/$1" ]] || return 1
   field "$SERVER_BODY" 2
 }
 
@@ -6603,8 +6544,8 @@ resolve_scope() {
 
   if [[ -n "$RESOLVED_TASK" ]]; then
     if [[ -z "$RESOLVED_TASK_ID" ]]; then
-      die "task '$RESOLVED_TASK' is not registered with the iwork server.
-  Register the tasks on this machine with: iwork migrate"
+      die "task '$RESOLVED_TASK' is not migrated yet: the iwork server does not know it.
+  Move this machine's tasks in with: iwork migrate"
     fi
     RESOLVED_PROJECT_ID="$(marker_get "$file" IWORK_PROJECT_ID 2>/dev/null || true)"
     RESOLVED_PROJECT="$(marker_get "$file" IWORK_PROJECT 2>/dev/null || true)"
@@ -6625,6 +6566,9 @@ resolve_scope() {
     return 0
   fi
 
+  if dir="$(cwd_child_of "$PROJECTS_DIR")"; then
+    legacy_project_hint "${dir##*/}"
+  fi
   die "not inside an iwork task or project workspace; pass -p <project> or set IWORK_PROJECT"
 }
 
@@ -7014,24 +6958,6 @@ project_master_wanted() {
     }'
 }
 
-# Files in a task folder (or a project workspace) that are not the project's
-# memory: what an agent wrote where no one else will see it.
-stray_files() {
-  local dir="$1"
-  local child=""
-  local name=""
-
-  for child in "$dir"/* "$dir"/.[!.]*; do
-    [[ -e "$child" ]] || continue
-    name="${child##*/}"
-    case "$name" in
-      CLAUDE.md|AGENTS.md|.claude|.iwork|.project|.DS_Store) continue ;;
-    esac
-    [[ -d "$child" && -e "$child/.git" ]] && continue
-    printf '%s\n' "$name"
-  done
-}
-
 HOOK_TASK=""
 HOOK_TASK_ID=""
 HOOK_PROJECT=""
@@ -7082,16 +7008,24 @@ hook_scope_query() {
 hook_session_start() {
   local template="task-session"
   local strays=""
+  local who=""
 
   hook_identify || return 0
   [[ "$HOOK_ROLE" == "master" ]] && template="master-session"
 
   if [[ -n "${CLAUDE_CODE_SESSION_ID:-}" ]]; then
     if ! hook_register_session; then
-      if server_refused && [[ "$SERVER_STATUS" != "000" ]]; then
+      # A 404 is a marker from another server or a database since replaced.
+      if [[ "$SERVER_STATUS" == "404" ]]; then
+        who="task '$HOOK_TASK'"
+        [[ "$HOOK_ROLE" == "master" ]] && who="project '$HOOK_PROJECT'"
+        echo "iwork: $who is not known to the iwork server at $IWORK_SERVER_URL, so this session has no project memory."
+      elif server_refused && [[ "$SERVER_STATUS" != "000" ]]; then
         echo "iwork: this session has no project memory: $SERVER_BODY"
-        echo "Tell the operator; 'iwork decided' and 'iwork todo' will fail until it is fixed."
+      else
+        return 0
       fi
+      echo "Tell the operator; 'iwork decided' and 'iwork todo' will fail until it is fixed."
       return 0
     fi
   fi
@@ -7211,9 +7145,7 @@ hook_stray_write() {
     *) return 0 ;;
   esac
   top="${rel%%/*}"
-  case "$top" in
-    CLAUDE.md|AGENTS.md|.claude|.iwork) return 0 ;;
-  esac
+  is_own_folder_entry "$top" && return 0
   [[ "$top" != "$rel" && -e "$HOOK_DIR/$top/.git" ]] && return 0
 
   # Once per file and session: an agent told on every edit stops reading it.
@@ -7419,7 +7351,7 @@ doc_put() {
   local src="$2"
   local kind="${3:-}"
 
-  SERVER_TIMEOUT=$SERVER_DOC_TIMEOUT server_request PUT "/api/doc?$(doc_scope_query)&path=$(urlencode "$rel")${kind:+&kind=$kind}" \
+  SERVER_TIMEOUT=$SERVER_DOC_TIMEOUT server_request PUT "/api/doc?$(doc_scope_query)&path=$(urlencode "$rel")${kind:+&kind=$(urlencode "$kind")}" \
     -H "Content-Type: application/octet-stream" --data-binary "@$src" ||
     die_server "could not store $rel"
 }
@@ -8091,6 +8023,8 @@ server_start() {
   local bin=""
   local state=""
   local pid=""
+  local service=""
+  local addr_file=""
   local waited=0
   # Set by a caller that wanted a document on stdout; not for the health checks.
   local SERVER_OUT=""
@@ -8106,21 +8040,34 @@ server_start() {
   if [[ "$SERVER_CURL_RC" != "7" ]]; then
     die "something already holds $IWORK_SERVER_URL, so no second iworkd is started (HTTP $SERVER_STATUS): $SERVER_BODY"
   fi
+  if service="$(server_service)"; then
+    server_service_start "$service" start
+    return
+  fi
   bin="$(require_server_bin)"
   state="$(server_state_dir)"
   mkdir -p "$state" "$(dirname "$IWORK_SERVER_DB")" || die "could not create $state"
+  # Two commands that found the server down at once both get here, and only one
+  # iworkd can bind the port. The one that did writes the address file, so only
+  # its pid goes in the pid file.
+  addr_file="$state/iworkd.addr.$$"
+  rm -f "$addr_file"
   # The token travels in the environment, not argv. --allow-spawn is what lets
   # the panel start tasks; it only ever runs this iwork.
   IWORK_SERVER_TOKEN="$IWORK_SERVER_TOKEN" nohup "$bin" serve --db "$IWORK_SERVER_DB" --addr "$addr" \
-    --state-dir "${XDG_DATA_HOME:-$HOME/.local/share}/iwork" \
+    --addr-file "$addr_file" --state-dir "${XDG_DATA_HOME:-$HOME/.local/share}/iwork" \
     --projects-dir "$PROJECTS_DIR" --tasks-dir "$TASKS_DIR" --iwork "$SELF_PATH" --allow-spawn \
     </dev/null >>"$state/iworkd.log" 2>&1 &
   pid="$!"
-  printf '%s\n' "$pid" > "$state/iworkd.pid"
   SERVER_AUTOSTARTED=1
   while ! server_request_once GET /api/health; do
     if ! kill -0 "$pid" 2>/dev/null; then
-      [[ "$(cat "$state/iworkd.pid" 2>/dev/null)" != "$pid" ]] || rm -f "$state/iworkd.pid"
+      rm -f "$addr_file"
+      # Lost the race to another start, whose server holds the port.
+      if [[ "$SERVER_CURL_RC" != "7" ]] && server_wait up 600; then
+        echo "iworkd is running at $IWORK_SERVER_URL"
+        return 0
+      fi
       die "iworkd stopped while starting:
 $(tail -n 5 "$state/iworkd.log" 2>/dev/null)"
     fi
@@ -8130,10 +8077,27 @@ $(tail -n 5 "$state/iworkd.log" 2>/dev/null)"
     sleep 0.1
     waited=$((waited + 1))
   done
+  [[ -s "$addr_file" ]] && printf '%s\n' "$pid" > "$state/iworkd.pid"
+  rm -f "$addr_file"
   echo "iworkd is running at $IWORK_SERVER_URL (log: $state/iworkd.log)"
 }
 
 server_stop() {
+  local service=""
+  local out=""
+
+  if service="$(server_service)"; then
+    out="$(server_service_ctl stop 2>&1)" || true
+    server_wait down 50 ||
+      die "asked $service to stop iworkd, but it still answers at $IWORK_SERVER_URL${out:+: $out}"
+    echo "Stopped iworkd ($service runs it; 'iwork server start' starts it again)"
+    return 0
+  fi
+  server_stop_pid
+}
+
+# The one 'iwork server start' or an autostart left a pid file for.
+server_stop_pid() {
   local state=""
   local pid=""
   local bin=""
@@ -8155,8 +8119,86 @@ server_stop() {
     sleep 0.1
     waited=$((waited + 1))
   done
+  kill -0 "$pid" 2>/dev/null && die "iworkd (pid $pid) is still running 5 seconds after being asked to stop"
   rm -f "$state/iworkd.pid"
   echo "Stopped iworkd (pid $pid)"
+}
+
+# Polls for up to $2 tenths of a second until the server answers (up) or stops
+# answering (down).
+server_wait() {
+  local want="$1"
+  local tries="$2"
+  local i=0
+  local SERVER_OUT=""
+
+  while (( i < tries )); do
+    if server_request_once GET /api/health; then
+      [[ "$want" == "up" ]] && return 0
+    else
+      [[ "$want" == "down" ]] && return 0
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+SERVICE_LABEL="is.iwork.iworkd"
+
+launchd_plist() {
+  printf '%s\n' "$HOME/Library/LaunchAgents/$SERVICE_LABEL.plist"
+}
+
+systemd_unit() {
+  printf '%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/iworkd.service"
+}
+
+# The service manager 'iwork server install' handed iworkd to, if any. It owns
+# the process then: a pid-file start beside it would be a second iworkd, and a
+# plain kill is undone by its restart policy.
+server_service() {
+  if [[ -f "$(launchd_plist)" ]]; then
+    echo launchd
+  elif [[ -f "$(systemd_unit)" ]]; then
+    echo systemd
+  else
+    return 1
+  fi
+}
+
+# server_service_ctl <start|stop|restart>. IWORK_LAUNCHCTL and IWORK_SYSTEMCTL
+# name the commands, so the tests can stand in for them.
+server_service_ctl() {
+  local launchctl="${IWORK_LAUNCHCTL:-launchctl}"
+  local target=""
+
+  target="gui/$(id -u)/$SERVICE_LABEL"
+  case "$(server_service)" in
+    launchd)
+      case "$1" in
+        # bootstrap refuses a service that is already loaded; kickstart starts
+        # a loaded one that is not running.
+        start) "$launchctl" bootstrap "gui/$(id -u)" "$(launchd_plist)" 2>/dev/null || "$launchctl" kickstart "$target" ;;
+        # KeepAlive brings back a process that is only killed; bootout unloads
+        # it until the next start or login.
+        stop) "$launchctl" bootout "$target" ;;
+        restart) "$launchctl" kickstart -k "$target" 2>/dev/null || server_service_ctl start ;;
+      esac
+      ;;
+    systemd) "${IWORK_SYSTEMCTL:-systemctl}" --user "$1" iworkd.service ;;
+    *) return 1 ;;
+  esac
+}
+
+# server_service_start <service> <start|restart>, then waits for it to answer.
+server_service_start() {
+  local out=""
+
+  out="$(server_service_ctl "$2" 2>&1)" || die "$1 could not $2 iworkd: $out"
+  server_wait up 600 ||
+    die "asked $1 to $2 iworkd, but nothing answers at $IWORK_SERVER_URL yet (log: $(server_state_dir)/iworkd.log)"
+  echo "iworkd is running at $IWORK_SERVER_URL ($1 runs it)"
 }
 
 # A service that starts the server at login and restarts it if it dies, so
@@ -8169,17 +8211,22 @@ server_install() {
   local args=()
   local arg=""
   local exec_line=""
+  local launchctl=""
+  local systemctl=""
 
   require_projects_dir
   addr="$(server_listen_addr)" || die "IWORK_SERVER_URL is not on this machine; install iworkd where the database is"
   bin="$(require_server_bin)"
+  # One started by hand would hold the port the service needs. A subshell, so
+  # its die cannot end the install.
+  ( server_stop_pid ) >/dev/null 2>&1 || true
   args=("$bin" serve --db "$IWORK_SERVER_DB" --addr "$addr" --state-dir "$data"
     --projects-dir "$PROJECTS_DIR" --tasks-dir "$TASKS_DIR" --iwork "$SELF_PATH" --allow-spawn)
   # The service starts with a bare PATH, and the iwork the panel spawns needs
   # git, tmux and the agents: it gets the PATH of whoever installed it.
   case "$(uname -s)" in
     Darwin)
-      unit="$HOME/Library/LaunchAgents/is.iwork.iworkd.plist"
+      unit="$(launchd_plist)"
       mkdir -p "$(dirname "$unit")"
       {
         cat <<'PLIST'
@@ -8207,13 +8254,16 @@ PLIST
 </plist>
 PLIST
       } > "$unit" || die "could not write $unit"
-      server_stop >/dev/null 2>&1 || true
-      launchctl unload "$unit" >/dev/null 2>&1 || true
-      launchctl load -w "$unit" || die "launchctl could not load $unit"
+      launchctl="${IWORK_LAUNCHCTL:-launchctl}"
+      "$launchctl" bootout "gui/$(id -u)/$SERVICE_LABEL" >/dev/null 2>&1 || true
+      "$launchctl" enable "gui/$(id -u)/$SERVICE_LABEL" >/dev/null 2>&1 || true
+      # bootout can return before the service is gone, and bootstrap then fails.
+      "$launchctl" bootstrap "gui/$(id -u)" "$unit" 2>/dev/null ||
+        { sleep 1; "$launchctl" bootstrap "gui/$(id -u)" "$unit"; } || die "launchctl could not load $unit"
       echo "Installed $unit: iworkd now starts at login and restarts if it stops."
       ;;
     Linux)
-      unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/iworkd.service"
+      unit="$(systemd_unit)"
       mkdir -p "$(dirname "$unit")"
       for arg in "${args[@]}"; do
         exec_line="${exec_line:+$exec_line }$(systemd_quote "$arg" exec)"
@@ -8230,9 +8280,10 @@ Restart=on-failure
 [Install]
 WantedBy=default.target
 UNIT
-      server_stop >/dev/null 2>&1 || true
-      systemctl --user daemon-reload && systemctl --user enable --now iworkd ||
-        die "systemctl could not enable $unit"
+      systemctl="${IWORK_SYSTEMCTL:-systemctl}"
+      # restart, not enable --now: a running one would keep its old arguments.
+      "$systemctl" --user daemon-reload && "$systemctl" --user enable iworkd.service &&
+        "$systemctl" --user restart iworkd.service || die "systemctl could not start $unit"
       echo "Installed $unit: iworkd now starts at login and restarts if it stops."
       ;;
     *) die "iwork server install knows launchd and systemd; start iworkd your own way here" ;;
@@ -8262,7 +8313,7 @@ and task's memory and serves the panel. Commands that need it start it.
 
   iwork server build      build iworkd from this checkout (needs Go)
   iwork server start      start it on this machine, at IWORK_SERVER_URL
-  iwork server stop       stop the one 'start' started
+  iwork server stop       stop it (through launchd or systemd once installed)
   iwork server restart    stop, then start (after a build)
   iwork server status     whether it answers, which machine it is, its schema
   iwork server url        the address of the panel
@@ -8278,6 +8329,7 @@ EOF
 cmd_server() {
   local sub="${1:-}"
   local src=""
+  local service=""
 
   shift || true
 
@@ -8301,13 +8353,20 @@ cmd_server() {
     restart)
       require_config
       require_projects_dir
-      server_stop
-      SERVER_AUTOSTARTED=1
-      server_start
+      if service="$(server_service)"; then
+        server_service_start "$service" restart
+      else
+        server_stop
+        SERVER_AUTOSTARTED=1
+        server_start
+      fi
       ;;
     status)
       echo "server:  $IWORK_SERVER_URL"
       server_listen_addr >/dev/null && echo "db:      $IWORK_SERVER_DB"
+      if service="$(server_service)"; then
+        echo "service: $service runs it; 'iwork server start|stop|restart' go through $service"
+      fi
       SERVER_TIMEOUT=3
       SERVER_AUTOSTARTED=1
       if server_request GET /api/health; then
@@ -8344,6 +8403,23 @@ cmd_server() {
   esac
 }
 
+# A CLAUDE.md / AGENTS.md the old iwork wrote is replaced whole, so a copy goes
+# aside first with whatever was added to it by hand; one written by hand stays
+# and gains the marked block. Prints how many were copied.
+keep_legacy_context_files() {
+  local dir="$1"
+  local aside="$2"
+  local entry=""
+  local n=0
+
+  for entry in CLAUDE.md AGENTS.md; do
+    context_file_is_legacy "$dir/$entry" || continue
+    mkdir -p "$aside" && cp -p "$dir/$entry" "$aside/" || return 1
+    n=$((n + 1))
+  done
+  printf '%s\n' "$n"
+}
+
 # Moves an older iwork's project files into this machine's server: reads
 # IWORK_PROJECTS_DIR and the task folders, registers every task, checks the
 # result against the files, then moves the old files aside (never deletes
@@ -8363,6 +8439,7 @@ cmd_migrate() {
   local task=""
   local group=""
   local moved=0
+  local kept=0
   local only=""
   local template=""
 
@@ -8403,11 +8480,15 @@ cmd_migrate() {
   "$bin" verify "${verify_args[@]}" || die "the database does not match the files; nothing was moved. Re-run 'iwork migrate' to take what was added since"
 
   # Repo groups were per machine in the config file; in the server every
-  # machine shares them.
+  # machine shares them. Taken out of the file once moved, or the next run
+  # would overwrite an edit made since, and the file's copy would outlive 'rm'.
   while IFS= read -r group; do
     [[ -n "$group" ]] || continue
-    server_request PUT "/api/repo-groups/$group" --data-urlencode "repos=$(repo_group_members "$group" config)" >/dev/null ||
+    if server_request PUT "/api/repo-groups/$(urlencode "$group")" --data-urlencode "repos=$(repo_group_members "$group" config)"; then
+      config_file_remove "$(repo_group_var "$group")" || true
+    else
       warn "could not move repo group '@$group': $SERVER_BODY"
+    fi
   done < <(list_repo_groups config)
 
   aside="$PROJECTS_DIR/.before-server-$(date '+%Y%m%d-%H%M%S')-$$"
@@ -8418,8 +8499,7 @@ cmd_migrate() {
     for entry in "$dir"/* "$dir"/.[!.]*; do
       [[ -e "$entry" || -L "$entry" ]] || continue
       case "${entry##*/}" in
-        .iwork) continue ;;
-        CLAUDE.md|AGENTS.md) grep -qF "<!-- iwork:context -->" "$entry" 2>/dev/null && continue ;;
+        .iwork|CLAUDE.md|AGENTS.md) continue ;;
         # The old project lock was iwork's; any other dot-directory (the
         # master's .claude/ settings, say) belongs to someone else.
         .lock) ;;
@@ -8428,15 +8508,17 @@ cmd_migrate() {
       mkdir -p "$aside/$name" && mv "$entry" "$aside/$name/" || die "could not move $entry aside"
       moved=$((moved + 1))
     done
+    kept="$(keep_legacy_context_files "$dir" "$aside/$name")" || die "could not keep a copy of $name's old CLAUDE.md / AGENTS.md"
+    moved=$((moved + kept))
     write_project_context "$name" "$(marker_get "$dir/.iwork/project" IWORK_PROJECT_ID)"
   done
   while IFS= read -r task; do
     [[ -n "$task" && -f "$(task_marker "$task")" ]] || continue
     name="$(task_project_name "$task" || true)"
-    [[ -z "$only" || "$only" == *" $name "* ]] || continue
+    # A task outside any project is in no -p list.
+    [[ -z "$only" || ( -n "$name" && "$only" == *" $name "* ) ]] || continue
     while IFS= read -r entry; do
       [[ -n "$entry" ]] || continue
-      [[ "$entry" == ".project" ]] && continue
       [[ "$entry" == .* && -d "$TASKS_DIR/$task/$entry" && ! -L "$TASKS_DIR/$task/$entry" ]] && continue
       mkdir -p "$aside/_tasks/$task" && mv "$TASKS_DIR/$task/$entry" "$aside/_tasks/$task/" || die "could not move $task/$entry aside"
       moved=$((moved + 1))
@@ -8444,14 +8526,8 @@ cmd_migrate() {
     # The link to the project folder is replaced by the marker; no trailing
     # slash, or rm would follow it into the project.
     [[ -L "$TASKS_DIR/$task/.project" ]] && rm -f "$TASKS_DIR/$task/.project"
-    # A CLAUDE.md / AGENTS.md the old iwork wrote is replaced whole; whatever
-    # was added to it by hand is kept with the rest.
-    for entry in CLAUDE.md AGENTS.md; do
-      context_file_is_legacy "$TASKS_DIR/$task/$entry" || continue
-      mkdir -p "$aside/_tasks/$task" && cp -p "$TASKS_DIR/$task/$entry" "$aside/_tasks/$task/" ||
-        die "could not keep a copy of $task/$entry"
-      moved=$((moved + 1))
-    done
+    kept="$(keep_legacy_context_files "$TASKS_DIR/$task" "$aside/_tasks/$task")" || die "could not keep a copy of $task's old CLAUDE.md / AGENTS.md"
+    moved=$((moved + kept))
     refresh_task "$task"
   done < <(list_worktree_folders)
 
@@ -8759,9 +8835,9 @@ if [[ "${1:-}" == "park" ]]; then
   [[ -n "$park_folder" ]] || die "usage: iwork park <task> [-p <project>]"
 
   require_config
-  # Before ensure_project, or an invalid task name leaves a freshly created and
-  # entirely useless project directory behind.
-  validate_worktree_folder_name "$park_folder"
+  # Every check before ensure_project, or a refused park leaves a freshly
+  # created and entirely useless project behind.
+  park_check "$park_folder"
 
   if [[ -n "$park_project" ]]; then
     require_projects_dir
@@ -8770,11 +8846,10 @@ if [[ "${1:-}" == "park" ]]; then
     if project_exists "$park_folder"; then
       die "'$park_folder' is already a project; a task cannot share a name with a project"
     fi
-
-    # park stashes and moves a real branch, so confirm before any of that.
-    ensure_project "$park_project"
   fi
   assert_task_name_free_on_server "$park_folder"
+  # park stashes and moves a real branch, so confirm before any of that.
+  [[ -z "$park_project" ]] || ensure_project "$park_project"
 
   park_current_repo "$park_folder" "$park_project"
   exit 0
@@ -9026,13 +9101,15 @@ if [[ -n "$PROJECT_FLAG" ]]; then
   if project_exists "$folder_name"; then
     die "'$folder_name' is already a project; a task cannot share a name with a project"
   fi
-
-  # Prompt and create up front: aborting here must leave nothing behind.
+fi
+assert_task_name_free_on_server "$folder_name"
+if [[ -n "$PROJECT_FLAG" ]]; then
+  # Prompt and create up front, after every check: aborting here must leave
+  # nothing behind.
   ensure_project "$PROJECT_FLAG"
   new_project_id="$PROJECT_ID"
   new_project_name="$PROJECT_NAME"
 fi
-assert_task_name_free_on_server "$folder_name"
 
 create_worktrees "$branch" "$folder_name" "${repos[@]}"
 register_task "$folder_name" "$branch" "$new_project_id" "$new_project_name"

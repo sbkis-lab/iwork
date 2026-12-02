@@ -104,12 +104,11 @@ func (s *Store) queryLog(ctx context.Context, where string, args ...any) ([]LogE
 type LogFilter struct {
 	ProjectID string
 	TaskID    string
-	// OnlyTask: entries written by the task, not the project's whole log.
-	Kind   string
-	Query  string
-	Limit  int
-	Before int64
-	Asc    bool
+	Kind      string
+	Query     string
+	Limit     int
+	Before    int64
+	Asc       bool
 }
 
 func (s *Store) Log(ctx context.Context, f LogFilter) ([]LogEntry, error) {

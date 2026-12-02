@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestTaskLifecycle(t *testing.T) {
@@ -609,4 +610,110 @@ func TestSchemaUpgradedUnderARunningServer(t *testing.T) {
 	if err := s.schemaReadable(ctx); !errors.Is(err, ErrSchemaTooNew) {
 		t.Fatalf("a database another machine upgraded past this binary: %v", err)
 	}
+}
+
+func TestDeleteProjectWithAReusedTaskName(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	p, _ := s.CreateProject(ctx, "billing", "")
+	for i := 0; i < 2; i++ {
+		task, err := s.CreateTask(ctx, NewTask{Name: "feat-x", ProjectID: p.ID, Branch: "feat/x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PutDoc(ctx, Scope{ProjectID: p.ID, TaskID: task.ID}, "plan.md", "", []byte("plan")); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if err := s.CloseTask(ctx, task.ID, "removed", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := s.DeleteProject(ctx, p.ID); err != nil {
+		t.Fatalf("two tasks named feat-x, each with plan.md: %v", err)
+	}
+	if _, err := s.Project(ctx, p.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the project is gone: %v", err)
+	}
+}
+
+func TestCreateProjectNameMayLookLikeAnIDPrefix(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	first, _ := s.CreateProject(ctx, "billing", "")
+	if _, err := s.CreateProject(ctx, first.ID[:8], ""); err != nil {
+		t.Fatalf("a name that starts another project's id: %v", err)
+	}
+	if _, err := s.CreateProject(ctx, "BILLING", ""); !errors.Is(err, ErrExists) {
+		t.Fatalf("names stay unique whatever their case: %v", err)
+	}
+}
+
+func TestClosedTaskCannotBeChanged(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	p, _ := s.CreateProject(ctx, "billing", "")
+	task, err := s.CreateTask(ctx, NewTask{Name: "feat-x", Branch: "feat/x", Repos: []TaskRepo{{Repo: "api", Branch: "feat/x"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CloseTask(ctx, task.ID, "removed", ""); err != nil {
+		t.Fatal(err)
+	}
+	for what, err := range map[string]error{
+		"move":   s.MoveTask(ctx, task.ID, "/tmp/feat-x", ""),
+		"repos":  s.AddRepos(ctx, task.ID, []TaskRepo{{Repo: "web", Branch: "feat/x"}}, ""),
+		"unrepo": s.RemoveRepos(ctx, task.ID, []string{"api"}, ""),
+		"attach": s.AttachTask(ctx, task.ID, p.ID, ""),
+	} {
+		if !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s on a closed task: %v", what, err)
+		}
+	}
+}
+
+func TestClipKeepsWholeCharacters(t *testing.T) {
+	if got := clipText(strings.Repeat("a", 79) + "ö and more"); !utf8.ValidString(got) || !strings.HasSuffix(got, "a…") {
+		t.Errorf("clipText: %q", got)
+	}
+	if got := clip("aöb", 2); !strings.HasPrefix(got, "a\n[") {
+		t.Errorf("clip: %q", got)
+	}
+}
+
+func TestReadersDoNotUpgradeTheDatabase(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	if _, err := openDB(filepath.Join(dir, "missing.db"), false); err == nil {
+		t.Fatal("a reader opened a database that does not exist")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "missing.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a reader created the database")
+	}
+	path := filepath.Join(dir, "iwork.db")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenStoreAsIs(path); err == nil || !strings.Contains(err.Error(), "start the server") {
+		t.Fatalf("a database behind this binary: %v", err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if tracked, _, err := inspectDB(ctx, db); err != nil || tracked {
+		t.Fatalf("the reader migrated it: %v %v", tracked, err)
+	}
+	s, err := OpenStore(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = OpenStoreAsIs(path)
+	if err != nil {
+		t.Fatalf("a current database: %v", err)
+	}
+	s.Close()
 }

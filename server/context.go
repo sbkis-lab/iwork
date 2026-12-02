@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Context is what an agent reads first, assembled in one place so a task
@@ -41,7 +42,18 @@ func clip(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "\n[… cut at " + fmt.Sprint(n) + " bytes; iwork brief prints all of it]"
+	return runePrefix(s, n) + "\n[… cut at " + fmt.Sprint(n) + " bytes; iwork brief prints all of it]"
+}
+
+// runePrefix is at most n bytes of s, ending on a whole character.
+func runePrefix(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 func (s *Store) TaskContext(ctx context.Context, taskID string, logLines int) (string, error) {

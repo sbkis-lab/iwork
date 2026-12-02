@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -657,7 +658,7 @@ func (im *importer) agents(text string) error {
 			}
 		}
 		var p any
-		if n := atoi(pid); n > 0 {
+		if n, _ := strconv.Atoi(pid); n > 0 {
 			p = n
 		}
 		switch event {
@@ -695,17 +696,6 @@ func (im *importer) agents(text string) error {
 		}
 	}
 	return im.setProgress("agents.tsv", rows)
-}
-
-func atoi(s string) int {
-	n := 0
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return 0
-		}
-		n = n*10 + int(c-'0')
-	}
-	return n
 }
 
 func (im *importer) log(text string) error {
@@ -895,10 +885,13 @@ func (im *importer) putDocFile(sc Scope, file, docPath string) error {
 	if err != nil {
 		return err
 	}
-	return im.putDoc(sc, docPath, "", body, info.ModTime().UTC().Format(time.RFC3339))
+	return im.putDoc(sc, docPath, "", body, importStamp(info))
 }
 
 func tooLargeToImport(info fs.FileInfo) bool { return info.Size() > maxDocumentBytes }
+
+// importStamp is a file's time as an imported document's updated_at holds it.
+func importStamp(info fs.FileInfo) string { return info.ModTime().UTC().Format(time.RFC3339) }
 
 // putDoc writes a document unless the database already holds a newer edit of
 // it: a later import must not put an older text back over a panel edit.

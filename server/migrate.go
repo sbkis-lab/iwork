@@ -126,34 +126,11 @@ func minReaderSchema(ctx context.Context, db *sql.DB) (int, error) {
 //     else's, and is refused before anything is written to it.
 func migrateDB(ctx context.Context, db *sql.DB, dbPath string, ms []migration, now time.Time) (MigrationResult, error) {
 	latest := ms[len(ms)-1].version
-	tracked, foreign, err := inspectDB(ctx, db)
-	if err != nil {
-		return MigrationResult{}, err
+	res, err := checkSchema(ctx, db, latest)
+	if err != nil || res.From >= latest {
+		return res, err
 	}
-	if !tracked && foreign != "" {
-		return MigrationResult{}, fmt.Errorf("this database is not iwork's (it has a table %q and no schema_migrations); point --db at a new file", foreign)
-	}
-	cur := 0
-	if tracked {
-		if cur, err = schemaVersion(ctx, db); err != nil {
-			return MigrationResult{}, err
-		}
-	}
-	res := MigrationResult{From: cur, To: cur}
-	if cur > latest {
-		need, err := minReaderSchema(ctx, db)
-		if err != nil {
-			return res, err
-		}
-		if latest < need {
-			return res, fmt.Errorf("%w: the database is at schema v%d and needs iwork that knows at least v%d; this one knows up to v%d. Upgrade iwork on this machine", ErrSchemaTooNew, cur, need, latest)
-		}
-		res.Newer = true
-		return res, nil
-	}
-	if cur == latest {
-		return res, nil
-	}
+	cur := res.From
 	if cur > 0 && dbPath != "" {
 		if res.Backup, err = backupPath(dbPath, cur, now); err != nil {
 			return res, err
@@ -227,6 +204,36 @@ func migrateDB(ctx context.Context, db *sql.DB, dbPath string, ms []migration, n
 		return rollback(err)
 	}
 	res.To = latest
+	return res, nil
+}
+
+// checkSchema says where the database stands against a binary that knows up
+// to schema latest, without writing to it.
+func checkSchema(ctx context.Context, db *sql.DB, latest int) (MigrationResult, error) {
+	tracked, foreign, err := inspectDB(ctx, db)
+	if err != nil {
+		return MigrationResult{}, err
+	}
+	if !tracked && foreign != "" {
+		return MigrationResult{}, fmt.Errorf("this database is not iwork's (it has a table %q and no schema_migrations); point --db at a new file", foreign)
+	}
+	cur := 0
+	if tracked {
+		if cur, err = schemaVersion(ctx, db); err != nil {
+			return MigrationResult{}, err
+		}
+	}
+	res := MigrationResult{From: cur, To: cur}
+	if cur > latest {
+		need, err := minReaderSchema(ctx, db)
+		if err != nil {
+			return res, err
+		}
+		if latest < need {
+			return res, fmt.Errorf("%w: the database is at schema v%d and needs iwork that knows at least v%d; this one knows up to v%d. Upgrade iwork on this machine", ErrSchemaTooNew, cur, need, latest)
+		}
+		res.Newer = true
+	}
 	return res, nil
 }
 

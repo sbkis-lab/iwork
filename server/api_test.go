@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -319,5 +320,47 @@ func TestPanelErrorPagesKeepTheirSecurityHeaders(t *testing.T) {
 	NewServer(s, ServeConfig{}).ServeHTTP(rec, httptest.NewRequest("GET", "http://127.0.0.1/p/nothing", nil))
 	if rec.Code != 404 || rec.Header().Get("Content-Security-Policy") == "" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("an error page: %d %v", rec.Code, rec.Header())
+	}
+}
+
+func TestWritesWithAnUnknownScopeChangeNothing(t *testing.T) {
+	ctx := context.Background()
+	s, c := newTestServer(t, ServeConfig{})
+	if code, out := c.do("POST", "/api/projects", url.Values{"name": {"billing"}, "task": {"nope"}}, nil); code != 404 {
+		t.Fatalf("create project from an unknown task: %d %s", code, out)
+	}
+	if _, err := s.ResolveProject(ctx, "billing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the project was created anyway: %v", err)
+	}
+	if code, out := c.put("/api/templates/task-session?task=nope", "edited"); code != 404 {
+		t.Fatalf("set a template from an unknown task: %d %s", code, out)
+	}
+	if code, out := c.put("/api/templates/task-session", strings.Repeat("x", maxTemplateBytes+1)); code != 400 {
+		t.Fatalf("an oversized template: %d %s", code, out)
+	}
+	if _, src, _ := s.Template(ctx, "task-session", ""); src != "default" {
+		t.Fatalf("the template changed: %s", src)
+	}
+}
+
+func TestPanelEditorKeepsLineEndsAndLeadingNewline(t *testing.T) {
+	ctx := context.Background()
+	s, c := newTestServer(t, ServeConfig{})
+	p, _ := s.CreateProject(ctx, "billing", "")
+	for _, tc := range []struct{ path, before, sent, want string }{
+		{"notes/win.md", "a\r\nb\r\n", "\r\nfirst\r\nsecond\r\n", "\r\nfirst\r\nsecond\r\n"},
+		{"notes/unix.md", "a\nb\n", "\r\nfirst\r\nsecond\r\n", "\nfirst\nsecond\n"},
+	} {
+		d, _ := s.PutDoc(ctx, Scope{ProjectID: p.ID}, tc.path, "", []byte(tc.before))
+		_, page := c.do("GET", "/doc?edit=1&id="+d.ID, nil, nil)
+		if !strings.Contains(page, "spellcheck=\"false\">\n") {
+			t.Fatalf("the textarea would swallow a leading newline: %s", page)
+		}
+		if code, _ := c.do("POST", "/doc", url.Values{"id": {d.ID}, "sha256": {d.SHA}, "body": {tc.sent}}, nil); code != 200 && code != 303 {
+			t.Fatalf("save %s: %d", tc.path, code)
+		}
+		if got, _ := s.Doc(ctx, Scope{ProjectID: p.ID}, tc.path); string(got.Body) != tc.want {
+			t.Errorf("%s saved as %q, want %q", tc.path, got.Body, tc.want)
+		}
 	}
 }

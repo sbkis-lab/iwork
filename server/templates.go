@@ -70,9 +70,14 @@ func (s *Store) Template(ctx context.Context, name, projectID string) (body, sou
 	return body, "default", err
 }
 
+const maxTemplateBytes = 1 << 20
+
 func (s *Store) SetTemplate(ctx context.Context, name, projectID, body, sessionID string) error {
 	if !validTemplate(name) {
 		return invalidf("no template %q", name)
+	}
+	if len(body) > maxTemplateBytes {
+		return invalidf("a template may be at most 1 MiB")
 	}
 	t, err := parseTemplate(name, body)
 	if err != nil {

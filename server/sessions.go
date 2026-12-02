@@ -46,6 +46,12 @@ func (s *Store) serverOnline(id, lastSeen string) bool {
 	return err == nil && s.now().Sub(t) < offlineAfter
 }
 
+func (s *Store) SessionExists(ctx context.Context, id string) bool {
+	var n int
+	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE id = ?`, id).Scan(&n)
+	return n > 0
+}
+
 type NewSession struct {
 	ID         string
 	Agent      string

@@ -18,7 +18,9 @@ iwork server status
 ## Machines
 
 Each server registers itself in the database the first time it starts:
-- **Identity.** A random UUID kept in `~/.local/share/iwork/server.json`.
+- **Identity.** A random UUID kept in `~/.local/share/iwork/server.json`. A
+  copy of that file on another machine is caught by the fingerprint: the copy
+  gets a new identity instead of taking over the first machine's row.
 - **Fingerprint.** A SHA-256 hash of the hardware id (`IOPlatformUUID` on macOS,
   `/etc/machine-id` on Linux). It lets a reinstalled machine reclaim its own
   row instead of appearing twice. The raw id is never stored.
@@ -28,6 +30,10 @@ Each server registers itself in the database the first time it starts:
 
 A heartbeat every minute keeps `last_seen_at` current. A machine silent for
 three minutes shows as offline.
+
+A task that leaves its project (`iwork project rm <project> <task>`) leaves
+its log entries and todos there. Its documents belong to the task: it can
+still read and write them, and the project it wrote them in still shows them.
 
 Projects and tasks record the server that created them. A task also records
 where its worktrees are (`task_locations`). Agent sessions record the server
@@ -113,6 +119,10 @@ Two version numbers keep that safe.
   may know and still run against the result. A database ahead of a binary is
   used if everything since that binary's newest migration said it was
   compatible. Otherwise the binary refuses with "upgrade iwork on this machine".
+- A running server checks this every minute. When another machine upgrades
+  the database beyond what it can read, it exits with the same message.
+- `iworkd verify` and `iworkd export` never upgrade a database. One that
+  needs it is refused until the server has been started.
 - A database that is not iwork's is refused before anything is written into it.
 - `/api/health` reports `schema_version` and `min_client_api`.
 
@@ -191,7 +201,7 @@ writes.
 | `POST /api/tasks/{ref}/{attach\|detach\|repos\|unrepo\|close\|move}` | change it |
 | `GET`, `POST /api/log` | entries; append (`kind text once`) |
 | `GET`, `POST /api/todos`, `POST /api/todos/{handle}/{done\|drop\|reopen}` | todos; exact handle, then prefix; 409 lists candidates for `nth` |
-| `GET /api/docs`, `GET`, `PUT`, `DELETE /api/doc?path=` | documents; `tasks/<task>/…` addresses a task's own within a project |
+| `GET /api/docs`, `GET`, `PUT`, `DELETE /api/doc?path=` | documents; `tasks/<task>/…` addresses a task's own within a project. `PUT` takes the document as the raw body, `kind=` optional; a form body gets 415 |
 | `GET /api/context` | what an agent starts from |
 | `GET /api/search?q=` | full text; `only_task`, `all`, `source` |
 | `GET`, `POST /api/sessions`, `POST /api/sessions/{id}/{end\|state}` | agent sessions |

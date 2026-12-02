@@ -76,6 +76,16 @@ type Store struct {
 }
 
 func OpenStore(dbPath string, events *Broker) (*Store, error) {
+	return openStore(dbPath, events, true)
+}
+
+// OpenStoreAsIs opens a database without upgrading it, for a one-off reader
+// that should not change the schema under a running server.
+func OpenStoreAsIs(dbPath string) (*Store, error) {
+	return openStore(dbPath, nil, false)
+}
+
+func openStore(dbPath string, events *Broker, migrate bool) (*Store, error) {
 	// '?', '#' and '%' in a path would otherwise be read as part of the URI.
 	escaped := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(dbPath)
 	dsn := "file:" + escaped + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
@@ -94,7 +104,13 @@ func OpenStore(dbPath string, events *Broker) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	result, err := migrateDB(context.Background(), db, dbPath, migrations, time.Now())
+	latest := migrations[len(migrations)-1].version
+	var result MigrationResult
+	if migrate {
+		result, err = migrateDB(context.Background(), db, dbPath, migrations, time.Now())
+	} else if result, err = checkSchema(context.Background(), db, latest); err == nil && result.From < latest {
+		err = fmt.Errorf("%s is at schema v%d and this iworkd reads v%d; start the server first ('iwork server start'), which upgrades it", dbPath, result.From, latest)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -102,7 +118,7 @@ func OpenStore(dbPath string, events *Broker) (*Store, error) {
 	if events == nil {
 		events = NewBroker()
 	}
-	return &Store{db: db, events: events, now: time.Now, Migration: result, Path: dbPath, known: migrations[len(migrations)-1].version}, nil
+	return &Store{db: db, events: events, now: time.Now, Migration: result, Path: dbPath, known: latest}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }

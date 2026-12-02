@@ -172,6 +172,19 @@ func (s *Store) ResolveTask(ctx context.Context, ref string) (Task, error) {
 	return ts[0], nil
 }
 
+// TaskInProject is the task a name means within a project: the live one, else
+// the most recently created.
+func (s *Store) TaskInProject(ctx context.Context, projectID, name string) (Task, error) {
+	ts, err := s.queryTasks(ctx, `WHERE t.name = ? AND t.project_id = ? ORDER BY t.status = 'active' DESC, t.created_at DESC, t.id DESC LIMIT 1`, name, projectID)
+	if err != nil {
+		return Task{}, err
+	}
+	if len(ts) == 0 {
+		return Task{}, ErrNotFound
+	}
+	return ts[0], nil
+}
+
 type TaskFilter struct {
 	ProjectID string
 	Status    string
@@ -298,7 +311,7 @@ func (s *Store) addRepoTx(ctx context.Context, tx *sql.Tx, taskID string, r Task
 }
 
 func (s *Store) AddRepos(ctx context.Context, taskID string, repos []TaskRepo, sessionID string) error {
-	t, err := s.Task(ctx, taskID)
+	t, err := s.openTask(ctx, taskID)
 	if err != nil {
 		return err
 	}
@@ -316,7 +329,7 @@ func (s *Store) AddRepos(ctx context.Context, taskID string, repos []TaskRepo, s
 }
 
 func (s *Store) RemoveRepos(ctx context.Context, taskID string, repos []string, sessionID string) error {
-	t, err := s.Task(ctx, taskID)
+	t, err := s.openTask(ctx, taskID)
 	if err != nil {
 		return err
 	}
@@ -334,8 +347,17 @@ func (s *Store) RemoveRepos(ctx context.Context, taskID string, repos []string, 
 	})
 }
 
-func (s *Store) AttachTask(ctx context.Context, taskID, projectID, sessionID string) error {
+// openTask is a task that may still be changed: a closed one is history.
+func (s *Store) openTask(ctx context.Context, taskID string) (Task, error) {
 	t, err := s.Task(ctx, taskID)
+	if err == nil && t.Status == "closed" {
+		return t, invalidf("task %q is closed", t.Name)
+	}
+	return t, err
+}
+
+func (s *Store) AttachTask(ctx context.Context, taskID, projectID, sessionID string) error {
+	t, err := s.openTask(ctx, taskID)
 	if err != nil {
 		return err
 	}
@@ -371,6 +393,7 @@ func (s *Store) AttachTask(ctx context.Context, taskID, projectID, sessionID str
 
 // DetachTask takes a task out of its project. What it recorded while in the
 // project stays with the project: other tasks may depend on those decisions.
+// Its documents stay keyed by the task: it keeps them, and the project shows them.
 func (s *Store) DetachTask(ctx context.Context, taskID, sessionID string) error {
 	t, err := s.Task(ctx, taskID)
 	if err != nil {
@@ -423,7 +446,7 @@ func (s *Store) CloseTask(ctx context.Context, taskID, reason, sessionID string)
 
 // MoveTask records that the task's worktrees now live on this server, at path.
 func (s *Store) MoveTask(ctx context.Context, taskID, path, sessionID string) error {
-	t, err := s.Task(ctx, taskID)
+	t, err := s.openTask(ctx, taskID)
 	if err != nil {
 		return err
 	}

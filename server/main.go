@@ -62,7 +62,7 @@ func defaultStateDir() string {
 // openRegistered opens the database and registers this machine in it, so
 // every row this process writes says which server wrote it.
 func openRegistered(path, stateDir, panelURL string) (*Store, error) {
-	s, err := openDB(path)
+	s, err := openDB(path, true)
 	if err != nil {
 		return nil, err
 	}
@@ -73,11 +73,17 @@ func openRegistered(path, stateDir, panelURL string) (*Store, error) {
 	return s, nil
 }
 
-func openDB(path string) (*Store, error) {
+// openDB opens the database, creating or upgrading it if migrate is set;
+// otherwise it must exist at the schema this binary knows.
+func openDB(path string, migrate bool) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("--db is required")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if !migrate {
+		if _, err := os.Stat(path); err != nil {
+			return nil, fmt.Errorf("no database at %s: %w", path, err)
+		}
+	} else if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
 	// The file may be a link onto a mount; judge where it really lives.
@@ -89,7 +95,13 @@ func openDB(path string) (*Store, error) {
 		return nil, fmt.Errorf("%s is on a network filesystem (%s). SQLite's locking does not work there, and several machines writing one file over it corrupts it. "+
 			"Run iworkd on the machine that has the disk and point IWORK_SERVER_URL at it instead (docs/server.md). IWORKD_ALLOW_NETWORK_FS=1 overrides this", path, fsType)
 	}
-	s, err := OpenStore(path, nil)
+	var s *Store
+	var err error
+	if migrate {
+		s, err = OpenStore(path, nil)
+	} else {
+		s, err = OpenStoreAsIs(path)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +282,7 @@ func cmdVerify(args []string) error {
 	var only multiFlag
 	fs.Var(&only, "project", "verify only this project (repeatable)")
 	_ = fs.Parse(args)
-	store, err := openDB(expandHome(*db))
+	store, err := openDB(expandHome(*db), false)
 	if err != nil {
 		return err
 	}
@@ -299,7 +311,7 @@ func cmdExport(args []string) error {
 	if *out == "" {
 		return errors.New("--out is required")
 	}
-	store, err := openDB(expandHome(*db))
+	store, err := openDB(expandHome(*db), false)
 	if err != nil {
 		return err
 	}

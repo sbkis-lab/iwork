@@ -68,20 +68,14 @@ func (s *Server) MemorySets(ctx context.Context) []MemorySet {
 	if s.config.ClaudeDir == "" {
 		return nil
 	}
-	var out []MemorySet
-	rows, err := s.store.db.QueryContext(ctx, `SELECT 'project', p.name, p.id, w.path FROM project_workspaces w JOIN projects p ON p.id = w.project_id WHERE w.server_id = ?
-		UNION ALL SELECT 'task', t.name, t.id, l.path FROM task_locations l JOIN tasks t ON t.id = l.task_id WHERE l.server_id = ?`, s.store.Self, s.store.Self)
+	folders, err := s.store.LocalFolders(ctx)
 	if err != nil {
 		return nil
 	}
-	defer rows.Close()
+	var out []MemorySet
 	seen := map[string]bool{}
-	for rows.Next() {
-		var kind, name, id, dir string
-		if rows.Scan(&kind, &name, &id, &dir) != nil {
-			continue
-		}
-		slug := claudeSlug(dir)
+	for _, f := range folders {
+		slug := claudeSlug(f.Path)
 		if seen[slug] {
 			continue
 		}
@@ -90,11 +84,11 @@ func (s *Server) MemorySets(ctx context.Context) []MemorySet {
 		if len(files) == 0 {
 			continue
 		}
-		link := "/p/" + id
-		if kind == "task" {
-			link = "/t/" + id
+		link := "/p/" + f.ID
+		if f.Kind == "task" {
+			link = "/t/" + f.ID
 		}
-		out = append(out, MemorySet{Slug: slug, Label: name, Kind: kind, Link: link, Files: files})
+		out = append(out, MemorySet{Slug: slug, Label: f.Name, Kind: f.Kind, Link: link, Files: files})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Kind != out[j].Kind {

@@ -51,17 +51,22 @@ that points out stray files.
 
    If anything differs, it stops here and moves nothing.
 5. **Moves repo groups** from the config file into the server, where every
-   machine shares them.
-6. **Moves the old files aside**: everything in each project folder except
-   `.iwork/`, and every loose file at a task root, goes into
-   `IWORK_PROJECTS_DIR/.before-server-<time>-<pid>/`. Dot-directories iwork did
-   not make, such as the master's `.claude/`, stay where they are. Tasks'
-   `.project` symlinks are removed. Nothing is deleted. Delete that folder once
-   you are satisfied.
+   machine shares them, and takes them out of the config file.
+6. **Moves the old files aside** into
+   `IWORK_PROJECTS_DIR/.before-server-<time>-<pid>/`: everything in a project
+   folder except `.iwork/`, `CLAUDE.md` and `AGENTS.md` goes into
+   `<project>/` there, and every loose file at a task root into
+   `_tasks/<task>/`. Dot-directories iwork did not make, such as the master's
+   `.claude/`, stay where they are. Tasks' `.project` symlinks are removed.
+   Nothing is deleted. Delete that folder once you are satisfied.
 7. **Writes the new context.** Each task folder and project workspace gets a
-   CLAUDE.md / AGENTS.md rendered from the server's templates. A file the old
-   iwork wrote is replaced whole, so a copy of it goes into the same folder
-   first, with anything you added to it by hand.
+   CLAUDE.md / AGENTS.md rendered from the server's templates, in the same way:
+   - a file the old iwork wrote (it has an `<!-- iwork:repos -->` block) is
+     replaced whole, after a copy of it, with anything you added to it by hand,
+     goes into the same `<project>/` or `_tasks/<task>/` folder as above
+   - a file you wrote yourself stays, and gains the server's
+     `<!-- iwork:context -->` block at the end
+   - a missing one is created
 
 Skipped on import, and listed: `.DS_Store`, `.keep`, `.lock/`, tmux logs,
 `.git`, `node_modules`, `.env*`, key files (`*.pem`, `*.key`, `id_rsa*`), files over
@@ -79,7 +84,8 @@ It is safe to run again, and it takes only what is new:
 - A file that was rewritten rather than appended to stops the import rather
   than being half-merged.
 
-`-p <project>` limits a run to the projects named.
+`-p <project>` limits a run to the projects named; the loose files of a task
+outside any project are moved aside only by a run without it.
 
 ## Custom context templates
 

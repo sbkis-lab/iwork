@@ -182,9 +182,10 @@ type ProjectSummary struct {
 func (s *Server) projectSummary(r *http.Request, p Project) (ProjectSummary, error) {
 	ctx := r.Context()
 	sum := ProjectSummary{Project: p, Goal: s.store.ProjectGoal(ctx, p.ID)}
-	_ = s.store.db.QueryRowContext(ctx, `SELECT count(*) FROM todos WHERE project_id = ? AND status = 'open'`, p.ID).Scan(&sum.OpenTodos)
-	_ = s.store.db.QueryRowContext(ctx, `SELECT coalesce(max(at), '') FROM log_entries WHERE project_id = ?`, p.ID).Scan(&sum.LastAt)
 	var err error
+	if sum.OpenTodos, sum.LastAt, err = s.store.ProjectActivity(ctx, p.ID); err != nil {
+		return sum, err
+	}
 	if sum.Live, err = s.store.Tasks(ctx, TaskFilter{ProjectID: p.ID, Status: "active"}); err != nil {
 		return sum, err
 	}
@@ -486,7 +487,11 @@ func (s *Server) uiSaveDoc(w http.ResponseWriter, r *http.Request) {
 		s.uiError(w, r, 404, "No such document.")
 		return
 	}
-	body := strings.ReplaceAll(r.PostForm.Get("body"), "\r\n", "\n")
+	// Browsers send a textarea with CRLF line ends; the document keeps its own.
+	body := r.PostForm.Get("body")
+	if !bytes.Contains(d.Body, []byte("\r\n")) {
+		body = strings.ReplaceAll(body, "\r\n", "\n")
+	}
 	if _, err := s.store.PutDocOver(r.Context(), Scope{ProjectID: d.ProjectID, TaskID: d.TaskID}, d.Path, d.Kind, []byte(body), r.PostForm.Get("sha256")); err != nil {
 		if errors.Is(err, ErrConflict) {
 			s.uiError(w, r, http.StatusConflict, d.Path+" was changed by someone else after you opened it, so your edit was not saved. "+

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -17,6 +19,8 @@ import (
 // (LOG.md, TODO.md, history.tsv, agents.tsv), PROJECT.md and every note, and
 // each task's documents under tasks/<task>/; tasks outside any project under
 // _tasks/<task>/. A backup anyone can read with nothing but a text editor.
+// Where tasks share a name, the live one (else the newest) has the plain
+// folder and the others <task>~<id prefix>.
 func Export(ctx context.Context, s *Store, out string, only []string) ([]string, error) {
 	if entries, err := os.ReadDir(out); err == nil && len(entries) > 0 {
 		return nil, fmt.Errorf("%s is not empty; export into a new directory", out)
@@ -54,12 +58,30 @@ func Export(ctx context.Context, s *Store, out string, only []string) ([]string,
 		if err != nil {
 			return written, err
 		}
+		var owners []Task
+		seen := map[string]bool{}
+		for _, d := range docs {
+			if d.TaskID == "" || seen[d.TaskID] {
+				continue
+			}
+			seen[d.TaskID] = true
+			t, err := s.Task(ctx, d.TaskID)
+			if err != nil {
+				return written, err
+			}
+			owners = append(owners, t)
+		}
+		folders := taskFolders(owners)
 		for _, d := range docs {
 			full, err := s.DocByID(ctx, d.ID)
 			if err != nil {
 				return written, err
 			}
-			if err := write(filepath.Join(dir, filepath.FromSlash(d.FullPath())), full.Body); err != nil {
+			rel := d.Path
+			if d.TaskID != "" {
+				rel = "tasks/" + folders[d.TaskID] + "/" + d.Path
+			}
+			if err := write(filepath.Join(dir, filepath.FromSlash(rel)), full.Body); err != nil {
 				return written, err
 			}
 		}
@@ -70,6 +92,7 @@ func Export(ctx context.Context, s *Store, out string, only []string) ([]string,
 		if err != nil {
 			return written, err
 		}
+		folders := taskFolders(loose)
 		for _, t := range loose {
 			docs, err := s.Docs(ctx, DocFilter{TaskID: t.ID})
 			if err != nil {
@@ -80,13 +103,39 @@ func Export(ctx context.Context, s *Store, out string, only []string) ([]string,
 				if err != nil {
 					return written, err
 				}
-				if err := write(filepath.Join(out, "_tasks", t.Name, filepath.FromSlash(d.Path)), full.Body); err != nil {
+				if err := write(filepath.Join(out, "_tasks", folders[t.ID], filepath.FromSlash(d.Path)), full.Body); err != nil {
 					return written, err
 				}
 			}
 		}
 	}
 	return written, nil
+}
+
+// taskFolders names each task's export folder, ordered as TaskInProject
+// picks among tasks of one name.
+func taskFolders(ts []Task) map[string]string {
+	ts = slices.Clone(ts)
+	slices.SortFunc(ts, func(a, b Task) int {
+		if (a.Status == "active") != (b.Status == "active") {
+			if a.Status == "active" {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(strings.Compare(b.CreatedAt, a.CreatedAt), strings.Compare(b.ID, a.ID))
+	})
+	out := map[string]string{}
+	taken := map[string]bool{}
+	for _, t := range ts {
+		if taken[t.Name] {
+			out[t.ID] = t.Name + "~" + shortID(t.ID)
+			continue
+		}
+		taken[t.Name] = true
+		out[t.ID] = t.Name
+	}
+	return out
 }
 
 type VerifyIssue struct {
@@ -164,15 +213,15 @@ func Verify(ctx context.Context, s *Store, projectsDir, tasksDir string, only []
 			slash := filepath.ToSlash(rel)
 			fsc, docPath := sc, slash
 			if parts := strings.SplitN(slash, "/", 3); len(parts) == 3 && parts[0] == "tasks" && ValidName(parts[1]) {
-				ts, err := s.queryTasks(ctx, `WHERE t.name = ? AND t.project_id = ? ORDER BY t.status = 'active' DESC, t.created_at DESC LIMIT 1`, parts[1], p.ID)
-				if err != nil {
-					return issues, checked, err
-				}
-				if len(ts) == 0 {
+				t, err := s.TaskInProject(ctx, p.ID, parts[1])
+				if errors.Is(err, ErrNotFound) {
 					add(name, slash, "its task is not in the database")
 					continue
 				}
-				fsc.TaskID, docPath = ts[0].ID, parts[2]
+				if err != nil {
+					return issues, checked, err
+				}
+				fsc.TaskID, docPath = t.ID, parts[2]
 			}
 			if err := file(name, fsc, filepath.Join(dir, rel), slash, docPath); err != nil {
 				return issues, checked, err
@@ -250,8 +299,10 @@ func verifyFile(ctx context.Context, s *Store, sc Scope, path, docPath string) (
 	if err != nil {
 		return true, "", err
 	}
+	// A document saved after the file last changed is an edit made through
+	// iwork (an agent or the panel), which a later import keeps too.
 	sum := sha256.Sum256(disk)
-	if d.SHA != hex.EncodeToString(sum[:]) && d.UpdatedBy == "" {
+	if d.SHA != hex.EncodeToString(sum[:]) && d.UpdatedAt < importStamp(info) {
 		return true, "content differs", nil
 	}
 	return true, "", nil
@@ -316,7 +367,7 @@ func verifyEntries(ctx context.Context, s *Store, p Project, dir string, add fun
 
 func clipText(s string) string {
 	if len(s) > 80 {
-		return s[:80] + "…"
+		return runePrefix(s, 80) + "…"
 	}
 	return s
 }

@@ -188,8 +188,13 @@ iw() {
     IWORK_SERVER_DB="$SB/iwork.db"
     IWORK_SERVER_BIN="${IWORKD_BIN:-$SB/no-iworkd}"
     IWORK_SERVER_AUTOSTART="${WANT_AUTOSTART:-off}"
+    # A service manager only ever as a stub a test names: the real one would
+    # load a service into this machine's login session.
+    IWORK_LAUNCHCTL="${WANT_LAUNCHCTL:-$SB/no-launchctl}"
+    IWORK_SYSTEMCTL="${WANT_SYSTEMCTL:-$SB/no-systemctl}"
     XDG_STATE_HOME="$SB_HOME/.local/state"
     XDG_DATA_HOME="$SB_HOME/.local/share"
+    XDG_CONFIG_HOME="$SB_HOME/.config"
   )
 
   # Only forwarded when a test sets them, so iwork sees its own defaults
@@ -208,6 +213,10 @@ iw() {
   env -u TMUX "${env_args[@]}" "$IWORK_SRC" "$@"
 }
 
+# The suite's own calls to a sandbox server skip ~/.curlrc and any proxy, as
+# iwork's do.
+sbcurl() { curl -q --noproxy '*' "$@"; }
+
 # A project's log, todos and events as the files they used to be, rendered by
 # the sandbox's server. Most assertions predate the server and read these.
 pf() {
@@ -216,7 +225,7 @@ pf() {
   local out="$SB/views/$project/$name"
 
   mkdir -p "${out%/*}"
-  curl -s "$SB_SERVER_URL/api/projects/$project/view/$name" > "$out" 2>/dev/null || : > "$out"
+  sbcurl -s "$SB_SERVER_URL/api/projects/$project/view/$name" > "$out" 2>/dev/null || : > "$out"
   printf '%s\n' "$out"
 }
 
@@ -5212,9 +5221,9 @@ test_a_task_is_a_row_with_an_id_its_folder_carries() {
   assert_ok "naming the task's id" test -n "$id"
   assert_eq "and its project" "myproj" "$(marker_value "$marker" IWORK_PROJECT)"
   assert_eq "whose id the server knows" "$(marker_value "$marker" IWORK_PROJECT_ID)" \
-    "$(curl -s "$SB_SERVER_URL/api/projects/myproj" | cut -f1)"
+    "$(sbcurl -s "$SB_SERVER_URL/api/projects/myproj" | cut -f1)"
 
-  out="$(curl -s "$SB_SERVER_URL/api/tasks/feat-one")"
+  out="$(sbcurl -s "$SB_SERVER_URL/api/tasks/feat-one")"
   assert_eq "the server has the task by name" "$id" "$(printf '%s' "$out" | cut -f2)"
   assert_eq "with this machine's folder for it" "$SB_TASKS/feat-one" "$(printf '%s' "$out" | cut -f8)"
 
@@ -5455,7 +5464,7 @@ test_autostart_starts_this_machines_server() {
   assert_contains "and then does its work" "Created project 'auto'" "$out"
   assert_contains "status sees it" "running" "$(WANT_SERVER_URL="http://127.0.0.1:$port" iw server status 2>&1)"
   WANT_SERVER_URL="http://127.0.0.1:$port" iw server stop >/dev/null 2>&1
-  assert_fails "stop stops it" curl -sf "http://127.0.0.1:$port/api/health"
+  assert_fails "stop stops it" sbcurl -sf "http://127.0.0.1:$port/api/health"
 }
 
 test_completion_never_starts_the_server() {
@@ -5464,7 +5473,7 @@ test_completion_never_starts_the_server() {
   [[ -n "$port" ]] || { printf '    skip (no python3 to pick a port)\n'; return 0; }
   out="$(WANT_SERVER_URL="http://127.0.0.1:$port" WANT_AUTOSTART=on iw --complete-projects "" 2>&1)"
   assert_no_grep_str "completion does not start a server" "starting this machine's server" "$out"
-  assert_fails "and none is running" curl -sf "http://127.0.0.1:$port/api/health"
+  assert_fails "and none is running" sbcurl -sf "http://127.0.0.1:$port/api/health"
 }
 
 test_server_start_leaves_a_running_server_alone() {
@@ -5472,7 +5481,7 @@ test_server_start_leaves_a_running_server_alone() {
   out="$(iw server restart 2>&1)"
   assert_contains "a server that answers is left alone" "already running" "$out"
   assert_no_file "and no pid file claims it" "$SB_HOME/.local/state/iwork/iworkd.pid"
-  assert_ok "and it still answers" curl -sf "$SB_SERVER_URL/api/health"
+  assert_ok "and it still answers" sbcurl -sf "$SB_SERVER_URL/api/health"
 }
 
 test_whoami_and_guide() {
@@ -5492,8 +5501,8 @@ test_cull_and_rm_close_the_task_and_say_why() {
   iw feat/two -r backend -p myproj >/dev/null 2>&1
   iw_in "$SB_PROJECTS/myproj" cull feat-one >/dev/null 2>&1
   iw rm -f feat-two >/dev/null 2>&1
-  assert_contains "a culled task is closed as culled" '"close_reason": "culled"' "$(curl -s "$SB_SERVER_URL/api/tasks/feat-one?format=json")"
-  assert_contains "a removed one as removed" '"close_reason": "removed"' "$(curl -s "$SB_SERVER_URL/api/tasks/feat-two?format=json")"
+  assert_contains "a culled task is closed as culled" '"close_reason": "culled"' "$(sbcurl -s "$SB_SERVER_URL/api/tasks/feat-one?format=json")"
+  assert_contains "a removed one as removed" '"close_reason": "removed"' "$(sbcurl -s "$SB_SERVER_URL/api/tasks/feat-two?format=json")"
 }
 
 test_rm_while_the_server_is_down_frees_the_name() {
@@ -5503,13 +5512,13 @@ test_rm_while_the_server_is_down_frees_the_name() {
   old="$(marker_value "$SB_TASKS/feat-one/.iwork/task" IWORK_TASK_ID)"
   WANT_SERVER_URL=http://127.0.0.1:9 iw rm -f feat-one >/dev/null 2>&1
   assert_no_file "the folder went" "$SB_TASKS/feat-one"
-  assert_eq "though the server still has the task live" "active" "$(curl -s "$SB_SERVER_URL/api/tasks/feat-one" | cut -f3)"
+  assert_eq "though the server still has the task live" "active" "$(sbcurl -s "$SB_SERVER_URL/api/tasks/feat-one" | cut -f3)"
 
   out="$(iw feat/one -r backend -p myproj 2>&1)"
   new="$(marker_value "$SB_TASKS/feat-one/.iwork/task" IWORK_TASK_ID)"
   assert_ok "the name can be used again" test -n "$new"
   assert_ok "as a new task" test "$new" != "$old"
-  assert_contains "the old one is closed as gone" '"close_reason": "gone"' "$(curl -s "$SB_SERVER_URL/api/tasks/$old?format=json")"
+  assert_contains "the old one is closed as gone" '"close_reason": "gone"' "$(sbcurl -s "$SB_SERVER_URL/api/tasks/$old?format=json")"
 }
 
 test_add_repo_with_the_server_down_keeps_the_task() {
@@ -5525,12 +5534,234 @@ test_add_repo_with_the_server_down_keeps_the_task() {
   assert_eq "which keeps its id" "$id" "$(marker_value "$SB_TASKS/feat-one/.iwork/task" IWORK_TASK_ID)"
 }
 
+free_port() {
+  python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])' 2>/dev/null
+}
+
+# A stand-in for launchctl and systemctl: it logs what it was asked and runs a
+# sandbox iworkd on $1's port the way the service would.
+mk_service_stub() {
+  local port="$1"
+
+  cat > "$SB/svcctl" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$SB/svc.log"
+up() {
+  HOME="$SB_HOME" "$IWORKD_BIN" serve --db "$SB/iwork.db" --addr 127.0.0.1:$port \\
+    --state-dir "$SB_HOME/.local/share/iwork" --projects-dir "$SB_PROJECTS" --tasks-dir "$SB_TASKS" \\
+    </dev/null >>"$SB/svc-iworkd.log" 2>&1 &
+  echo \$! > "$SB/svc.pid"
+}
+down() {
+  [[ -s "$SB/svc.pid" ]] || return 0
+  kill "\$(cat "$SB/svc.pid")" 2>/dev/null
+  while kill -0 "\$(cat "$SB/svc.pid")" 2>/dev/null; do sleep 0.1; done
+  rm -f "$SB/svc.pid"
+}
+case "\$*" in
+  bootstrap*|kickstart\ gui*|"--user start"*) [[ -s "$SB/svc.pid" ]] || up ;;
+  "kickstart -k"*|"--user restart"*) down; up ;;
+  bootout*|"--user stop"*) down ;;
+esac
+exit 0
+STUB
+  chmod +x "$SB/svcctl"
+}
+
+stop_service_stub() {
+  [[ -s "$SB/svc.pid" ]] && kill "$(cat "$SB/svc.pid")" 2>/dev/null
+  rm -f "$SB/svc.pid"
+}
+
+test_an_installed_service_runs_the_server() {
+  local port url out manager unit
+  port="$(free_port)"
+  [[ -n "$port" ]] || { printf '    skip (no python3 to pick a port)\n'; return 0; }
+  url="http://127.0.0.1:$port"
+  mk_service_stub "$port"
+
+  for manager in launchd systemd; do
+    : > "$SB/svc.log"
+    if [[ "$manager" == "launchd" ]]; then
+      unit="$SB_HOME/Library/LaunchAgents/is.iwork.iworkd.plist"
+    else
+      unit="$SB_HOME/.config/systemd/user/iworkd.service"
+    fi
+    mkdir -p "${unit%/*}" && : > "$unit"
+
+    out="$(WANT_SERVER_URL="$url" WANT_LAUNCHCTL="$SB/svcctl" WANT_SYSTEMCTL="$SB/svcctl" iw server start 2>&1)"
+    assert_contains "$manager: start asks the service manager" "$manager runs it" "$out"
+    assert_ok "$manager: and it answers" sbcurl -sf "$url/api/health"
+    assert_contains "$manager: status says who runs it" "service: $manager" \
+      "$(WANT_SERVER_URL="$url" iw server status 2>&1)"
+
+    out="$(WANT_SERVER_URL="$url" WANT_LAUNCHCTL="$SB/svcctl" WANT_SYSTEMCTL="$SB/svcctl" iw server restart 2>&1)"
+    assert_contains "$manager: restart goes through it too" "$manager runs it" "$out"
+
+    out="$(WANT_SERVER_URL="$url" WANT_LAUNCHCTL="$SB/svcctl" WANT_SYSTEMCTL="$SB/svcctl" iw server stop 2>&1)"
+    assert_contains "$manager: stop goes through it" "Stopped iworkd ($manager" "$out"
+    assert_fails "$manager: and it is down" sbcurl -sf "$url/api/health"
+
+    out="$(WANT_SERVER_URL="$url" WANT_AUTOSTART=on WANT_LAUNCHCTL="$SB/svcctl" WANT_SYSTEMCTL="$SB/svcctl" iw project new "via-$manager" 2>&1)"
+    assert_contains "$manager: autostart asks it rather than starting its own" "asking $manager to start" "$out"
+    assert_contains "$manager: and the command goes on" "Created project 'via-$manager'" "$out"
+    assert_no_file "$manager: with no second iworkd beside it" "$SB_HOME/.local/state/iwork/iworkd.pid"
+
+    if [[ "$manager" == "launchd" ]]; then
+      assert_grep "launchd: started by bootstrap" "^bootstrap gui/" "$SB/svc.log"
+      assert_grep "launchd: restarted by kickstart -k" "^kickstart -k gui/.*/is.iwork.iworkd" "$SB/svc.log"
+      assert_grep "launchd: stopped by bootout" "^bootout gui/.*/is.iwork.iworkd" "$SB/svc.log"
+    else
+      assert_grep "systemd: started by systemctl" "^--user start iworkd.service" "$SB/svc.log"
+      assert_grep "systemd: restarted" "^--user restart iworkd.service" "$SB/svc.log"
+      assert_grep "systemd: stopped" "^--user stop iworkd.service" "$SB/svc.log"
+    fi
+    stop_service_stub
+    rm -f "$unit"
+  done
+}
+
+test_server_install_hands_iworkd_to_the_service_manager() {
+  local port url out unit
+  port="$(free_port)"
+  [[ -n "$port" ]] || { printf '    skip (no python3 to pick a port)\n'; return 0; }
+  url="http://127.0.0.1:$port"
+  mk_service_stub "$port"
+  case "$(uname -s)" in
+    Darwin) unit="$SB_HOME/Library/LaunchAgents/is.iwork.iworkd.plist" ;;
+    Linux) unit="$SB_HOME/.config/systemd/user/iworkd.service" ;;
+    *) printf '    skip (no launchd or systemd here)\n'; return 0 ;;
+  esac
+
+  out="$(WANT_SERVER_URL="$url" WANT_LAUNCHCTL="$SB/svcctl" WANT_SYSTEMCTL="$SB/svcctl" iw server install 2>&1)"
+  assert_contains "install says what it wrote" "Installed $unit" "$out"
+  assert_file "the unit is in the sandbox's home" "$unit"
+  assert_grep "naming the database" "$SB/iwork.db" "$unit"
+  assert_ok "and the service manager started it" sbcurl -sf "$url/api/health"
+  stop_service_stub
+}
+
+test_concurrent_autostarts_leave_one_server_and_its_pid_file() {
+  local port url pid one two
+  port="$(free_port)"
+  [[ -n "$port" ]] || { printf '    skip (no python3 to pick a port)\n'; return 0; }
+  url="http://127.0.0.1:$port"
+  WANT_SERVER_URL="$url" WANT_AUTOSTART=on iw project new race-one >/dev/null 2>&1 &
+  one=$!
+  WANT_SERVER_URL="$url" WANT_AUTOSTART=on iw project new race-two >/dev/null 2>&1 &
+  two=$!
+  # Not a bare wait: that would wait for the watchdog too.
+  wait "$one" "$two"
+  pid="$(cat "$SB_HOME/.local/state/iwork/iworkd.pid" 2>/dev/null)"
+  assert_ok "one server answers" sbcurl -sf "$url/api/health"
+  assert_ok "and the pid file names a live iworkd" kill -0 "${pid:-0}"
+  WANT_SERVER_URL="$url" iw server stop >/dev/null 2>&1
+  assert_fails "which stop stops" sbcurl -sf "$url/api/health"
+}
+
+test_task_creation_checks_everything_before_creating_a_project() {
+  mk_repo backend
+  sbcurl -sf -o /dev/null -d name=feat-one -d branch=feat/one -d path=/elsewhere/feat-one "$SB_SERVER_URL/api/tasks"
+  local out
+  out="$(iw feat/one -r backend -p brandnew 2>&1)"
+  assert_contains "a live task of that name elsewhere is refused" "already exists" "$out"
+  assert_fails "before the project is created" iw project show brandnew
+
+  git -C "$SB_REPOS/backend" checkout -q main
+  ( cd "$SB_REPOS/backend" && iw park parked -p brandnew ) >/dev/null 2>&1
+  assert_fails "park refuses a base branch before creating one too" iw project show brandnew
+}
+
+test_a_task_id_by_name_is_only_this_folders() {
+  mk_repo backend
+  sbcurl -sf -o /dev/null -d name=feat-x -d branch=feat/x -d path=/elsewhere/feat-x "$SB_SERVER_URL/api/tasks"
+  mkdir -p "$SB_TASKS/feat-x"
+  local out
+  out="$(iw project add myproj feat-x 2>&1)"
+  assert_contains "a folder is not the live task of its name elsewhere" "not registered" "$out"
+}
+
+test_folders_from_before_the_server_name_migrate() {
+  mkdir -p "$SB_PROJECTS/legacy/notes" "$SB_TASKS/feat-old"
+  printf '# Log\n' > "$SB_PROJECTS/legacy/LOG.md"
+  local out
+  out="$(iw_in "$SB_PROJECTS/legacy/notes" todo "x" 2>&1)"
+  assert_contains "a legacy project folder names migrate" "iwork migrate" "$out"
+  out="$(iw_in "$SB_TASKS/feat-old" todo "x" 2>&1)"
+  assert_contains "a task folder with no marker is not migrated yet" "not migrated yet" "$out"
+  assert_contains "and names migrate" "iwork migrate" "$out"
+}
+
+test_a_session_whose_marker_the_server_does_not_know_is_told() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  sed -i.bak 's/^IWORK_TASK_ID=.*/IWORK_TASK_ID=tk-unknown/' "$SB_TASKS/feat-one/.iwork/task"
+  local out
+  out="$(printf '%s' '{"hook_event_name":"SessionStart"}' | WANT_SESSION_ID=s-404 iw_in "$SB_TASKS/feat-one" --hook 2>&1)"
+  assert_contains "it is told the server does not know its task" "task 'feat-one' is not known to the iwork server" "$out"
+  assert_contains "and to tell the operator" "Tell the operator" "$out"
+}
+
+test_finders_files_are_not_strays() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  : > "$SB_TASKS/feat-one/.DS_Store"
+  local out
+  out="$(printf '{"hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{"file_path":"%s"}}' "$SB_TASKS/feat-one/.DS_Store" |
+    WANT_SESSION_ID=s-1 iw_in "$SB_TASKS/feat-one" --hook 2>&1)"
+  assert_eq "a .DS_Store is not pointed out" "" "$out"
+  commit_in_task feat-one backend push
+  iw cull --all -p myproj >/dev/null 2>&1
+  assert_no_file "nor does it keep a task from cull" "$SB_TASKS/feat-one"
+}
+
+test_migrate_takes_repo_groups_out_of_the_config_file() {
+  mk_repo backend
+  printf 'IWORK_REPO_GROUP_STACK="backend"\n' >> "$SB/config"
+  iw migrate >/dev/null 2>&1
+  assert_contains "the group is in the server" "@stack" "$(iw config group list 2>&1)"
+  assert_no_grep "and no longer in the config file" "IWORK_REPO_GROUP_STACK" "$SB/config"
+
+  printf 'IWORK_REPO_GROUP_STACK="backend"\n' >> "$SB/config"
+  iw config group rm stack >/dev/null 2>&1
+  assert_no_grep "rm takes a leftover copy out of the file too" "IWORK_REPO_GROUP_STACK" "$SB/config"
+  assert_no_grep_str "so it is gone" "@stack" "$(iw config group list 2>&1)"
+}
+
+test_migrate_with_two_projects_leaves_project_less_tasks_alone() {
+  mk_repo backend
+  local name
+  for name in alpha beta; do
+    mkdir -p "$SB_PROJECTS/$name"
+    printf '# Log — %s\n' "$name" > "$SB_PROJECTS/$name/LOG.md"
+  done
+  printf 'my own notes for the master\n' > "$SB_PROJECTS/alpha/CLAUDE.md"
+  git -C "$SB_REPOS/backend" worktree add -q -b feat/solo "$SB_TASKS/feat-solo/backend" 2>/dev/null
+  printf 'scratch\n' > "$SB_TASKS/feat-solo/notes.md"
+
+  iw migrate -p alpha -p beta >/dev/null 2>&1
+  assert_file "a task outside both projects keeps its files" "$SB_TASKS/feat-solo/notes.md"
+  assert_grep "a hand-written CLAUDE.md in a project folder stays" "my own notes for the master" "$SB_PROJECTS/alpha/CLAUDE.md"
+  assert_grep "and gains the server's block" "<!-- iwork:context -->" "$SB_PROJECTS/alpha/CLAUDE.md"
+}
+
 # --- runner -------------------------------------------------------------------
 
 echo "iwork tests  ($IWORK_SRC)"
 echo ""
 
-trap 'stop_watchdog; [[ -n "$IWORKD_DIR" ]] && rm -rf "$IWORKD_DIR"' EXIT
+# An interrupted run leaves no sandbox server or tmux server behind.
+cleanup_on_exit() {
+  stop_watchdog
+  if [[ -n "$SB" ]]; then
+    stop_autostarted_iworkd
+    stop_iworkd
+    tmux_kill_server
+  fi
+  [[ -n "$IWORKD_DIR" ]] && rm -rf "$IWORKD_DIR"
+  return 0
+}
+trap cleanup_on_exit EXIT
 start_watchdog
 
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
