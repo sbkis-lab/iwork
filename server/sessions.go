@@ -28,6 +28,10 @@ type Session struct {
 	// Unknown: the session's machine has stopped reporting, so whether the
 	// agent is still running cannot be said from here.
 	Unknown bool `json:"unknown"`
+	// Effective is the state as the panel shows it (see Server.effective);
+	// Background says what still runs when that is "background".
+	Effective  string `json:"effective_state,omitempty"`
+	Background string `json:"background,omitempty"`
 }
 
 func pidAlive(pid int) bool {
@@ -236,18 +240,14 @@ func (s *Store) LiveSessions(ctx context.Context, f SessionFilter) ([]Session, e
 	return out, rows.Err()
 }
 
+// combineState is the state of a task or project with these sessions: the
+// most pressing of theirs.
 func combineState(ss []Session) string {
+	rank := map[string]int{"waiting": 4, "working": 3, "background": 2, "idle": 1}
 	state := ""
 	for _, x := range ss {
-		switch x.State {
-		case "waiting":
-			return "waiting"
-		case "working":
-			state = "working"
-		case "idle":
-			if state == "" {
-				state = "idle"
-			}
+		if rank[x.State] > rank[state] {
+			state = x.State
 		}
 	}
 	return state
