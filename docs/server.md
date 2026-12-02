@@ -112,14 +112,15 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   and `/api/health` and `iwork pr sync` say why. With several machines on one
   database each syncs its own account; a PR is one row, written whole.
 - **In the panel.** A task's PRs head its sidebar and a project's are listed
-  in its own, each with its state, checks and review. Now has a band of PRs
+  in its own, each with its state, checks and review. Now's inbox has the PRs
   needing attention: checks failing, changes requested, approved but not
-  merged, or open two days without a review. Todos carry their kind, which
+  merged, or open two days without a review. The PRs page lists those, then
+  every open PR under the live task that links it and that task's project. Todos carry their kind, which
   one click sets, and a gated todo shows what it waits for first: dimmed
   while waiting, highlighted once ready, with "it happened" for a manual
-  gate. Ready follow-ups have a band beside Needs you; a project keeps its
-  waiting todos in "Waiting on something", grouped by gate. Open `decide`
-  todos are in Needs you.
+  gate. Ready follow-ups are in Now's inbox; a project keeps its waiting
+  todos in "Waiting on something", grouped by gate. Open `decide` todos are
+  one line of the inbox that opens in place.
 - **Branches.** `task_branches` keeps every branch a task has had, per repo
   (named without its owner, in lower case): the CLI reports each repo's branch
   when it creates a task or adds a repo, and every sync interval (whether or
@@ -154,8 +155,29 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
 
 ## The panel
 
-- **Overview.** Agents waiting for you, every project (with the machines its
-  work is on), tasks outside any project, the machines, and recent activity.
+- **Sidebar.** On every page: Now, the work queue, pull requests, todos and
+  search, then every project and every live task outside a project. Whatever
+  waits on the operator (agents waiting, ready follow-ups, open decide todos)
+  comes first, then the most recently active; a badge counts it. A project
+  opens to its master and live tasks, and remembers that in the browser.
+  Projects with nothing live and nothing done in two weeks, and older tasks,
+  fold into one line each. It refreshes itself on every change. Below
+  1100px it is a rail of initials; on a phone it hides behind a menu button.
+- **Jumping.** Cmd-K (Ctrl-K) opens a switcher over projects, tasks, PRs
+  (`repo#N` or title) and open todos (handle or text). N goes to the next
+  thing waiting on the operator (agents waiting longest first, then ready
+  follow-ups, then decide todos), G then P to the page's project.
+- **Now.** Counters that filter one inbox: agents waiting, PRs needing
+  attention, ready follow-ups, tools that need fixing and one line for the
+  decide todos, the longest wait first, failing tools and failing checks on
+  top. Beside it the projects and tasks active in the last two days. Below,
+  the work queue, the agents running, and decisions, todos, activity and
+  revised entries as tabs.
+- **Background work.** A session that ended its turn while subagents it
+  started still run is shown as `background`, not waiting: it resumes when
+  they report. Once none runs (done, failed, or silent for ten minutes) it is
+  waiting again. `GET /api/sessions` keeps `state` as the hooks set it and
+  adds `effective_state` and `background`.
 - **Project.** Its live tasks with state, machine, branch and repos. Open todos
   with done and drop. The log, with filters, and a form to record. Handoffs,
   documents, agents, past tasks, and the master's Claude memory.
@@ -180,7 +202,7 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   200 calls, in the database, so every machine's panel sees every machine's
   tools. The top bar has a chip per tool with the time since it last worked;
   `/tools` has the details and the recent calls. A failing tool, or one not
-  set up that something would fix, is in Needs you.
+  set up that something would fix, is in Now's inbox.
 - **Also:** todos across projects, search (full text, ignoring accents), Claude
   memories (read-only), templates, and a form that starts a task on this
   machine (`--allow-spawn`, which `iwork server start` sets).
@@ -330,6 +352,7 @@ writes.
 | `GET /api/docs`, `GET`, `PUT`, `DELETE /api/doc?path=` | documents; `tasks/<task>/…` addresses a task's own within a project. `PUT` takes the document as the raw body, `kind=` optional; a form body gets 415 |
 | `GET /api/context` | what an agent starts from |
 | `GET /api/search?q=` | full text; `only_task`, `all`, `source` |
+| `GET /api/switch?q=` | the panel's switcher: pages, projects, tasks, PRs and open todos matching `q`, as JSON |
 | `GET`, `POST /api/sessions`, `POST /api/sessions/{id}/{end\|state}` | agent sessions |
 | `GET`, `PUT`, `DELETE /api/templates/{name}`, `GET /api/render/{name}` | templates; one rendered for a task or project |
 | `GET`, `PUT`, `DELETE /api/repo-groups/{name}` | `@groups`, shared by every machine |

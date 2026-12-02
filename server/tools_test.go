@@ -176,11 +176,11 @@ func TestToolsOverTheAPIAndInThePanel(t *testing.T) {
 		t.Fatalf("/tools: %s", page)
 	}
 	_, now := c.do("GET", "/", nil, nil)
-	if !strings.Contains(now, `class="row tn"`) || !strings.Contains(now, "failing for") {
+	if !strings.Contains(now, `class="ib-row k-tool"`) || !strings.Contains(now, "failing for") {
 		t.Fatal("a failing tool is not in Needs you")
 	}
 	_ = s.RecordToolRun(ctx, ToolRun{Tool: "gh", Op: "search PRs"})
-	if _, now := c.do("GET", "/", nil, nil); strings.Contains(now, `class="row tn"`) {
+	if _, now := c.do("GET", "/", nil, nil); strings.Contains(now, `class="ib-row k-tool"`) {
 		t.Fatal("a tool that works again still needs you")
 	}
 }

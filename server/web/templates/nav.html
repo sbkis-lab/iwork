@@ -1,0 +1,40 @@
+{{define "nav"}}<div class="grp">
+  <a class="si{{if eq .Path "/"}} on{{end}}" href="/" title="Now">{{template "ico" "now"}}<span class="nm">Now</span>{{with .NowCount}}<span class="nb" title="{{.}} waiting on you">{{.}}</span>{{end}}</a>
+  <a class="si" href="/#queue" title="Work queue">{{template "ico" "queue"}}<span class="nm">Work queue</span><span class="ct">{{.Queue}}</span></a>
+  <a class="si{{if eq .Path "/prs"}} on{{end}}" href="/prs" title="Pull requests">{{template "ico" "pr"}}<span class="nm">Pull requests</span>{{with .PRs}}<span class="nb" title="{{.}} need attention">{{.}}</span>{{end}}</a>
+  <a class="si{{if eq .Path "/todos"}} on{{end}}" href="/todos" title="Todos">{{template "ico" "todo"}}<span class="nm">Todos</span><span class="ct">{{.Todos}}</span></a>
+  <a class="si{{if eq .Path "/search"}} on{{end}}" href="/search" title="Search">{{template "ico" "search"}}<span class="nm">Search</span></a>
+  {{if .Spawn}}<a class="si{{if eq .Path "/new"}} on{{end}}" href="/new" title="New task">{{template "ico" "new"}}<span class="nm">New task</span></a>{{end}}
+</div>
+<div class="grp">
+  <div class="lbl"><span class="nm">Projects</span><details class="np" id="nav-newproject"><summary title="New project" aria-label="New project">+</summary><form method="post" action="/projects"><input name="name" placeholder="new-project" pattern="[A-Za-z0-9][A-Za-z0-9._-]*" required aria-label="New project"><button class="mini">Create</button></form></details></div>
+  {{range .Projects}}{{template "navproject" .}}{{else}}<p class="si more">No projects yet.</p>{{end}}
+  {{with .Quiet}}<details class="fold" id="nav-quiet"{{if $.QuietOpen}} open{{end}}><summary class="si more" title="No live task and nothing done in two weeks"><span class="nm">{{len .}} quiet project{{if ne (len .) 1}}s{{end}}</span></summary>{{range .}}{{template "navproject" .}}{{end}}</details>{{end}}
+</div>
+{{if or .Loose .Older}}<div class="grp">
+  <div class="lbl"><span class="nm">Tasks</span><span class="nm">outside projects</span></div>
+  {{range .Loose}}{{template "navtask" .}}{{end}}
+  {{with .Older}}<details class="fold" id="nav-older"{{if $.OlderOpen}} open{{end}}><summary class="si more"><span class="nm">{{len .}} older task{{if ne (len .) 1}}s{{end}}</span></summary>{{range .}}{{template "navtask" .}}{{end}}</details>{{end}}
+</div>{{end}}
+<div class="grp minor">
+  {{if .Memories}}<a class="si{{if eq .Path "/memories"}} on{{end}}" href="/memories" title="Memories">{{template "ico" "memory"}}<span class="nm">Memories</span></a>{{end}}
+  <a class="si{{if eq .Path "/templates"}} on{{end}}" href="/templates" title="Templates">{{template "ico" "template"}}<span class="nm">Templates</span></a>
+  <a class="si{{if eq .Path "/tools"}} on{{end}}" href="/tools" title="Tools">{{template "ico" "tools"}}<span class="nm">Tools</span></a>
+</div>{{end}}
+
+{{define "navproject"}}<div class="np-item{{if .Open}} open{{end}}" data-p="{{.ID}}"{{if .Current}} data-cur{{end}}>
+  <div class="si{{if .Here}} on{{else if .Current}} cur{{end}}">{{if .Tasks}}<button type="button" class="caret" aria-expanded="{{if .Open}}true{{else}}false{{end}}" aria-label="Show the tasks of {{.Name}}" title="Show its tasks"></button>{{else}}<span class="caret none"></span>{{end}}<a href="{{.URL}}" title="{{.Name}}{{with .Needs}}: {{.}} waiting on you{{end}}">{{template "dot" .State}}<span class="ini">{{initials .Name}}</span><span class="nm">{{.Name}}</span></a>{{with .Needs}}<span class="nb">{{.}}</span>{{else}}{{with .Live}}<span class="ct" title="{{.}} live tasks">{{.}}</span>{{end}}{{end}}</div>
+  {{if .Tasks}}<div class="kids">{{range .Shown}}<a class="si sub{{if .Current}} on{{end}}" href="{{.URL}}" title="{{.Name}}{{with .State}}: {{.}}{{end}}">{{template "dot" .State}}<span class="nm">{{.Name}}</span>{{with .Needs}}<span class="nb">{{.}}</span>{{end}}</a>{{end}}{{with .More}}<a class="si sub more" href="{{$.URL}}"><span class="nm">+ {{.}} more</span></a>{{end}}</div>{{end}}
+</div>{{end}}
+
+{{define "navtask"}}<a class="si{{if .Current}} on{{end}}" href="{{.URL}}" title="{{.Name}}{{with .State}}: {{.}}{{end}}">{{template "dot" .State}}<span class="ini">{{initials .Name}}</span><span class="nm">{{.Name}}</span>{{with .Needs}}<span class="nb">{{.}}</span>{{end}}</a>{{end}}
+
+{{define "dot"}}<span class="dot d-{{or . "none"}}" title="{{or . "no agent running"}}"></span>{{end}}
+
+{{define "nextbtn"}}{{with .}}<a class="nextw" id="next-waiting" href="{{.URL}}" title="Next waiting on you: {{.Label}} ({{.What}}). Key N">Next waiting: <b>{{.Label}}</b> <kbd>N</kbd></a>{{else}}<span class="nextw none" title="Nothing else is waiting on you">Nothing else waiting</span>{{end}}{{end}}
+
+{{define "prchip"}}<a class="prc pc-{{prTone .}}" href="{{prURL .}}" target="_blank" rel="noopener noreferrer" title="{{.Repo}}#{{.Number}}: {{.Summary}}{{with .Title}} · {{.}}{{end}}">{{repoShort .Repo}}#{{.Number}}{{if eq .State "merged"}} merged{{else if eq .State "closed"}} closed{{else if .Draft}} draft{{end}}</a>{{end}}
+
+{{define "prattn"}}<li>{{template "prref" .PullRequest}} <span class="why w-{{.Level}}">{{.Why}}</span> <span class="prtitle" title="{{.Title}}">{{.Title}}</span>{{if .TaskName}}<a class="chip" href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{end}}</li>{{end}}
+
+{{define "ico"}}<svg class="ico" viewBox="0 0 16 16" aria-hidden="true">{{if eq . "now"}}<path d="M2 9.5h3.2l1 2h3.6l1-2H14M3.5 3h9l1.5 6.5V13h-11V9.5z"/>{{else if eq . "queue"}}<path d="M3 4h10M3 8h10M3 12h6"/>{{else if eq . "pr"}}<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="12.5" r="1.5"/><path d="M4.5 5v6M11.5 11V7.5A2.5 2.5 0 0 0 9 5H7"/>{{else if eq . "todo"}}<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.2 8.2l1.9 1.9 3.7-3.9"/>{{else if eq . "search"}}<circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2L14 14"/>{{else if eq . "new"}}<path d="M8 3v10M3 8h10"/>{{else if eq . "memory"}}<path d="M4 2.5h8v11l-4-2.8-4 2.8z"/>{{else if eq . "template"}}<path d="M4 2.5h5.5L12.5 5.5v8H4zM9.5 2.5v3h3"/>{{else if eq . "tools"}}<path d="M3 5h10M3 11h10"/><circle cx="6" cy="5" r="1.6"/><circle cx="10" cy="11" r="1.6"/>{{else if eq . "menu"}}<path d="M2.5 4h11M2.5 8h11M2.5 12h11"/>{{end}}</svg>{{end}}

@@ -1,0 +1,18 @@
+{{define "content"}}
+<div class="page-head">
+  <div class="title-line"><h1>Pull requests</h1><span class="muted small">{{.Open}} open{{with .Sync}}{{if .On}}{{with .LastSuccess}} · synced {{ago .}}{{end}}{{else}} · sync off{{with .Reason}}: {{.}}{{end}}{{end}}{{end}}</span></div>
+</div>
+
+<section class="panel attention" id="attention">
+  <div class="head"><h2>Needing attention <span class="count">{{len .Attention}}</span></h2><span class="muted small">checks failing, changes requested, approved but not merged, or two days without a review</span></div>
+  {{if .Attention}}<ul class="prs">{{range .Attention}}{{template "prattn" .}}{{end}}</ul>{{else}}<p class="quiet-line">No PR needs you.</p>{{end}}
+</section>
+
+<div class="prgroups">
+{{range .Groups}}<section class="panel">
+  <div class="head"><h2>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}} <span class="count">{{.Count}}</span></h2>{{with .Kind}}<span class="muted small">{{.}}</span>{{end}}</div>
+  {{range .Tasks}}{{if .Name}}<h3>{{template "dot" .State}} <a href="{{.URL}}">{{.Name}}</a></h3>{{end}}
+  <ul class="prs">{{range .PRs}}<li>{{template "prref" .}} {{template "prstate" .}} <span class="prtitle" title="{{.Title}}">{{.Title}}</span></li>{{end}}</ul>{{end}}
+</section>{{else}}<p class="quiet-line">No open pull request.</p>{{end}}
+</div>
+{{end}}

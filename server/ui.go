@@ -30,8 +30,8 @@ var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 var pages = map[string]*template.Template{}
 
 func init() {
-	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools"} {
-		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/"+page+".html"))
+	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs"} {
+		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/nav.html", "web/templates/"+page+".html"))
 	}
 }
 
@@ -69,9 +69,18 @@ var templateFuncs = template.FuncMap{
 	"prReview": func(r string) string {
 		return map[string]string{"approved": "approved", "changes_requested": "changes requested", "review_required": "review required"}[r]
 	},
-	"since":   since,
-	"toolAge": toolAge,
-	"millis":  millis,
+	"since":  since,
+	"plural": plural,
+	"title": func(s string) string {
+		if s == "" {
+			return s
+		}
+		return strings.ToUpper(s[:1]) + s[1:]
+	},
+	"initials": initials,
+	"prTone":   prTone,
+	"toolAge":  toolAge,
+	"millis":   millis,
 	"docURL": func(d Document) string {
 		v := url.Values{"path": {d.Path}}
 		if d.TaskID != "" {
@@ -185,6 +194,38 @@ func gateDone(g *TodoGate) string {
 	return gateLeadRe.ReplaceAllString(g.Text, "") + ": done"
 }
 
+// initials are a name's first letters, at most two, for the sidebar's narrow
+// rail: "entitlements-billing" is "EB".
+func initials(name string) string {
+	var out []rune
+	for _, w := range strings.FieldsFunc(name, func(r rune) bool { return r == '-' || r == '_' || r == '.' || r == ' ' || r == '/' }) {
+		out = append(out, []rune(strings.ToUpper(w))[0])
+		if len(out) == 2 {
+			break
+		}
+	}
+	return string(out)
+}
+
+// prTone is the colour of a PR's chip: failing, ready, waiting, merged or closed.
+func prTone(p PullRequest) string {
+	switch {
+	case p.State == "merged":
+		return "merged"
+	case p.State == "closed":
+		return "closed"
+	case p.SyncedAt == "":
+		return "unknown"
+	case p.Checks == "failure" || p.Review == "changes_requested":
+		return "bad"
+	case p.Draft:
+		return "draft"
+	case p.Review == "approved" || p.Checks == "success":
+		return "ok"
+	}
+	return "wait"
+}
+
 func prURL(p PullRequest) string {
 	if p.URL != "" {
 		return p.URL
@@ -292,8 +333,27 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, page string, dat
 	s.renderStatus(w, r, http.StatusOK, page, data)
 }
 
+// mainOnly is the live refresh of a page's main section, which needs no sidebar.
+func mainOnly(r *http.Request) bool {
+	return r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-Target") == "main"
+}
+
 func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, status int, page string, data pageData) {
 	data["Self"] = r.URL.RequestURI()
+	if !mainOnly(r) {
+		b, _ := data["board"].(*board)
+		if b == nil {
+			b, _ = s.board(r.Context())
+		}
+		if b != nil {
+			project, _ := data["Project"].(string)
+			task := ""
+			if t, ok := data["T"].(Task); ok {
+				task = t.ID
+			}
+			data["Nav"] = s.navFor(b, r.URL.Path, project, task)
+		}
+	}
 	data["Spawn"] = s.config.AllowSpawn && s.config.IworkBin != ""
 	data["Memories"] = s.config.ClaudeDir != ""
 	if me, err := s.store.Server(r.Context(), s.store.Self); err == nil {
@@ -413,6 +473,10 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("POST /new", s.uiSpawn)
 	m.HandleFunc("GET /tools", s.uiTools)
 	m.HandleFunc("GET /tools/chips", s.uiToolChips)
+	m.HandleFunc("GET /nav", s.uiNav)
+	m.HandleFunc("GET /next", s.uiNext)
+	m.HandleFunc("GET /prs", s.uiPRs)
+	m.HandleFunc("GET /api/switch", s.apiSwitch)
 }
 
 func (s *Server) uiTools(w http.ResponseWriter, r *http.Request) {
@@ -450,7 +514,7 @@ type ProjectSummary struct {
 }
 
 func (s *Server) projectSummary(r *http.Request, p Project) (ProjectSummary, error) {
-	sessions, err := s.store.LiveSessions(r.Context(), SessionFilter{ProjectID: p.ID})
+	sessions, err := s.liveSessions(r.Context(), SessionFilter{ProjectID: p.ID})
 	if err != nil {
 		return ProjectSummary{Project: p}, err
 	}
@@ -534,7 +598,7 @@ func (s *Server) waitingAndWorking(ctx context.Context, ss []Session) (waiting, 
 		switch x.State {
 		case "waiting":
 			w = append(w, x)
-		case "working":
+		case "working", "background":
 			k = append(k, x)
 		default:
 			idle++
@@ -549,49 +613,29 @@ func (s *Server) waitingAndWorking(ctx context.Context, ss []Session) (waiting, 
 
 func (s *Server) uiOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	projects, err := s.store.Projects(ctx, false)
+	b, err := s.board(ctx)
 	if err != nil {
 		s.uiError(w, r, 500, err.Error())
 		return
 	}
-	sessions, err := s.store.LiveSessions(ctx, SessionFilter{})
-	if err != nil {
-		s.uiError(w, r, 500, err.Error())
-		return
+	waiting, working, idle := s.waitingAndWorking(ctx, b.Sessions)
+	cards, span, more := s.activeWork(ctx, b)
+	decisions, _ := s.store.Log(ctx, LogFilter{Kind: "decision", Limit: 12})
+	todos, _ := s.store.LatestTodos(ctx, 12)
+	activity, _ := s.store.Log(ctx, LogFilter{Limit: 15})
+	tab := r.URL.Query().Get("tab")
+	if r.URL.Query().Get("revised") == "1" {
+		tab = "revised"
 	}
-	byProject := map[string][]Session{}
-	for _, x := range sessions {
-		byProject[x.ProjectID] = append(byProject[x.ProjectID], x)
+	switch tab {
+	case "todos", "activity", "revised":
+	default:
+		tab = "decisions"
 	}
-	var sums []ProjectSummary
-	for _, p := range projects {
-		sum, err := s.summarize(ctx, p, byProject[p.ID])
-		if err != nil {
-			s.uiError(w, r, 500, err.Error())
-			return
-		}
-		sums = append(sums, sum)
-	}
-	sort.SliceStable(sums, func(i, j int) bool {
-		if (sums[i].Waiting > 0) != (sums[j].Waiting > 0) {
-			return sums[i].Waiting > 0
-		}
-		return sums[i].LastAt > sums[j].LastAt
-	})
-	waiting, working, idle := s.waitingAndWorking(ctx, sessions)
-	loose, _ := s.store.Tasks(ctx, TaskFilter{NoProject: true, Status: "active"})
-	revised := r.URL.Query().Get("revised") == "1"
-	decisions, _ := s.store.Log(ctx, LogFilter{Kind: "decision", Limit: 15, Status: logStatus(revised)})
-	todos, _ := s.store.LatestTodos(ctx, 15)
-	queued, _ := s.store.Queue(ctx, QueueFilter{})
-	decide := s.decideTodos(ctx, "")
-	ready, _ := s.store.ReadyFollowUps(ctx, "", "")
-	tools, _ := s.store.ToolStatuses(ctx, "")
-	needTools := toolsNeedingYou(tools)
-	s.render(w, r, "overview", pageData{"Title": "Now", "Projects": sums, "Waiting": waiting, "Working": working, "Idle": idle,
-		"Loose": loose, "Decisions": decisions, "Revised": revised, "Todos": todos, "Queue": queueGroups(queued), "QueueCount": len(queued),
-		"Decide": decide, "Ready": ready, "AllTools": tools, "NeedTools": needTools, "NeedsCount": len(waiting) + len(decide) + len(needTools),
-		"Attention": s.prsNeedingAttention(ctx)})
+	s.render(w, r, "overview", pageData{"Title": "Now", "board": b, "Inbox": s.inbox(ctx, b, waiting), "Waiting": waiting, "Working": working, "Idle": idle,
+		"Active": cards, "ActiveSpan": span, "ActiveMore": more, "Decisions": decisions, "Todos": todos, "Activity": activity,
+		"Revised": s.revisedEntries(ctx, 12), "Tab": tab, "Decide": b.Decide, "Ready": b.Ready, "Attention": b.Attention,
+		"AllTools": b.Tools, "NeedTools": b.NeedTools, "Queue": queueGroups(b.Queue), "QueueCount": len(b.Queue), "QueueProjects": b.All, "Poll": "60s"})
 }
 
 // decideTodos are the open decide todos, a project's or every one, that are
@@ -812,8 +856,9 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	memSlug, memFiles := s.projectMemory(sum.Workspaces)
+	b, _ := s.board(ctx)
 	s.render(w, r, "project", pageData{
-		"Title": p.Name, "Project": p.ID, "P": p, "Summary": sum, "Log": entries, "Older": older, "Filter": f, "TaskFilter": q.Get("task"),
+		"Title": p.Name, "Project": p.ID, "P": p, "Here": "/p/" + p.ID, "board": b, "Next": nextFrom(b, "/p/"+p.ID), "Summary": sum, "Log": entries, "Older": older, "Filter": f, "TaskFilter": q.Get("task"),
 		"Decisions": decisions, "Revised": revised, "Queue": queue, "QueueCount": queued, "Unqueued": unqueued, "Todos": topTodos, "TodoCount": len(todos), "Waiting": waiting, "Working": working,
 		"Handoffs": handoffs, "Handoff": handoff, "DocGroups": groupDocs(notes), "LiveTasks": live, "PastTasks": past,
 		"Tiles": s.tiles(ctx, sum), "LogOpen": f.Kind != "" || f.Query != "" || f.TaskID != "" || before > 0,
@@ -833,6 +878,12 @@ func projectPRRows(st *Store, ctx context.Context, projectID string) ([]PullRequ
 	if err != nil {
 		return nil, 0
 	}
+	return recentPRs(prs, projectPRsShown)
+}
+
+// recentPRs are the open PRs, then those merged or closed in the last few
+// days, newest first, at most limit; and how many are left out.
+func recentPRs(prs []PullRequest, limit int) ([]PullRequest, int) {
 	recent := time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339)
 	var open, done []PullRequest
 	seen := map[string]bool{}
@@ -851,9 +902,9 @@ func projectPRRows(st *Store, ctx context.Context, projectID string) ([]PullRequ
 	}
 	rows := append(open, done...)
 	more := len(seen) - len(rows)
-	if len(rows) > projectPRsShown {
-		more += len(rows) - projectPRsShown
-		rows = rows[:projectPRsShown]
+	if len(rows) > limit {
+		more += len(rows) - limit
+		rows = rows[:limit]
 	}
 	return rows, more
 }
@@ -1201,7 +1252,7 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 	entries, _ := s.store.Log(ctx, LogFilter{TaskID: t.ID, Limit: 200, Status: "all"})
 	todos, _ := s.store.Todos(ctx, TodoFilter{TaskID: t.ID})
 	docs, _ := s.store.Docs(ctx, DocFilter{ProjectID: t.ProjectID, TaskID: t.ID})
-	sessions, _ := s.store.LiveSessions(ctx, SessionFilter{TaskID: t.ID})
+	sessions, _ := s.liveSessions(ctx, SessionFilter{TaskID: t.ID})
 	var tiles []tile
 	for _, x := range sessions {
 		tiles = append(tiles, s.newTile(ctx, x, shownBranch(t)))
@@ -1227,8 +1278,18 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 	prs, _ := s.store.TaskPRs(ctx, t.ID)
 	branches, _ := s.store.TaskBranches(ctx, t.ID)
 	repos, otherPRs := repoCards(t, branches, prs)
+	b, _ := s.board(ctx)
+	var siblings []unit
+	if p, ok := b.project(t.ProjectID); ok {
+		for _, k := range p.Tasks {
+			k.Current = k.Kind == "task" && k.ID == t.ID
+			siblings = append(siblings, k)
+		}
+	}
+	strip, more := siblingStrip(siblings, siblingsShown)
 	s.render(w, r, "task", pageData{
-		"Title": t.Name, "Project": t.ProjectID, "T": t, "Events": events, "Repos": repos, "OtherPRs": otherPRs, "Log": entries, "Todos": todos, "Docs": docs,
+		"Title": t.Name, "Project": t.ProjectID, "T": t, "Here": "/t/" + t.ID, "board": b, "Next": nextFrom(b, "/t/"+t.ID),
+		"Siblings": strip, "SibMore": more, "AllSiblings": siblings, "Events": events, "Repos": repos, "OtherPRs": otherPRs, "Log": entries, "Todos": todos, "Docs": docs,
 		"Sessions": sessions, "Tiles": tiles, "Agents": agents, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body),
 		"MemorySlug": slug, "MemoryFiles": files,
 	})

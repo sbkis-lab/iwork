@@ -10,6 +10,7 @@
   <div class="head-meta">
     <a href="/doc?project={{$p.ID}}&path=PROJECT.md">PROJECT.md</a>
     {{if .Spawn}}<a class="button mini" href="/new?project={{query $p.Name}}">New task</a>{{end}}
+    {{template "nextbtn" .Next}}
   </div>
 </div>
 

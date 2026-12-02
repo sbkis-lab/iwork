@@ -8,26 +8,30 @@
 <script src="/static/htmx.min.js"></script>
 <script src="/static/app.js" defer></script>
 </head>
-<body data-project="{{with .Project}}{{.}}{{end}}">
+<body data-project="{{with .Project}}{{.}}{{end}}" data-here="{{with .Here}}{{.}}{{end}}">
 <header class="top">
+  <button type="button" class="menu" id="menu" aria-label="Show navigation" aria-controls="side" aria-expanded="false">{{template "ico" "menu"}}</button>
   <a class="brand" href="/">iwork</a>
-  <nav>
-    <a href="/">Now</a>
-    <a href="/todos">Todos</a>
-    <a href="/search">Search</a>
-    {{if .Memories}}<a href="/memories">Memories</a>{{end}}
-    <a href="/templates">Templates</a>
-    {{if .Spawn}}<a href="/new{{with .Project}}?project={{query .}}{{end}}">New task</a>{{end}}
-  </nav>
-  <form class="quicksearch" action="/search"><input name="q" placeholder="Search everything" aria-label="Search"></form>
+  <button type="button" class="jump" id="jump" aria-haspopup="dialog" title="Jump to a project, task, PR or todo">{{template "ico" "search"}}<span class="jl">Jump to project, task, PR…</span><kbd>⌘K</kbd></button>
+  <span class="grow"></span>
   {{if multi}}{{with .Me}}<span class="machine" title="This panel's machine">{{.Name}}</span>{{end}}{{end}}
   <span id="tools" class="tools" hx-get="/tools/chips" hx-trigger="iwork:changed from:body throttle:2s, every 15s" hx-swap="innerHTML">{{template "toolchips" .Tools}}</span>
   <span id="live" class="live" title="Live updates">offline</span>
 </header>
 {{with .Flash}}<div class="flash" role="status"><span>{{.}}</span><button type="button" class="mini quiet flash-x">dismiss</button></div>{{end}}
+<div class="shell">
+<nav id="side" class="side" aria-label="Projects and tasks"{{with .Nav}} hx-get="/nav?{{.Refresh}}" hx-trigger="iwork:any from:body throttle:1500ms, every 60s" hx-swap="innerHTML"{{end}}>{{with .Nav}}{{template "nav" .}}{{end}}</nav>
 <main id="main"{{if .Live}} hx-get="{{.Self}}" hx-trigger="iwork:changed from:body throttle:750ms{{with .Poll}}, every {{.}}{{end}}" hx-select="#main" hx-swap="outerHTML" hx-disinherit="*"{{end}}>
 {{template "content" .}}
 </main>
+</div>
+<div id="switcher" class="switcher" hidden>
+  <div class="sw-box" role="dialog" aria-modal="true" aria-label="Jump to">
+    <input id="sw-q" type="text" placeholder="Jump to a project, task, PR or todo" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="sw-list" aria-autocomplete="list">
+    <ul id="sw-list" role="listbox" aria-label="Matches"></ul>
+    <div class="sw-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> go</span><span><kbd>Esc</kbd> close</span><span><kbd>N</kbd> next waiting</span><span><kbd>G</kbd> <kbd>P</kbd> project</span></div>
+  </div>
+</div>
 <div id="selbar" class="selbar" role="region" aria-label="Selection" hidden>
   <span class="n"></span>
   <span class="g" data-g="todo">
@@ -49,13 +53,13 @@
 </body>
 </html>{{end}}
 
-{{define "state"}}{{if eq . "waiting"}}<span class="badge waiting" title="Waiting for you">waiting</span>{{else if eq . "working"}}<span class="badge working">working</span>{{else if eq . "idle"}}<span class="badge idle">idle</span>{{end}}{{end}}
+{{define "state"}}{{if eq . "waiting"}}<span class="badge waiting" title="Waiting for you">waiting</span>{{else if eq . "working"}}<span class="badge working">working</span>{{else if eq . "background"}}<span class="badge background" title="Its turn ended while background work it started still runs; it resumes when that reports">background</span>{{else if eq . "idle"}}<span class="badge idle">idle</span>{{end}}{{end}}
 
 {{define "agenthead"}}<colgroup><col class="w-state"><col class="w-task"><col class="w-proj"><col>{{if multi}}<col class="w-mach">{{end}}<col class="w-dur"></colgroup>{{end}}
 
 {{define "agent"}}<tr>
   <td>{{template "state" .State}}</td>
-  <td>{{if eq .Role "master"}}<a href="/p/{{.ProjectID}}" title="The project's master session"><strong>master</strong></a>{{else}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{end}}{{with .Info.Short}} <span class="muted am">{{.}}</span>{{end}}</td>
+  <td>{{if eq .Role "master"}}<a href="/p/{{.ProjectID}}" title="The project's master session"><strong>master</strong></a>{{else}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{end}}{{with .Info.Short}} <span class="muted am">{{.}}</span>{{end}}{{with .Background}} <span class="bg-note">{{.}}</span>{{end}}</td>
   <td class="c-proj">{{if .ProjectName}}<a href="/p/{{.ProjectID}}" title="{{.ProjectName}}">{{.ProjectName}}</a>{{else}}<span class="muted">no project</span>{{end}}</td>
   <td title="{{.Last.Text}}">{{if .Last.Text}}<span class="muted">{{ago .Last.At}}</span> <span class="kind k-{{.Last.Kind}}">{{.Last.Kind}}</span> {{.Last.Text}}{{else}}<span class="muted">nothing recorded yet</span>{{end}}</td>
   {{if multi}}<td class="muted" title="{{.ServerName}}">{{.ServerName}}{{if .Pane}} · {{.Pane}}{{end}}</td>{{end}}
@@ -137,7 +141,7 @@
 </li>{{end}}
 
 {{define "queueadd"}}<form method="post" action="/queue" class="inline queue-add">
-  {{if .Project}}<input type="hidden" name="project" value="{{.Project}}">{{else}}<select name="project" required aria-label="Project"><option value="">project…</option>{{range .Projects}}<option value="{{.Project.ID}}">{{.Project.Name}}</option>{{end}}</select>{{end}}
+  {{if .Project}}<input type="hidden" name="project" value="{{.Project}}">{{else}}<select name="project" required aria-label="Project"><option value="">project…</option>{{range .QueueProjects}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>{{end}}
   <input name="text" required placeholder="Add a todo to the queue" aria-label="New todo">
   {{template "kindselect" "kind"}}
   <input name="after" class="after" placeholder="after (optional)" aria-label="After" title="Hold it back until: api#12 merges, api#12 deploys, a date (2026-12-24), or anything you will confirm by hand">
@@ -152,14 +156,12 @@
 
 {{define "toolchips"}}{{range .}}<a class="tool t-{{.State}}{{if .Needs}} t-needs{{end}}" href="/tools" title="{{.Tip}}">{{.Tool}}{{if not .Self}}<span class="on">{{.ServerName}}</span>{{end}}<span class="age">{{toolAge .}}</span></a>{{end}}{{end}}
 
-{{define "toolneeds"}}{{range .}}<li class="row tn"><a class="tool t-{{.State}} t-needs" href="/tools" title="{{.Tip}}">{{.Tool}}{{if multi}}<span class="on">{{.ServerName}}</span>{{end}}</a><div class="clamp" data-key="tool-{{.ServerID}}-{{.Tool}}">{{if eq .State "off"}}{{.Reason}}{{else}}failing{{with .FailingSince}} for {{dur .}}{{end}}: {{.LastError}}{{end}}{{with .Fix}} <span class="fix">Fix: {{.}}</span>{{end}}</div></li>{{end}}{{end}}
-
 {{define "docs"}}<ul class="list">{{range .}}<li><a href="{{docURL .}}" title="{{.Path}}">{{.Path}}</a> <span class="muted">{{bytes .Size}} · {{ago .UpdatedAt}}{{if multi}}{{with .ServerName}} · {{.}}{{end}}{{end}}</span></li>{{else}}<li class="muted">None.</li>{{end}}</ul>{{end}}
 
 {{define "tile"}}<article class="tile s-{{.State}}{{if eq .Role "master"}} master{{end}}">
   <header>
     {{if eq .Role "master"}}<strong>master</strong>{{else}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}"><strong>{{.TaskName}}</strong></a>{{end}}
-    {{template "state" .State}}<span class="muted" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span>
+    {{template "state" .State}}<span class="muted" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span>{{with .Background}}<span class="bg-note">{{.}}</span>{{end}}
     {{with .Branch}}<code class="muted" title="{{.}}">{{.}}</code>{{end}}
     {{if multi}}<span class="muted">{{.ServerName}}</span>{{end}}
     {{if .Unknown}}<span class="warn" title="Its machine stopped reporting">?</span>{{end}}

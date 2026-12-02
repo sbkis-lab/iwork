@@ -67,11 +67,11 @@ func TestPanelSortsTodosAndShowsTheirGates(t *testing.T) {
 		t.Fatalf("decide todos: %+v", decide)
 	}
 	_, now := c.do("GET", "/", nil, nil)
-	needs := now[strings.Index(now, "Needs you"):strings.Index(now, "Work queue")]
-	if !strings.Contains(needs, "which plan names") {
-		t.Fatal("a decide todo is not in Needs you")
+	inbox := now[strings.Index(now, `id="inbox"`):strings.Index(now, `id="active"`)]
+	if !strings.Contains(inbox, "which plan names") || !strings.Contains(inbox, "1 decision waiting for you") {
+		t.Fatal("a decide todo is not in the inbox")
 	}
-	if _, proj := c.do("GET", "/p/billing", nil, nil); !strings.Contains(proj[:strings.Index(proj, "Work queue")], "which plan names") {
+	if _, proj := c.do("GET", "/p/billing", nil, nil); !strings.Contains(proj[strings.Index(proj, `id="main"`):strings.Index(proj, `id="queue"`)], "which plan names") {
 		t.Fatal("a decide todo is not in the project's Needs you")
 	}
 
@@ -115,12 +115,15 @@ func TestPanelShowsPRs(t *testing.T) {
 		t.Fatal("the project page does not show its PRs and what waits on them")
 	}
 	_, now := c.do("GET", "/", nil, nil)
-	band := now[strings.Index(now, "PRs needing attention"):]
-	if !strings.Contains(band, "checks failing") || !strings.Contains(band, "approved, not merged") || !strings.Contains(band, ">feat-x</a>") {
-		t.Fatal("the attention band misses a PR")
+	band := now[strings.Index(now, `id="inbox"`):strings.Index(now, `id="active"`)]
+	if !strings.Contains(band, ">checks failing<") || !strings.Contains(band, ">approved<") || !strings.Contains(band, ">feat-x</a>") {
+		t.Fatal("the inbox misses a PR")
 	}
-	if strings.Index(band, "checks failing") > strings.Index(band, "approved, not merged") {
+	if strings.Index(band, ">checks failing<") > strings.Index(band, ">approved<") {
 		t.Fatal("failing checks come first")
+	}
+	if _, prs := c.do("GET", "/prs", nil, nil); !strings.Contains(prs, "approved, not merged") || !strings.Contains(prs, "Staff page") || !strings.Contains(prs, "Not linked to a live task") {
+		t.Fatal("the PRs page misses a PR")
 	}
 }
 

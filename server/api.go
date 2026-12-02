@@ -594,6 +594,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if wantsJSON(r) {
 		sessions, _ := s.store.LiveSessions(r.Context(), SessionFilter{TaskID: t.ID})
+		s.effective(sessions)
 		writeJSON(w, map[string]any{"api_version": apiVersion, "task": t, "sessions": sessions})
 		return
 	}
@@ -1118,6 +1119,7 @@ func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, "sessions")
 		return
 	}
+	s.effective(ss)
 	if ss == nil {
 		ss = []Session{}
 	}
@@ -1159,7 +1161,7 @@ func agentsJSON(sc Scope, ss []Session) map[string]any {
 		agents = append(agents, map[string]any{
 			"task": nullable(x.TaskName), "task_id": nullable(x.TaskID), "role": x.Role, "session": x.ID, "pid": pid,
 			"pane": nullable(x.Pane), "transcript": nullable(x.Transcript), "last_active_seconds": age,
-			"server": x.ServerName, "state": x.State, "unknown": x.Unknown,
+			"server": x.ServerName, "state": x.State, "unknown": x.Unknown, "effective_state": x.Effective, "background": nullable(x.Background),
 		})
 	}
 	return map[string]any{"api_version": apiVersion, "project": nullable(project), "project_id": nullable(sc.ProjectID), "agents": agents}

@@ -1,0 +1,212 @@
+package main
+
+import (
+	"context"
+	"sort"
+	"strings"
+	"time"
+)
+
+// inboxItem is one row of Now's inbox: an agent waiting, a PR needing
+// attention, a ready follow-up, a tool that needs the operator, or the one
+// line that holds every open decide todo.
+type inboxItem struct {
+	Kind string // agent, pr, ready, tool or decide
+	Chip string
+	Tone string // wait, bad, ready or decide
+	// Since is when it started waiting; the inbox puts the longest wait first.
+	Since   string
+	Summary string
+	Agent   agentRow
+	PR      prAttention
+	Todo    Todo
+	Tool    ToolStatus
+	Decide  []Todo
+	Oldest  string
+	Today   int
+	pinned  bool
+}
+
+// inbox merges what waits on the operator into one list, the longest wait
+// first, with tools that need fixing and failing checks above everything,
+// since they hold up the rest.
+func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inboxItem {
+	var out []inboxItem
+	for _, t := range b.NeedTools {
+		out = append(out, inboxItem{Kind: "tool", Chip: "tool", Tone: "bad", Since: t.FailingSince, Tool: t, pinned: true})
+	}
+	for _, p := range b.Attention {
+		it := inboxItem{Kind: "pr", PR: p, Since: p.UpdatedAt}
+		switch p.Level {
+		case "fail":
+			it.Chip, it.Tone, it.pinned = "checks failing", "bad", true
+		case "changes":
+			it.Chip, it.Tone = "changes requested", "bad"
+		case "approved":
+			it.Chip, it.Tone = "approved", "ready"
+		default:
+			it.Chip, it.Tone, it.Since = "no review", "wait", p.CreatedAt
+		}
+		out = append(out, it)
+	}
+	for _, a := range waiting {
+		sum := s.lastSaid(ctx, a.ID)
+		if sum == "" {
+			sum = a.Last.Text
+		}
+		out = append(out, inboxItem{Kind: "agent", Chip: "waiting", Tone: "wait", Since: a.StateAt, Agent: a, Summary: sum})
+	}
+	for _, t := range b.Ready {
+		since := t.CreatedAt
+		if t.Gate != nil && t.Gate.OpenedAt != "" {
+			since = t.Gate.OpenedAt
+		}
+		out = append(out, inboxItem{Kind: "ready", Chip: "ready", Tone: "ready", Since: since, Todo: t})
+	}
+	if len(b.Decide) > 0 {
+		// The line sits where its newest decision would: the operator opens it
+		// when there is time for them, and older ones never push agents down.
+		it := inboxItem{Kind: "decide", Chip: "decide", Tone: "decide", Decide: b.Decide, Oldest: b.Decide[0].CreatedAt}
+		y, m, d := b.now.Local().Date()
+		today := time.Date(y, m, d, 0, 0, 0, 0, time.Local).UTC().Format(time.RFC3339)
+		for _, t := range b.Decide {
+			it.Since = max(it.Since, t.CreatedAt)
+			it.Oldest = min(it.Oldest, t.CreatedAt)
+			if t.CreatedAt >= today {
+				it.Today++
+			}
+		}
+		out = append(out, it)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].pinned != out[j].pinned {
+			return out[i].pinned
+		}
+		return out[i].Since < out[j].Since
+	})
+	return out
+}
+
+// lastSaid is the last line of the session's newest message: for an agent
+// waiting on the operator, usually its question.
+func (s *Server) lastSaid(ctx context.Context, id string) string {
+	agent, path, err := s.store.sessionFile(ctx, id)
+	if err != nil {
+		return ""
+	}
+	items, _ := s.harness(agent).Tail(path)
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].Kind != "assistant" {
+			continue
+		}
+		lines := strings.Split(strings.TrimSpace(items[i].Text), "\n")
+		for j := len(lines) - 1; j >= 0; j-- {
+			l := strings.TrimRight(strings.TrimLeft(strings.TrimSpace(lines[j]), "#*->` "), "*_` ")
+			if l != "" {
+				return oneLine(l, 240)
+			}
+		}
+	}
+	return ""
+}
+
+// unitCard is a project or task in Now's Active work.
+type unitCard struct {
+	unit
+	Last    LogEntry
+	PRs     []PullRequest
+	MorePRs int
+}
+
+const (
+	activeSpan     = 48 * time.Hour
+	activeMax      = 8
+	activeFallback = 6
+	cardPRs        = 4
+)
+
+// activeWork is the projects and tasks outside projects with anything done in
+// the last two days, waiting first; or, after a quiet spell, the latest few.
+func (s *Server) activeWork(ctx context.Context, b *board) (cards []unitCard, span string, more int) {
+	all := append(append([]unit(nil), b.Projects...), b.Loose...)
+	sortUnits(all)
+	cutoff := b.now.Add(-activeSpan).UTC().Format(time.RFC3339)
+	var picked []unit
+	for _, u := range all {
+		if u.LastAt >= cutoff {
+			picked = append(picked, u)
+		}
+	}
+	span = "last 48 hours"
+	if len(picked) == 0 {
+		sort.SliceStable(all, func(i, j int) bool { return all[i].LastAt > all[j].LastAt })
+		picked, span = all[:min(activeFallback, len(all))], "most recent"
+	}
+	if len(picked) > activeMax {
+		more, picked = len(picked)-activeMax, picked[:activeMax]
+	}
+	var projects, tasks []string
+	for _, u := range picked {
+		if u.Kind == "project" {
+			projects = append(projects, u.ID)
+		} else {
+			tasks = append(tasks, u.ID)
+		}
+	}
+	last, _ := s.store.NewestEntries(ctx, projects, tasks)
+	for _, u := range picked {
+		c := unitCard{unit: u}
+		var prs []PullRequest
+		if u.Kind == "project" {
+			c.Last = last["p:"+u.ID]
+			prs, _ = s.store.ProjectPRs(ctx, u.ID)
+		} else {
+			c.Last = last[u.ID]
+			prs, _ = s.store.TaskPRs(ctx, u.ID)
+		}
+		recent, _ := recentPRs(prs, len(prs))
+		c.PRs, c.MorePRs = recent[:min(cardPRs, len(recent))], max(len(recent)-cardPRs, 0)
+		cards = append(cards, c)
+	}
+	return cards, span, more
+}
+
+// revisedEntries are the entries revoked or replaced most recently.
+func (s *Server) revisedEntries(ctx context.Context, n int) []LogEntry {
+	var out []LogEntry
+	for _, status := range []string{"revoked", "superseded"} {
+		es, _ := s.store.Log(ctx, LogFilter{Status: status, Limit: n})
+		out = append(out, es...)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].StatusAt > out[j].StatusAt })
+	return out[:min(n, len(out))]
+}
+
+// nextFrom is the "next waiting" stop after the page here, or nil.
+func nextFrom(b *board, here string) *waitingThing {
+	if b == nil {
+		return nil
+	}
+	w, ok := b.next(here)
+	if !ok {
+		return nil
+	}
+	return &w
+}
+
+const siblingsShown = 10
+
+// siblingStrip is at most n of a project's tasks for the strip on a task's
+// page, always including the current one; and how many are left out.
+func siblingStrip(us []unit, n int) ([]unit, int) {
+	if len(us) <= n {
+		return us, 0
+	}
+	out := append([]unit(nil), us[:n]...)
+	for _, u := range us[n:] {
+		if u.Current {
+			out[n-1] = u
+		}
+	}
+	return out, len(us) - n
+}

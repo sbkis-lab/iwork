@@ -39,11 +39,16 @@ func TestPanelRevokesAndChangesADecision(t *testing.T) {
 	}
 
 	_, now := c.do("GET", "/", nil, nil)
-	if strings.Contains(now, "use cursors") || strings.Contains(now, "keyset") {
-		t.Error("Now lists revised decisions by default")
+	decisions := now[strings.Index(now, `id="pane-decisions"`):strings.Index(now, `id="pane-todos"`)]
+	if strings.Contains(decisions, "use cursors") || strings.Contains(decisions, "keyset") {
+		t.Error("Now lists revised decisions among the latest")
 	}
-	if _, now := c.do("GET", "/?revised=1", nil, nil); !strings.Contains(now, "revoked: went with offsets") || !strings.Contains(now, "replaced by") {
-		t.Error("Now with revised decisions shows why")
+	revised := now[strings.Index(now, `id="pane-revised"`):]
+	if !strings.Contains(revised, "revoked: went with offsets") || !strings.Contains(revised, "replaced by") {
+		t.Error("Now's Revised tab shows why")
+	}
+	if _, now := c.do("GET", "/?revised=1", nil, nil); !strings.Contains(now, `id="pane-revised" role="tabpanel" aria-labelledby="tab-revised">`) {
+		t.Error("an old link to revised decisions opens the Revised tab")
 	}
 	if _, page := c.do("GET", "/p/billing", nil, nil); !strings.Contains(page, "use cursors") || !strings.Contains(page, `id="d`+id+`"`) {
 		t.Error("the project log keeps every entry")

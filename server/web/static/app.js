@@ -22,6 +22,7 @@
       if (!project || !ev.project || ev.project === project) {
         htmx.trigger(document.body, "iwork:changed");
       }
+      htmx.trigger(document.body, "iwork:any");
     });
   }
 
@@ -32,7 +33,10 @@
     if (e.detail.elt.id === "main" && active && /INPUT|TEXTAREA|SELECT/.test(active.tagName) && active.value) {
       e.preventDefault();
     }
-    if (document.hidden && (e.detail.elt.classList.contains("tile-body") || e.detail.elt.id === "tools")) {
+    if (document.hidden && (e.detail.elt.classList.contains("tile-body") || e.detail.elt.id === "tools" || e.detail.elt.id === "side")) {
+      e.preventDefault();
+    }
+    if (e.detail.elt.id === "side" && active && e.detail.elt.contains(active) && active.value) {
       e.preventDefault();
     }
   });
@@ -86,8 +90,18 @@
 
   // A refresh swaps the whole of #main; the page stays where the reader was.
   var keepY = null;
+  var sideY = null;
   document.addEventListener("htmx:beforeSwap", function (e) {
     if (e.detail.target && e.detail.target.id === "main") keepY = window.scrollY;
+    if (e.detail.target && e.detail.target.id === "side") sideY = e.detail.target.scrollTop;
+  });
+  document.addEventListener("htmx:afterSwap", function (e) {
+    var t = e.detail.target;
+    if (t && t.id === "side") {
+      applyNav(t);
+      if (sideY !== null) t.scrollTop = sideY;
+      sideY = null;
+    }
   });
 
   document.addEventListener("htmx:afterSettle", function (e) {
@@ -102,10 +116,14 @@
     }
     markLong(document);
     pinTiles(document);
+    applyNav(document);
+    applyFilter();
+    applyTab();
   });
   document.addEventListener("DOMContentLoaded", function () {
     markLong(document);
     pinTiles(document);
+    applyNav(document);
     if (document.querySelector(".fullbody")) window.scrollTo(0, document.body.scrollHeight);
   });
 
@@ -343,6 +361,243 @@
     });
   }
   if (toast) toast.addEventListener("click", function () { say(toast, ""); });
+
+  // The sidebar: which projects are open is kept per browser. The page's own
+  // project opens by itself unless it was closed on this page.
+  var navKey = "iwork.nav";
+  var navState = {};
+  try { navState = JSON.parse(localStorage.getItem(navKey)) || {}; } catch (_) { navState = {}; }
+  var navTouched = {};
+
+  function navSave() {
+    try { localStorage.setItem(navKey, JSON.stringify(navState)); } catch (_) {}
+  }
+
+  function applyNav(root) {
+    root.querySelectorAll(".np-item[data-p]").forEach(function (el) {
+      var id = el.dataset.p;
+      var open = el.hasAttribute("data-cur") && !navTouched[id] ? true : !!navState[id];
+      el.classList.toggle("open", open);
+      var c = el.querySelector(".caret[aria-expanded]");
+      if (c) c.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+    root.querySelectorAll("details.fold[id]").forEach(function (d) {
+      var k = "d:" + d.id;
+      if (!(d.id in folded) && k in navState && !d.querySelector(".on")) d.open = navState[k];
+    });
+  }
+
+  document.addEventListener("click", function (e) {
+    var c = e.target.closest && e.target.closest(".np-item .caret[aria-expanded]");
+    if (!c) return;
+    var item = c.closest(".np-item");
+    navState[item.dataset.p] = !item.classList.contains("open");
+    navTouched[item.dataset.p] = true;
+    navSave();
+    applyNav(item.parentNode);
+  });
+
+  document.addEventListener("toggle", function (e) {
+    var d = e.target;
+    if (d.tagName === "DETAILS" && d.id && d.classList.contains("fold")) {
+      navState["d:" + d.id] = d.open;
+      navSave();
+    }
+  }, true);
+
+  var menu = document.getElementById("menu");
+  function setMenu(open) {
+    document.body.classList.toggle("nav-open", open);
+    if (menu) menu.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  if (menu) menu.addEventListener("click", function () { setMenu(!document.body.classList.contains("nav-open")); });
+
+  // Popups close when the reader clicks elsewhere.
+  document.addEventListener("click", function (e) {
+    document.querySelectorAll("details.sibmenu[open], details.np[open]").forEach(function (d) {
+      if (!d.contains(e.target)) d.open = false;
+    });
+    var side = document.getElementById("side");
+    if (document.body.classList.contains("nav-open") && menu && !menu.contains(e.target) && side && !side.contains(e.target)) setMenu(false);
+  });
+
+  // Now's counters filter its inbox; the choice survives the live refreshes.
+  var inboxFilter = "";
+  function applyFilter() {
+    var box = document.getElementById("inbox");
+    if (!box) return;
+    var any = false;
+    box.querySelectorAll(".ib-row").forEach(function (r) {
+      var on = !inboxFilter || r.dataset.f === inboxFilter;
+      r.hidden = !on;
+      if (on) any = true;
+    });
+    var none = box.querySelector(".ib-none");
+    if (none) none.hidden = any || !inboxFilter;
+    document.querySelectorAll("#counters [data-f]").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.dataset.f === inboxFilter ? "true" : "false");
+    });
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("#counters [data-f]");
+    if (!b) return;
+    inboxFilter = inboxFilter === b.dataset.f ? "" : b.dataset.f;
+    if (inboxFilter === "decide") {
+      var d = document.getElementById("decisions-waiting");
+      if (d) {
+        d.open = true;
+        folded[d.id] = true;
+      }
+    }
+    applyFilter();
+  });
+
+  var feedTab = null;
+  function applyTab() {
+    var f = document.getElementById("feed");
+    if (!f || !feedTab) return;
+    f.querySelectorAll("[role=tab]").forEach(function (t) { t.setAttribute("aria-selected", t.dataset.tab === feedTab ? "true" : "false"); });
+    f.querySelectorAll(".tabpane").forEach(function (p) { p.hidden = p.id !== "pane-" + feedTab; });
+  }
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest && e.target.closest("#feed [role=tab]");
+    if (!t) return;
+    feedTab = t.dataset.tab;
+    applyTab();
+  });
+
+  // The switcher (Cmd-K): what the server finds for the typed text, walked
+  // with the arrow keys.
+  var sw = document.getElementById("switcher");
+  var swq = document.getElementById("sw-q");
+  var swl = document.getElementById("sw-list");
+  var swItems = [];
+  var swAt = 0;
+  var swSeq = 0;
+  var swTimer = null;
+  var swNames = { page: "Pages", project: "Projects", task: "Tasks", pr: "Pull requests", todo: "Todos" };
+
+  function swOpen() {
+    sw.hidden = false;
+    swq.value = "";
+    swItems = [];
+    swRender();
+    swFetch();
+    swq.focus();
+  }
+  function swClose() {
+    sw.hidden = true;
+  }
+  function swFetch() {
+    var seq = ++swSeq;
+    var q = swq.value.trim();
+    fetch("/api/switch?q=" + encodeURIComponent(q), { credentials: "same-origin" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (seq !== swSeq) return;
+        swItems = d.items || [];
+        if (q) swItems.push({ kind: "search", label: "Search everything for “" + q + "”", url: "/search?q=" + encodeURIComponent(q) });
+        swAt = 0;
+        swRender();
+      })
+      .catch(function () {});
+  }
+  function el(tag, cls, text) {
+    var x = document.createElement(tag);
+    if (cls) x.className = cls;
+    if (text) x.textContent = text;
+    return x;
+  }
+  function swRender() {
+    swl.textContent = "";
+    var last = "";
+    swItems.forEach(function (it, i) {
+      if (it.kind !== last && swNames[it.kind]) {
+        var h = el("li", "sw-h", swNames[it.kind]);
+        h.setAttribute("role", "presentation");
+        swl.appendChild(h);
+      }
+      last = it.kind;
+      var li = el("li", "sw-i");
+      li.id = "sw-" + i;
+      li.dataset.i = i;
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", i === swAt ? "true" : "false");
+      if (it.kind === "project" || it.kind === "task") li.appendChild(el("span", "dot d-" + (it.state || "none")));
+      li.appendChild(el("span", "l", it.label));
+      if (it.needs) li.appendChild(el("span", "nb", String(it.needs)));
+      if (it.sub) li.appendChild(el("span", "s", it.sub));
+      swl.appendChild(li);
+    });
+    if (!swItems.length && swq.value.trim()) swl.appendChild(el("li", "sw-h", "Nothing matches."));
+    if (swItems.length) swq.setAttribute("aria-activedescendant", "sw-" + swAt);
+    else swq.removeAttribute("aria-activedescendant");
+    var cur = document.getElementById("sw-" + swAt);
+    if (cur) cur.scrollIntoView({ block: "nearest" });
+  }
+  function swGo(i) {
+    var it = swItems[i];
+    if (!it) return;
+    swClose();
+    if (it.external) window.open(it.url, "_blank", "noopener");
+    else location.href = it.url;
+  }
+  if (sw) {
+    document.getElementById("jump").addEventListener("click", swOpen);
+    swq.addEventListener("input", function () {
+      clearTimeout(swTimer);
+      swTimer = setTimeout(swFetch, 90);
+    });
+    swq.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!swItems.length) return;
+        swAt = (swAt + (e.key === "ArrowDown" ? 1 : swItems.length - 1)) % swItems.length;
+        swRender();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        swGo(swAt);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        swClose();
+      }
+    });
+    swl.addEventListener("click", function (e) {
+      var li = e.target.closest(".sw-i");
+      if (li) swGo(+li.dataset.i);
+    });
+    sw.addEventListener("click", function (e) { if (e.target === sw) swClose(); });
+  }
+
+  // Keys: Cmd-K or Ctrl-K switch, N next waiting, G then P the project. None
+  // fires while typing.
+  var gAt = 0;
+  document.addEventListener("keydown", function (e) {
+    if (sw && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === "k" || e.key === "K")) {
+      e.preventDefault();
+      if (sw.hidden) swOpen();
+      else swClose();
+      return;
+    }
+    if (e.key === "Escape") {
+      document.querySelectorAll("details.sibmenu[open], details.np[open]").forEach(function (d) { d.open = false; });
+      setMenu(false);
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || (sw && !sw.hidden)) return;
+    var t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    var k = (e.key || "").toLowerCase();
+    if (k === "g") {
+      gAt = Date.now();
+    } else if (k === "p" && Date.now() - gAt < 1500) {
+      gAt = 0;
+      if (document.body.dataset.project) location.href = "/p/" + document.body.dataset.project;
+    } else if (k === "n") {
+      var next = document.getElementById("next-waiting");
+      location.href = next ? next.href : "/next?from=" + encodeURIComponent(document.body.dataset.here || location.pathname);
+    }
+  });
 
   connect();
 })();
