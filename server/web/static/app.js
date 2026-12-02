@@ -107,6 +107,15 @@
     if (b.type === "checkbox" && b.name === "todo") picked[b.value] = b.checked;
   });
 
+  // Links to other sites (GitHub, previews) open beside the panel, not in place
+  // of it; this covers the ones inside rendered markdown too.
+  document.addEventListener("click", function (e) {
+    var a = e.target.closest && e.target.closest("a[href]");
+    if (!a || a.target || a.origin === location.origin || !/^https?:$/.test(a.protocol)) return;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+  }, true);
+
   // A filter box narrows a list of checkboxes; ticked ones stay visible.
   document.addEventListener("input", function (e) {
     var id = e.target.dataset && e.target.dataset.filter;
