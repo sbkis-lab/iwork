@@ -46,6 +46,30 @@ func TestParseTranscript(t *testing.T) {
 	}
 }
 
+func TestParseTranscriptCompactionAndReminders(t *testing.T) {
+	data := `{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued from a previous conversation that ran out of context. Summary: did things.\n<system-reminder>\nnoise\n</system-reminder>"}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"This session is being continued from a previous conversation. More."}]}}
+{"type":"user","message":{"role":"user","content":"<system-reminder>\ninjected\n</system-reminder>\nplease also run vet<system-reminder>more</system-reminder>"}}
+{"type":"user","message":{"role":"user","content":"<system-reminder>only a reminder</system-reminder>"}}
+{"type":"user","message":{"role":"user","content":"cut short <system-reminder>never closed"}}
+`
+	got := parseTranscript([]byte(data), 40)
+	want := []TranscriptItem{
+		{Kind: "compact", Text: "This session is being continued from a previous conversation that ran out of context. Summary: did things."},
+		{Kind: "compact", Text: "This session is being continued from a previous conversation. More."},
+		{Kind: "user", Text: "please also run vet"},
+		{Kind: "user", Text: "cut short"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d items: %+v", len(got), got)
+	}
+	for i := range want {
+		if got[i].Kind != want[i].Kind || got[i].Text != want[i].Text {
+			t.Errorf("item %d: got %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
 func TestReadTranscriptTailStartsAtAWholeLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.jsonl")
 	pad := `{"type":"user","message":{"content":"` + strings.Repeat("x", 4000) + `"}}` + "\n"

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +27,7 @@ const (
 )
 
 type TranscriptItem struct {
-	Kind string // user, assistant, tool, result
+	Kind string // user, assistant, tool, result, compact
 	Text string
 	At   string
 	Err  bool
@@ -133,7 +134,7 @@ func parseTranscript(data []byte, n int) []TranscriptItem {
 		if len(bytes.TrimSpace(line)) == 0 || json.Unmarshal(line, &l) != nil {
 			continue
 		}
-		if (l.Type != "user" && l.Type != "assistant") || l.IsMeta || l.IsSidechain || l.IsSummary || len(l.Message) == 0 {
+		if (l.Type != "user" && l.Type != "assistant") || l.IsMeta || l.IsSidechain || len(l.Message) == 0 {
 			continue
 		}
 		var m struct {
@@ -144,7 +145,7 @@ func parseTranscript(data []byte, n int) []TranscriptItem {
 		}
 		var text string
 		if json.Unmarshal(m.Content, &text) == nil {
-			if it, ok := promptItem(l.Type, text, l.Timestamp); ok {
+			if it, ok := promptItem(l.Type, text, l.Timestamp, l.IsSummary); ok {
 				items = append(items, it)
 			}
 			continue
@@ -156,7 +157,7 @@ func parseTranscript(data []byte, n int) []TranscriptItem {
 		for _, b := range blocks {
 			switch b.Type {
 			case "text":
-				if it, ok := promptItem(l.Type, b.Text, l.Timestamp); ok {
+				if it, ok := promptItem(l.Type, b.Text, l.Timestamp, l.IsSummary); ok {
 					items = append(items, it)
 				}
 			case "tool_use":
@@ -172,11 +173,25 @@ func parseTranscript(data []byte, n int) []TranscriptItem {
 	return items
 }
 
+var (
+	reminderRe   = regexp.MustCompile(`(?s)<system-reminder>.*?</system-reminder>|<system-reminder>.*$`)
+	compactStart = "This session is being continued from a previous conversation"
+)
+
 // promptItem drops what Claude Code injects as a user turn (command echoes,
-// reminders) so the tile shows what a person or the agent actually said.
-func promptItem(kind, text, at string) (TranscriptItem, bool) {
+// reminders) so the tile shows what a person or the agent actually said. The
+// summary that opens a compacted session becomes one "compact" item.
+func promptItem(kind, text, at string, summary bool) (TranscriptItem, bool) {
+	if kind == "user" {
+		text = reminderRe.ReplaceAllString(text, "")
+	}
 	text = strings.TrimSpace(text)
-	if text == "" || (kind == "user" && (strings.HasPrefix(text, "<") || strings.HasPrefix(text, "Caveat:"))) {
+	switch {
+	case text == "":
+		return TranscriptItem{}, false
+	case kind == "user" && (summary || strings.HasPrefix(text, compactStart)):
+		return TranscriptItem{Kind: "compact", Text: text, At: at}, true
+	case kind == "user" && (strings.HasPrefix(text, "<") || strings.HasPrefix(text, "Caveat:")):
 		return TranscriptItem{}, false
 	}
 	return TranscriptItem{Kind: kind, Text: text, At: at}, true

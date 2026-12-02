@@ -1,9 +1,12 @@
 {{define "content"}}
 <div class="narrow">
 <h1>New task</h1>
-<p class="note">Runs <code>iwork --detach</code> on {{with .Me}}{{.Name}}{{end}}, as a master would: worktrees are created on this machine, the agent starts in a background window, and your tmux client stays where it is.</p>
+{{if .Spawn}}<p class="note">Runs <code>iwork --detach</code> on {{with .Me}}{{.Name}}{{end}}, as a master would: worktrees are created on this machine, the agent starts in a background window, and your tmux client stays where it is.</p>
+{{else}}<p class="note">Starting tasks from the panel is off on this server (it runs without <code>--allow-spawn</code>). The form below still puts the task together: save the brief to a file and run <code>iwork --brief &lt;file&gt; &lt;branch&gt; -r &lt;repos&gt; -p &lt;project&gt;</code> in a terminal. The todos stay in the queue.</p>{{end}}
 {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
 {{if .Done}}<p class="ok">Started.</p>{{end}}
+{{with .Assigned}}<p class="ok">{{len $.Todos}} todo{{if ne (len $.Todos) 1}}s{{end}} assigned to <a href="/t/{{.ID}}">{{.Name}}</a>.</p>{{end}}
+{{with .AssignError}}<p class="error">Todos not assigned: {{.}}</p>{{end}}
 {{if .Output}}<pre class="text">{{.Output}}</pre>{{end}}
 <form method="post" action="/new" class="stack">
   <label>Project
@@ -29,6 +32,14 @@
   </fieldset>
   <label>Stack on (optional) <input name="from" list="live-tasks" placeholder="task or branch" value="{{with .Req}}{{.From}}{{end}}"></label>
   <datalist id="live-tasks">{{range .Tasks}}<option value="{{.}}">{{end}}</datalist>
+  {{if .Todos}}
+  <fieldset class="choices">
+    <legend>Todos it takes over</legend>
+    <ul class="list">{{range .Todos}}<li title="{{.Text}}"><input type="hidden" name="todo" value="{{.ID}}"><code class="muted">{{.Handle}}</code> {{.Text}}</li>{{end}}</ul>
+    <span class="small muted">They are assigned to the task once it exists, and return to the queue if it closes with them open.</span>
+  </fieldset>
+  {{end}}
+  <label>Brief (optional) <textarea name="brief" rows="{{if .Todos}}12{{else}}4{{end}}" placeholder="Stored as the task's BRIEF.md">{{with .Req}}{{.Brief}}{{end}}</textarea></label>
   <label>First prompt (optional) <textarea name="message" rows="6" placeholder="What the agent should do first">{{with .Req}}{{.Message}}{{end}}</textarea></label>
   <button>Start task</button>
 </form>

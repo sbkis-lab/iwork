@@ -21,6 +21,8 @@ type SpawnRequest struct {
 	Repos   []string
 	From    string
 	Message string
+	// Brief becomes the new task's BRIEF.md (iwork --brief).
+	Brief string
 }
 
 // Spawn runs the CLI exactly as a master would from its project directory:
@@ -49,6 +51,21 @@ func (s *Server) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	args := []string{"--detach"}
 	if req.Message != "" {
 		args = append(args, "-m", req.Message)
+	}
+	if strings.TrimSpace(req.Brief) != "" {
+		f, err := os.CreateTemp("", "iwork-brief-*.md")
+		if err != nil {
+			return "", err
+		}
+		defer os.Remove(f.Name())
+		_, err = f.WriteString(req.Brief)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return "", err
+		}
+		args = append(args, "--brief", f.Name())
 	}
 	args = append(args, req.Branch)
 	if req.From != "" {

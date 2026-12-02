@@ -52,10 +52,12 @@
     });
   }
 
-  // What the reader opened (a clamped row, a folded section) stays open across
-  // the live refreshes, which would otherwise close it every few seconds.
+  // What the reader opened (a clamped row, a folded section) or ticked in the
+  // work queue survives the live refreshes, which would otherwise reset it
+  // every few seconds.
   var opened = {};
   var folded = {};
+  var picked = {};
 
   function markLong(root) {
     root.querySelectorAll(".clamp").forEach(function (c) {
@@ -64,6 +66,9 @@
     });
     root.querySelectorAll("details[id]").forEach(function (d) {
       if (d.id in folded) d.open = folded[d.id];
+    });
+    root.querySelectorAll("input[type=checkbox][name=todo]").forEach(function (b) {
+      if (b.value in picked) b.checked = picked[b.value];
     });
   }
 
@@ -88,6 +93,11 @@
     pinTiles(document);
   });
   document.addEventListener("DOMContentLoaded", function () { markLong(document); pinTiles(document); });
+
+  document.addEventListener("change", function (e) {
+    var b = e.target;
+    if (b.type === "checkbox" && b.name === "todo") picked[b.value] = b.checked;
+  });
 
   // A filter box narrows a list of checkboxes; ticked ones stay visible.
   document.addEventListener("input", function (e) {

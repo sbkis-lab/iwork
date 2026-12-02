@@ -4,7 +4,16 @@
   {{if .Waiting}}{{template "agents" .Waiting}}{{else}}<p class="quiet-line">Nothing is waiting on you.</p>{{end}}
 </section>
 
-{{/* Phase 2: the work queue panel (queued todos, and assigning one to a task) goes here, between "Needs you" and "Running". */}}
+<section class="panel queue" id="queue">
+  <div class="head"><h2>Work queue <span class="count">{{.QueueCount}}</span></h2>{{template "queueadd" .}}</div>
+  {{if .Queue}}
+  <form method="get" action="/new">
+    {{range .Queue}}<h3><a href="{{.Link}}">{{.Name}}</a> <span class="count">{{len .Todos}}</span></h3>
+    <ul class="rows">{{range .Todos}}{{template "queuerow" .}}{{end}}</ul>{{end}}
+    <div class="queue-go"><button class="mini">Start task from selected</button></div>
+  </form>
+  {{else}}<p class="quiet-line">Nothing queued. Queue a todo from its row, or add one here.</p>{{end}}
+</section>
 
 <section class="panel">
   <div class="head"><h2>Running <span class="count">{{len .Working}}</span>{{if .Idle}} <span class="muted small">· {{.Idle}} idle</span>{{end}}</h2></div>
@@ -13,7 +22,7 @@
 
 <div class="split">
   <section class="panel">
-    <div class="head"><h2>Latest decisions</h2></div>
+    <div class="head"><h2>Latest decisions</h2><a class="small" href="?{{if not .Revised}}revised=1{{end}}">{{if .Revised}}hide revised{{else}}include revised{{end}}</a></div>
     <ul class="rows">{{range .Decisions}}{{template "entry" .}}{{else}}<li class="quiet-line">No decisions yet.</li>{{end}}</ul>
   </section>
   <section class="panel">

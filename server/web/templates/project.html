@@ -42,10 +42,19 @@
     {{else}}<p class="quiet-line">Nothing here is waiting on you.</p>{{end}}
   </section>
 
-  {{/* Phase 2: this project's work queue goes here. */}}
+  <section class="panel queue" id="queue">
+    <div class="head"><h2>Work queue <span class="count">{{.QueueCount}}</span></h2><a class="small" href="?unqueued={{if not .Unqueued}}1{{end}}&revised={{if .Revised}}1{{end}}">{{if .Unqueued}}queued only{{else}}with open todos{{end}}</a></div>
+    {{if .Queue}}
+    <form method="get" action="/new">
+      <ul class="rows">{{range .Queue}}{{template "queuerow" .}}{{end}}</ul>
+      <div class="queue-go"><button class="mini">Start task from selected</button></div>
+    </form>
+    {{else}}<p class="quiet-line">Nothing queued.</p>{{end}}
+    {{template "queueadd" .}}
+  </section>
 
   <section class="panel">
-    <div class="head"><h2>Decisions</h2><a class="small" href="?kind=decision#log">all</a></div>
+    <div class="head"><h2>Decisions</h2><span class="small"><a href="?revised={{if not .Revised}}1{{end}}&unqueued={{if .Unqueued}}1{{end}}">{{if .Revised}}hide revised{{else}}include revised{{end}}</a> · <a href="?kind=decision#log">log</a></span></div>
     <ul class="rows">{{range .Decisions}}{{template "entry-here" .}}{{else}}<li class="quiet-line">No decisions yet.</li>{{end}}</ul>
   </section>
 
@@ -132,6 +141,7 @@
 
 {{define "tilebody"}}{{range .}}{{if eq .Kind "assistant"}}<div class="ti assistant prose">{{md .Text}}</div>
 {{else if eq .Kind "user"}}<div class="ti user"><div class="clamp6">{{.Text}}</div></div>
+{{else if eq .Kind "compact"}}<details class="ti compact"><summary>context compacted (earlier conversation summarised)</summary><div class="summary">{{.Text}}</div></details>
 {{else if eq .Kind "tool"}}<div class="ti tool" title="{{.Text}}">{{.Text}}</div>
 {{else}}<div class="ti result{{if .Err}} err{{end}}" title="{{.Text}}">{{.Text}}</div>
 {{end}}{{else}}<p class="quiet-line">No transcript to show.</p>{{end}}{{end}}

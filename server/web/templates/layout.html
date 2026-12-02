@@ -46,43 +46,65 @@
 
 {{define "where"}}{{if .TaskID}}<a class="chip" href="/t/{{.TaskID}}">{{.TaskName}}</a>{{end}}{{end}}
 
-{{define "entry"}}<li class="row">
+{{define "entry"}}<li class="row{{if ne .Status "active"}} inactive{{end}}">
   <time title="{{.At}}">{{ago .At}}</time>
-  <div class="clamp" data-key="e{{.ID}}">{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{.Text}}{{if multi}}{{with .ServerName}} <span class="muted">· {{.}}</span>{{end}}{{end}}</div>
+  <div class="clamp" data-key="e{{.ID}}">{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{template "entrytext" .}}</div>
   {{template "entryacts" .}}
 </li>{{end}}
 
-{{define "entry-here"}}<li class="row">
+{{define "entry-here"}}<li class="row{{if ne .Status "active"}} inactive{{end}}">
   <time title="{{.At}}">{{ago .At}}</time>
-  <div class="clamp" data-key="e{{.ID}}">{{template "where" .}}{{.Text}}{{if multi}}{{with .ServerName}} <span class="muted">· {{.}}</span>{{end}}{{end}}</div>
+  <div class="clamp" data-key="e{{.ID}}">{{template "where" .}}{{template "entrytext" .}}</div>
   {{template "entryacts" .}}
 </li>{{end}}
 
-{{/* Phase 2: revoke / change buttons for a decision go in this slot. */}}
-{{define "entryacts"}}{{if eq .Kind "decision"}}<span class="acts" data-slot="decision-actions" data-id="{{.ID}}"></span>{{end}}{{end}}
-
-{{define "logline"}}<li class="row">
+{{define "logline"}}<li class="row{{if ne .Status "active"}} inactive{{end}}" id="d{{.ID}}">
   <time title="{{.At}}">{{ago .At}}</time>
-  <div class="clamp" data-key="e{{.ID}}"><span class="kind k-{{.Kind}}">{{.Kind}}</span>{{template "where" .}}{{.Text}}{{if multi}}{{with .ServerName}} <span class="muted">· {{.}}</span>{{end}}{{end}}</div>
+  <div class="clamp" data-key="e{{.ID}}"><span class="kind k-{{.Kind}}">{{.Kind}}</span>{{template "where" .}}{{template "entrytext" .}}</div>
   {{template "entryacts" .}}
 </li>{{end}}
+
+{{define "entrytext"}}{{if eq .Status "revoked"}}<span class="revnote" title="{{.StatusAt}}{{with .StatusBy}} by {{.}}{{end}}">revoked{{with .StatusReason}}: {{.}}{{end}}</span> {{else if eq .Status "superseded"}}<span class="revnote">replaced by <a href="{{if .ProjectID}}/p/{{.ProjectID}}?kind={{.Kind}}{{else}}/t/{{.TaskID}}{{end}}#d{{.ReplacedBy}}" title="{{.Replacement}}">d{{.ReplacedBy}}</a></span> {{end}}<span class="txt">{{.Text}}</span>{{if .Replaces}} <span class="muted" title="Replaces d{{.Replaces}}">(revised)</span>{{end}}{{if multi}}{{with .ServerName}} <span class="muted">· {{.}}</span>{{end}}{{end}}{{end}}
+
+{{define "entryacts"}}{{if and (eq .Kind "decision") (eq .Status "active")}}<span class="acts">
+  <details class="pop" id="rv-{{.ID}}"><summary class="minibtn" title="Withdraw it, with a reason">revoke</summary>
+    <form method="post" action="/log/{{.ID}}/revoke"><input name="reason" required placeholder="Why it no longer holds" aria-label="Reason"><button class="mini">Revoke {{.Ref}}</button></form></details>
+  <details class="pop" id="ch-{{.ID}}"><summary class="minibtn" title="Record new text in its place">change</summary>
+    <form method="post" action="/log/{{.ID}}/revise"><textarea name="text" rows="4" required aria-label="New text">{{.Text}}</textarea><button class="mini">Replace {{.Ref}}</button></form></details>
+</span>{{end}}{{end}}
 
 {{define "todo"}}<li class="row todo s-{{.Status}}" title="{{.Handle}}">
   <time title="{{.CreatedAt}}">{{ago .CreatedAt}}</time>
-  <div class="clamp" data-key="d{{.ID}}">{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{.Text}}</div>
+  <div class="clamp" data-key="d{{.ID}}">{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{template "todobadges" .}}{{.Text}}</div>
   {{template "todoacts" .}}
 </li>{{end}}
 
 {{define "todo-here"}}<li class="row todo s-{{.Status}}" title="{{.Handle}}">
   <time title="{{.CreatedAt}}">{{ago .CreatedAt}}</time>
-  <div class="clamp" data-key="d{{.ID}}">{{template "where" .}}{{.Text}}</div>
+  <div class="clamp" data-key="d{{.ID}}">{{template "where" .}}{{template "todobadges" .}}{{.Text}}</div>
   {{template "todoacts" .}}
 </li>{{end}}
 
-{{/* Phase 2: queue / assign-to-task buttons for a todo join done and drop in this slot. */}}
-{{define "todoacts"}}<span class="acts" data-slot="todo-actions" data-id="{{.ID}}">
-  {{if eq .Status "open"}}<form method="post" action="/todos/{{.ID}}/done"><button class="mini" title="Mark done">done</button></form><form method="post" action="/todos/{{.ID}}/drop"><button class="mini quiet" title="Drop it">drop</button></form>
+{{define "todobadges"}}{{if eq .Status "open"}}{{if .AssignedTaskID}}<a class="badge working" href="/t/{{.AssignedTaskID}}" title="Assigned {{.AssignedAt}}">in progress: {{.AssignedTaskName}}</a> {{else if .QueuedAt}}<span class="badge queued" title="Queued {{.QueuedAt}}">queued</span> {{end}}{{with .ReturnedFromTaskName}}<a class="badge back" href="/t/{{$.ReturnedFromTaskID}}" title="Its task closed with it still open">back from {{.}}</a> {{end}}{{end}}{{end}}
+
+{{define "todoacts"}}<span class="acts">
+  {{if eq .Status "open"}}<form method="post" action="/todos/{{.ID}}/done"><button class="mini" title="Mark done">done</button></form><form method="post" action="/todos/{{.ID}}/drop"><button class="mini quiet" title="Drop it">drop</button></form>{{template "queuebtn" .}}
   {{else}}<span class="badge">{{.Status}}</span><form method="post" action="/todos/{{.ID}}/reopen"><button class="mini quiet">reopen</button></form>{{end}}
 </span>{{end}}
+
+{{define "queuebtn"}}{{if .AssignedTaskID}}<form method="post" action="/todos/{{.ID}}/queue"><button class="mini quiet" title="Take it back from {{.AssignedTaskName}} into the queue">requeue</button></form>{{else if .QueuedAt}}<form method="post" action="/todos/{{.ID}}/unqueue"><button class="mini quiet" title="Take it out of the work queue">unqueue</button></form>{{else}}<form method="post" action="/todos/{{.ID}}/queue"><button class="mini quiet" title="Put it in the work queue">queue</button></form>{{end}}{{end}}
+
+{{/* The work queue: one GET form to /new, so ticked todos become a new task's brief; a row's own buttons post elsewhere with formaction. */}}
+{{define "queuerow"}}<li class="row q">
+  <input type="checkbox" name="todo" value="{{.ID}}" aria-label="Select {{.Handle}}" title="{{.Handle}}">
+  <div class="clamp" data-key="q{{.ID}}">{{template "where" .}}{{if not .QueuedAt}}<span class="badge" title="Open, not in the queue">not queued</span> {{end}}{{with .ReturnedFromTaskName}}<a class="badge back" href="/t/{{$.ReturnedFromTaskID}}" title="Its task closed with it still open">back from {{.}}</a> {{end}}{{.Text}}</div>
+  <span class="acts">{{if .QueuedAt}}<button class="mini quiet" formmethod="post" formaction="/todos/{{.ID}}/unqueue" title="Take it out of the work queue">unqueue</button>{{else}}<button class="mini quiet" formmethod="post" formaction="/todos/{{.ID}}/queue" title="Put it in the work queue">queue</button>{{end}}</span>
+</li>{{end}}
+
+{{define "queueadd"}}<form method="post" action="/queue" class="inline queue-add">
+  {{if .Project}}<input type="hidden" name="project" value="{{.Project}}">{{else}}<select name="project" required aria-label="Project"><option value="">project…</option>{{range .Projects}}<option value="{{.Project.ID}}">{{.Project.Name}}</option>{{end}}</select>{{end}}
+  <input name="text" required placeholder="Add a todo to the queue" aria-label="New todo">
+  <button class="mini">Add</button>
+</form>{{end}}
 
 {{define "docs"}}<ul class="list">{{range .}}<li><a href="{{docURL .}}" title="{{.Path}}">{{.Path}}</a> <span class="muted">{{bytes .Size}} · {{ago .UpdatedAt}}{{if multi}}{{with .ServerName}} · {{.}}{{end}}{{end}}</span></li>{{else}}<li class="muted">None.</li>{{end}}</ul>{{end}}

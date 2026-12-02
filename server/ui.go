@@ -172,6 +172,21 @@ func (s *Server) uiError(w http.ResponseWriter, r *http.Request, status int, msg
 	s.renderStatus(w, r, status, "error", pageData{"Title": "Error", "Message": msg, "Live": false})
 }
 
+// uiStoreError shows a store error the way the CLI does, without the
+// sentinel's prefix.
+func (s *Server) uiStoreError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		s.uiError(w, r, 404, "Not found.")
+	case errors.Is(err, ErrConflict):
+		s.uiError(w, r, 409, strings.TrimPrefix(err.Error(), ErrConflict.Error()+": "))
+	case errors.Is(err, ErrInvalid):
+		s.uiError(w, r, 400, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": "))
+	default:
+		s.uiError(w, r, 500, err.Error())
+	}
+}
+
 func back(w http.ResponseWriter, r *http.Request, fallback string) {
 	to := fallback
 	if ref := r.Header.Get("Referer"); ref != "" {
@@ -192,6 +207,8 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("GET /p/{ref}", s.uiProject)
 	m.HandleFunc("POST /p/{ref}/capture", s.uiCapture)
 	m.HandleFunc("POST /todos/{id}/{action}", s.uiTodo)
+	m.HandleFunc("POST /log/{id}/{action}", s.uiLogAction)
+	m.HandleFunc("POST /queue", s.uiQueueAdd)
 	m.HandleFunc("GET /t/{ref}", s.uiTask)
 	m.HandleFunc("GET /s/{id}/tail", s.uiTile)
 	m.HandleFunc("GET /doc", s.uiDoc)
@@ -352,10 +369,45 @@ func (s *Server) uiOverview(w http.ResponseWriter, r *http.Request) {
 	})
 	waiting, working, idle := s.waitingAndWorking(ctx, sessions)
 	loose, _ := s.store.Tasks(ctx, TaskFilter{NoProject: true, Status: "active"})
-	decisions, _ := s.store.Log(ctx, LogFilter{Kind: "decision", Limit: 15})
+	revised := r.URL.Query().Get("revised") == "1"
+	decisions, _ := s.store.Log(ctx, LogFilter{Kind: "decision", Limit: 15, Status: logStatus(revised)})
 	todos, _ := s.store.LatestTodos(ctx, 15)
+	queued, _ := s.store.Queue(ctx, QueueFilter{})
 	s.render(w, r, "overview", pageData{"Title": "Now", "Projects": sums, "Waiting": waiting, "Working": working, "Idle": idle,
-		"Loose": loose, "Decisions": decisions, "Todos": todos})
+		"Loose": loose, "Decisions": decisions, "Revised": revised, "Todos": todos, "Queue": queueGroups(queued), "QueueCount": len(queued)})
+}
+
+// logStatus is the filter for a list that hides revised entries unless asked.
+func logStatus(revised bool) string {
+	if revised {
+		return "all"
+	}
+	return ""
+}
+
+type queueGroup struct {
+	Name, Link string
+	Todos      []Todo
+}
+
+// queueGroups keeps the queue's order (oldest first) within each project.
+func queueGroups(ts []Todo) []queueGroup {
+	var groups []queueGroup
+	index := map[string]int{}
+	for _, t := range ts {
+		key, name, link := t.ProjectID, t.ProjectName, "/p/"+t.ProjectID
+		if key == "" {
+			key, name, link = "t:"+t.TaskID, t.TaskName, "/t/"+t.TaskID
+		}
+		i, ok := index[key]
+		if !ok {
+			i = len(groups)
+			index[key] = i
+			groups = append(groups, queueGroup{Name: name, Link: link})
+		}
+		groups[i].Todos = append(groups[i].Todos, t)
+	}
+	return groups
 }
 
 func (s *Server) uiCreateProject(w http.ResponseWriter, r *http.Request) {
@@ -390,7 +442,7 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
-	f := LogFilter{ProjectID: p.ID, Kind: q.Get("kind"), Query: q.Get("q"), Limit: 60, Before: before}
+	f := LogFilter{ProjectID: p.ID, Kind: q.Get("kind"), Query: q.Get("q"), Limit: 60, Before: before, Status: "all"}
 	if tn := q.Get("task"); tn != "" {
 		if t, err := s.store.ResolveTask(ctx, tn); err == nil {
 			f.TaskID = t.ID
@@ -405,8 +457,19 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 	if len(entries) == f.Limit {
 		older = entries[len(entries)-1].ID
 	}
-	decisions, _ := s.store.Log(ctx, LogFilter{ProjectID: p.ID, Kind: "decision", Limit: 12})
+	revised := q.Get("revised") == "1"
+	decisions, _ := s.store.Log(ctx, LogFilter{ProjectID: p.ID, Kind: "decision", Limit: 12, Status: logStatus(revised)})
 	todos, _ := s.store.Todos(ctx, TodoFilter{ProjectID: p.ID, Status: "open"})
+	queue, _ := s.store.Queue(ctx, QueueFilter{ProjectID: p.ID})
+	queued := len(queue)
+	unqueued := q.Get("unqueued") == "1"
+	if unqueued {
+		for _, t := range todos {
+			if t.QueuedAt == "" && t.AssignedTaskID == "" {
+				queue = append(queue, t)
+			}
+		}
+	}
 	topTodos := todos
 	if len(topTodos) > 12 {
 		topTodos = topTodos[:12]
@@ -455,7 +518,7 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 	memSlug, memFiles := s.projectMemory(sum.Workspaces)
 	s.render(w, r, "project", pageData{
 		"Title": p.Name, "Project": p.ID, "P": p, "Summary": sum, "Log": entries, "Older": older, "Filter": f, "TaskFilter": q.Get("task"),
-		"Decisions": decisions, "Todos": topTodos, "TodoCount": len(todos), "Waiting": waiting, "Working": working,
+		"Decisions": decisions, "Revised": revised, "Queue": queue, "QueueCount": queued, "Unqueued": unqueued, "Todos": topTodos, "TodoCount": len(todos), "Waiting": waiting, "Working": working,
 		"Handoffs": handoffs, "Handoff": handoff, "DocGroups": groupDocs(notes), "LiveTasks": live, "PastTasks": past,
 		"Tiles": s.tiles(ctx, sum), "LogOpen": f.Kind != "" || f.Query != "" || f.TaskID != "" || before > 0,
 		"MemorySlug": memSlug, "MemoryFiles": memFiles,
@@ -582,23 +645,73 @@ func (s *Server) uiCapture(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) uiTodo(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	ts, err := s.store.queryTodos(r.Context(), `WHERE d.id = ?`, id)
-	if err != nil || len(ts) == 0 {
+	t, err := s.store.TodoByID(r.Context(), id)
+	if err != nil {
 		s.uiError(w, r, 404, "No such todo.")
-		return
-	}
-	status := map[string]string{"done": "done", "drop": "dropped", "reopen": "open"}[r.PathValue("action")]
-	if status == "" {
-		s.uiError(w, r, 400, "unknown action")
 		return
 	}
 	// By row, not by handle, so an old collision cannot make a click mean
 	// another todo; and closed by no task, since the operator closed it.
-	if _, err := s.store.setTodoStatus(r.Context(), ts[0], status, "", ""); err != nil {
-		s.uiError(w, r, 500, err.Error())
+	switch action := r.PathValue("action"); action {
+	case "queue", "unqueue":
+		_, err = s.store.SetTodoQueued(r.Context(), t.ID, action == "queue")
+	default:
+		status := map[string]string{"done": "done", "drop": "dropped", "reopen": "open"}[action]
+		if status == "" {
+			s.uiError(w, r, 400, "unknown action")
+			return
+		}
+		_, err = s.store.setTodoStatus(r.Context(), t, status, "", "")
+	}
+	if err != nil {
+		s.uiStoreError(w, r, err)
 		return
 	}
 	back(w, r, "/todos")
+}
+
+// uiLogAction revokes an entry (a reason is required) or records new text in
+// its place, as the operator.
+func (s *Server) uiLogAction(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	var err error
+	switch r.PathValue("action") {
+	case "revoke":
+		reason := strings.TrimSpace(r.FormValue("reason"))
+		if reason == "" {
+			s.uiError(w, r, 400, "Say why it is revoked; the reason is what agents and you will see later.")
+			return
+		}
+		_, err = s.store.RevokeLog(r.Context(), id, reason, "operator")
+	case "revise":
+		_, err = s.store.ReviseLog(r.Context(), id, r.FormValue("text"), "operator", Scope{})
+	default:
+		s.uiError(w, r, 400, "unknown action")
+		return
+	}
+	if err != nil {
+		s.uiStoreError(w, r, err)
+		return
+	}
+	back(w, r, "/")
+}
+
+// uiQueueAdd records a todo and queues it in one step.
+func (s *Server) uiQueueAdd(w http.ResponseWriter, r *http.Request) {
+	p, err := s.store.ResolveProject(r.Context(), r.FormValue("project"))
+	if err != nil {
+		s.uiError(w, r, 400, "Choose a project for the todo.")
+		return
+	}
+	t, err := s.store.AddTodo(r.Context(), Scope{ProjectID: p.ID}, r.FormValue("text"))
+	if err == nil {
+		_, err = s.store.SetTodoQueued(r.Context(), t.ID, true)
+	}
+	if err != nil {
+		s.uiStoreError(w, r, err)
+		return
+	}
+	back(w, r, "/p/"+p.ID)
 }
 
 func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
@@ -609,7 +722,7 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	events, _ := s.store.TaskEvents(ctx, t.ID, "")
-	entries, _ := s.store.Log(ctx, LogFilter{TaskID: t.ID, Limit: 200})
+	entries, _ := s.store.Log(ctx, LogFilter{TaskID: t.ID, Limit: 200, Status: "all"})
 	todos, _ := s.store.Todos(ctx, TodoFilter{TaskID: t.ID})
 	docs, _ := s.store.Docs(ctx, DocFilter{ProjectID: t.ProjectID, TaskID: t.ID})
 	sessions, _ := s.store.LiveSessions(ctx, SessionFilter{TaskID: t.ID})
@@ -814,7 +927,51 @@ func (s *Server) uiSaveTemplate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) uiNew(w http.ResponseWriter, r *http.Request) {
-	s.render(w, r, "new", s.newTaskPage(r.Context(), pageData{"Selected": r.URL.Query().Get("project")}, nil))
+	ctx := r.Context()
+	data := pageData{"Selected": r.URL.Query().Get("project")}
+	if todos := s.chosenTodos(ctx, r.URL.Query()["todo"]); len(todos) > 0 {
+		data["Todos"] = todos
+		data["Req"] = SpawnRequest{Brief: todoBrief(todos)}
+		shared := todos[0].ProjectName
+		for _, t := range todos {
+			if t.ProjectName != shared {
+				shared = ""
+			}
+		}
+		if shared != "" {
+			data["Selected"] = shared
+		}
+	}
+	s.render(w, r, "new", s.newTaskPage(ctx, data, nil))
+}
+
+// chosenTodos are the open todos picked in a queue, by row id.
+func (s *Server) chosenTodos(ctx context.Context, ids []string) []Todo {
+	var out []Todo
+	seen := map[int64]bool{}
+	for _, v := range ids {
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if t, err := s.store.TodoByID(ctx, id); err == nil && t.Status == "open" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// todoBrief is the starting brief for a task made from queued todos; the
+// operator edits it before starting.
+func todoBrief(todos []Todo) string {
+	var b strings.Builder
+	b.WriteString("# Todos from the work queue\n\nThis task takes over these todos:\n\n")
+	for _, t := range todos {
+		fmt.Fprintf(&b, "- (%s) %s — from %s\n", t.Handle, t.Text, unknownTask(t.TaskName))
+	}
+	b.WriteString("\nWhen one is finished, close it with `iwork done <id>`; if it turns out not to be wanted, `iwork drop <id>`.\n")
+	return b.String()
 }
 
 // newTaskPage fills in what the form offers to pick from, so nothing has to be
@@ -866,6 +1023,11 @@ func (s *Server) repoChoices(ctx context.Context) []string {
 }
 
 func (s *Server) uiSpawn(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		s.uiError(w, r, 400, "Could not read the form: "+err.Error())
+		return
+	}
+	ctx := r.Context()
 	var repos []string
 	seen := map[string]bool{}
 	for _, v := range append(r.Form["repo"], strings.Fields(r.FormValue("repos"))...) {
@@ -875,18 +1037,46 @@ func (s *Server) uiSpawn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	req := SpawnRequest{Project: r.FormValue("project"), Branch: strings.TrimSpace(r.FormValue("branch")),
-		Repos: repos, From: strings.TrimSpace(r.FormValue("from")), Message: strings.TrimSpace(r.FormValue("message"))}
+		Repos: repos, From: strings.TrimSpace(r.FormValue("from")), Message: strings.TrimSpace(r.FormValue("message")),
+		Brief: strings.ReplaceAll(r.FormValue("brief"), "\r\n", "\n")}
 	if req.Project != "" {
-		if p, err := s.store.ResolveProject(r.Context(), req.Project); err == nil {
+		if p, err := s.store.ResolveProject(ctx, req.Project); err == nil {
 			req.Project = p.Name
 		}
 	}
-	out, err := s.Spawn(r.Context(), req)
-	data := s.newTaskPage(r.Context(), pageData{"Selected": req.Project, "Req": req, "Output": out}, req.Repos)
+	todos := s.chosenTodos(ctx, r.Form["todo"])
+	out, err := s.Spawn(ctx, req)
+	data := pageData{"Selected": req.Project, "Req": req, "Output": out, "Todos": todos}
 	if err != nil {
 		data["Error"] = err.Error()
 	} else {
 		data["Done"] = true
+		if len(todos) > 0 {
+			data["Assigned"], data["AssignError"] = s.assignToSpawned(ctx, req.Branch, todos)
+		}
 	}
-	s.render(w, r, "new", data)
+	s.render(w, r, "new", s.newTaskPage(ctx, data, req.Repos))
+}
+
+// assignToSpawned hands the todos to the task iwork just made: the newest live
+// task on the requested branch.
+func (s *Server) assignToSpawned(ctx context.Context, branch string, todos []Todo) (*Task, string) {
+	tasks, err := s.store.Tasks(ctx, TaskFilter{Status: "active"})
+	if err != nil {
+		return nil, err.Error()
+	}
+	for _, t := range tasks {
+		if t.Branch != branch {
+			continue
+		}
+		ids := make([]int64, 0, len(todos))
+		for _, d := range todos {
+			ids = append(ids, d.ID)
+		}
+		if _, err := s.store.AssignTodos(ctx, t.ID, ids); err != nil {
+			return &t, err.Error()
+		}
+		return &t, ""
+	}
+	return nil, "no live task on branch " + branch + " was found, so the todos stay where they were"
 }
