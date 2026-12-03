@@ -186,7 +186,7 @@ func TestAssistantTurnRunsClaudeHeadlessAndResumes(t *testing.T) {
 	}
 	first, second := runs[0], runs[1]
 	for flag, want := range map[string]string{"--output-format": "stream-json", "--model": "sonnet", "--permission-mode": "dontAsk",
-		"--permission-prompts": "none", "--tools": "Bash,Read,Grep,Glob,WebFetch,ToolSearch"} {
+		"--permission-prompts": "none", "--tools": "Bash,Read,Grep,Glob,ToolSearch"} {
 		if got := flagValue(first, flag); got != want {
 			t.Errorf("%s %q, want %q", flag, got, want)
 		}
@@ -197,7 +197,7 @@ func TestAssistantTurnRunsClaudeHeadlessAndResumes(t *testing.T) {
 		}
 	}
 	allow, deny := flagList(first, "--allowedTools"), flagList(first, "--disallowedTools")
-	for _, want := range []string{"Bash(iwork search:*)", "Bash(iwork propose:*)", "Bash(iwork todo --fix:*)", "Bash(iwork decided:*)", "Read", "WebFetch", "mcp__sentry", "mcp__claude_ai_Linear"} {
+	for _, want := range []string{"Bash(iwork search:*)", "Bash(iwork propose:*)", "Bash(iwork todo --fix:*)", "Bash(iwork decided:*)", "Read", "mcp__sentry", "mcp__claude_ai_Linear"} {
 		if !has(allow, want) {
 			t.Errorf("allowed: no %s in %q", want, allow)
 		}
@@ -545,6 +545,49 @@ func TestAssistantGuard(t *testing.T) {
 	}
 	if code := cmdAssistantGuard(strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"iwork search x"}}`), &stderr); code != 0 {
 		t.Errorf("and lets the list through: %d", code)
+	}
+}
+
+func TestAssistantGuardKeepsReadsInsideTheRoots(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repos", "api")
+	outside := t.TempDir()
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(repo, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	roots := []string{filepath.Join(root, "repos")}
+	for _, tc := range []struct {
+		tool, filePath, path, pattern, glob string
+		ok                                  bool
+	}{
+		{tool: "Read", filePath: filepath.Join(repo, "main.go"), ok: true},
+		{tool: "Read", filePath: "main.go", ok: true},
+		{tool: "Read", filePath: filepath.Join(repo, "..", "..", "..", "x"), ok: false},
+		{tool: "Read", filePath: filepath.Join(outside, "notes.md"), ok: false},
+		{tool: "Read", filePath: filepath.Join(repo, "escape", "notes.md"), ok: false},
+		{tool: "Read", filePath: filepath.Join(repo, ".env"), ok: false},
+		{tool: "Read", filePath: filepath.Join(repo, ".env.production"), ok: false},
+		{tool: "Read", filePath: filepath.Join(repo, "certs", "server.KEY"), ok: false},
+		{tool: "Read", filePath: filepath.Join(repo, "id_ed25519"), ok: false},
+		{tool: "Read", filePath: filepath.Join(repo, ".envrc.example.go"), ok: true},
+		{tool: "Grep", path: repo, glob: "*.go", ok: true},
+		{tool: "Grep", path: repo, glob: ".env*", ok: false},
+		{tool: "Grep", path: repo, glob: "*.{go,pem}", ok: false},
+		{tool: "Grep", path: outside, ok: false},
+		{tool: "Grep", ok: true},
+		{tool: "Glob", pattern: "**/*.go", ok: true},
+		{tool: "Glob", pattern: filepath.Join(outside, "**", "*.go"), ok: false},
+		{tool: "Glob", pattern: filepath.Join(repo, "**", "*.go"), ok: true},
+		{tool: "Glob", path: repo, pattern: "**/*.pem", ok: false},
+		{tool: "mcp__sentry__get_issue", ok: true},
+	} {
+		why := guardPaths(tc.tool, tc.filePath, tc.path, tc.pattern, tc.glob, repo, roots)
+		if (why == "") != tc.ok {
+			t.Errorf("%s %q %q %q %q: refused %q, want allowed=%v", tc.tool, tc.filePath, tc.path, tc.pattern, tc.glob, why, tc.ok)
+		}
 	}
 }
 

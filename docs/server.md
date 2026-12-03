@@ -258,7 +258,11 @@ exist for it), and a PreToolUse hook, `iworkd assistant-guard`, that refuses
 any call outside the list even when the operator's own settings allow it (an
 `allow` of `Bash(gh pr *)` in `~/.claude/settings.json` does not reach it).
 The guard also refuses a Bash command that chains, pipes, redirects or
-substitutes outside quotes. The default allowlist, in Claude Code's syntax
+substitutes outside quotes, and keeps Read, Grep and Glob inside the
+assistant's folder, the task and project folders and the repositories
+(`IWORK_REPO_DIR`), never opening files that usually hold secrets (`.env*`,
+`*.pem`, `*.key`, `id_*` keys, credentials) anywhere. Fetching web pages is
+off unless added (`+WebFetch`). The default allowlist, in Claude Code's syntax
 (`cmd:*` is the command alone or with arguments; `*` in an MCP name is any
 text):
 
@@ -270,7 +274,7 @@ Bash(iwork doc ls:*)  Bash(iwork doc cat:*)  Bash(iwork brief:*)  Bash(iwork rep
 Bash(iwork whoami:*)  Bash(iwork guide:*)  Bash(iwork --complete-repos:*)
 Bash(iwork todo --fix:*)  Bash(iwork todo --improve:*)  Bash(iwork todo --check:*)
 Bash(iwork todo --decide:*)  Bash(iwork decided:*)  Bash(iwork propose:*)
-Read  Grep  Glob  WebFetch  ToolSearch
+Read  Grep  Glob  ToolSearch
 mcp__sentry__get_*  mcp__sentry__search_*  mcp__sentry__find_*
 mcp__claude_ai_Datadog__get_*  mcp__claude_ai_Datadog__search_*  mcp__claude_ai_Datadog__list_*
 mcp__claude_ai_Datadog__analyze_*  mcp__claude_ai_Datadog__aggregate_*  mcp__claude_ai_Datadog__load_*

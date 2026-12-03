@@ -39,6 +39,8 @@ type AssistantConfig struct {
 	Guard string
 	// ServerURL is how the assistant's iwork commands reach this server.
 	ServerURL string
+	// Roots are the folders Read, Grep and Glob may look in.
+	Roots []string
 }
 
 // The allowlist in Claude Code's permission syntax, which the guard reads the
@@ -72,7 +74,6 @@ var defaultAssistantAllow = []string{
 	"Read",
 	"Grep",
 	"Glob",
-	"WebFetch",
 	"ToolSearch",
 	"mcp__sentry__get_*",
 	"mcp__sentry__search_*",
@@ -681,6 +682,7 @@ func (a *assistant) env(threadID string) []string {
 	}
 	env = append(env, "PATH="+path, "IWORK_ASSISTANT_THREAD="+threadID,
 		"IWORK_ASSISTANT_ALLOW="+strings.Join(a.cfg.allow(), "\n"), "IWORK_ASSISTANT_DENY="+strings.Join(a.cfg.deny(), "\n"),
+		"IWORK_ASSISTANT_ROOTS="+strings.Join(append([]string{a.cfg.Dir}, a.cfg.Roots...), "\n"),
 		"IWORK_NO_TMUX=1", "IWORK_SERVER_AUTOSTART=off")
 	if a.cfg.ServerURL != "" {
 		env = append(env, "IWORK_SERVER_URL="+a.cfg.ServerURL)

@@ -543,8 +543,11 @@
         if (seq !== swSeq) return;
         swItems = d.items || [];
         if (q) {
+          var matched = swItems.length > 0;
           swItems.push({ kind: "search", label: "Search everything for “" + q + "”", url: "/search?q=" + encodeURIComponent(q) });
-          swItems.unshift({ kind: "ask", label: "Ask iwork: " + q, ask: q });
+          var it = { kind: "ask", label: "Ask iwork: " + q, ask: q, sub: navigator.platform.indexOf("Mac") === 0 ? "⌘↵" : "Ctrl+↵" };
+          if (matched) swItems.push(it);
+          else swItems.unshift(it);
         }
         swAt = 0;
         swRender();
@@ -605,6 +608,10 @@
         if (!swItems.length) return;
         swAt = (swAt + (e.key === "ArrowDown" ? 1 : swItems.length - 1)) % swItems.length;
         swRender();
+      } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && swq.value.trim()) {
+        e.preventDefault();
+        swClose();
+        ask(swq.value.trim());
       } else if (e.key === "Enter") {
         e.preventDefault();
         swGo(swAt);

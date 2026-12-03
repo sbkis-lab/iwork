@@ -9322,6 +9322,7 @@ SERVER_EXTRA_ARGS=()
 [[ -z "${IWORK_CLAUDE:-}" ]] || SERVER_EXTRA_ARGS+=(--claude "$IWORK_CLAUDE")
 [[ -z "${IWORK_ASSISTANT_MODEL:-}" ]] || SERVER_EXTRA_ARGS+=(--assistant-model "$IWORK_ASSISTANT_MODEL")
 [[ -z "${IWORK_ASSISTANT_TOOLS:-}" ]] || SERVER_EXTRA_ARGS+=(--assistant-tools "$IWORK_ASSISTANT_TOOLS")
+[[ -z "$REPO_DIR" ]] || SERVER_EXTRA_ARGS+=(--repo-dir "$REPO_DIR")
 
 # Starts this machine's server in the background and waits for it to answer.
 # A schema upgrade (backup, then migrations) runs before it listens, so on a

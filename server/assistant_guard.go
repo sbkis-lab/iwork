@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -16,7 +17,11 @@ func cmdAssistantGuard(in io.Reader, stderr io.Writer) int {
 	var input struct {
 		ToolName  string `json:"tool_name"`
 		ToolInput struct {
-			Command string `json:"command"`
+			Command  string `json:"command"`
+			FilePath string `json:"file_path"`
+			Path     string `json:"path"`
+			Pattern  string `json:"pattern"`
+			Glob     string `json:"glob"`
 		} `json:"tool_input"`
 	}
 	if err := json.NewDecoder(in).Decode(&input); err != nil {
@@ -29,7 +34,114 @@ func cmdAssistantGuard(in io.Reader, stderr io.Writer) int {
 		fmt.Fprintln(stderr, why)
 		return 2
 	}
+	ti := input.ToolInput
+	cwd, _ := os.Getwd()
+	if why := guardPaths(input.ToolName, ti.FilePath, ti.Path, ti.Pattern, ti.Glob, cwd, nonEmptyLines(os.Getenv("IWORK_ASSISTANT_ROOTS"))); why != "" {
+		fmt.Fprintln(stderr, why)
+		return 2
+	}
 	return 0
+}
+
+// guardPaths keeps Read, Grep and Glob inside the folders iworkd named (the
+// assistant's own, the task and project folders, the repositories) and away
+// from files that usually hold secrets, wherever they are.
+func guardPaths(tool, filePath, path, pattern, glob, cwd string, roots []string) string {
+	var target, nameGlob string
+	switch tool {
+	case "Read":
+		target = filePath
+	case "Grep":
+		target, nameGlob = path, glob
+	case "Glob":
+		target, nameGlob = path, pattern
+		if filepath.IsAbs(pattern) {
+			target, nameGlob = globDir(pattern), filepath.Base(pattern)
+		}
+	default:
+		return ""
+	}
+	if target == "" {
+		target = cwd
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(cwd, target)
+	}
+	target = realPath(target)
+	if secretName(filepath.Base(target)) || secretGlob(nameGlob) {
+		return "The iwork assistant does not read files that usually hold secrets (.env, keys, certificates, credentials)."
+	}
+	for _, r := range roots {
+		if within(realPath(r), target) {
+			return ""
+		}
+	}
+	return target + " is outside the folders the iwork assistant may read: its own, the task and project folders, and the repositories."
+}
+
+// realPath resolves symlinks in the longest part of p that exists, so a link
+// inside a root cannot point the assistant outside it.
+func realPath(p string) string {
+	p = filepath.Clean(p)
+	rest := ""
+	for dir := p; ; dir = filepath.Dir(dir) {
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(real, rest)
+		}
+		if dir == filepath.Dir(dir) {
+			return p
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
+	}
+}
+
+func within(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// globDir is the fixed directory an absolute glob starts from.
+func globDir(pattern string) string {
+	dir := filepath.Dir(pattern)
+	for strings.ContainsAny(dir, "*?[{") {
+		dir = filepath.Dir(dir)
+	}
+	return dir
+}
+
+var secretPatterns = []string{".env", ".env.*", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*",
+	".netrc", ".npmrc", ".pypirc", "credentials", "credentials.*", "*.keystore", "*.jks", ".git-credentials"}
+
+func secretName(name string) bool {
+	name = strings.ToLower(name)
+	for _, p := range secretPatterns {
+		if ok, _ := filepath.Match(p, name); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// secretGlob is a name glob aimed at secret files, such as ".env*" or "**/*.pem".
+func secretGlob(g string) bool {
+	if g == "" {
+		return false
+	}
+	g = strings.ToLower(filepath.Base(g))
+	if open, close := strings.IndexByte(g, '{'), strings.IndexByte(g, '}'); open >= 0 && close > open {
+		for _, alt := range strings.Split(g[open+1:close], ",") {
+			if secretGlob(g[:open] + alt + g[close+1:]) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, probe := range []string{".env", ".env.local", "x.pem", "x.key", "x.p12", "id_rsa", "id_ed25519", "credentials", ".netrc", ".git-credentials"} {
+		if ok, _ := filepath.Match(g, probe); ok && g != "*" && g != "*.*" && g != "**" {
+			return true
+		}
+	}
+	return false
 }
 
 func nonEmptyLines(s string) []string {

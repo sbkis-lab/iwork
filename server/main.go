@@ -28,7 +28,7 @@ func usage() {
 
 Usage:
   iworkd serve  --db <file> [--addr 127.0.0.1:7420] [--state-dir <d>] [--token <t>]
-                [--projects-dir <d>] [--tasks-dir <d>] [--claude-dir <d>] [--codex-dir <d>] [--context-windows <m=n,...>]
+                [--projects-dir <d>] [--tasks-dir <d>] [--repo-dir <d>] [--claude-dir <d>] [--codex-dir <d>] [--context-windows <m=n,...>]
                 [--iwork <path>] [--allow-spawn] [--min-client-api N]
                 [--pr-sync on|off] [--pr-sync-interval 90s] [--pr-sync-days 10] [--gh <path>]
                 [--claude <path>] [--assistant-dir <d>] [--assistant-model sonnet] [--assistant-tools <list>]
@@ -193,6 +193,7 @@ func cmdServe(args []string) error {
 	token := fs.String("token", os.Getenv("IWORK_SERVER_TOKEN"), "bearer token required by the API and UI")
 	projectsDir := fs.String("projects-dir", "", "local project workspaces, for Claude memory lookup")
 	tasksDir := fs.String("tasks-dir", "", "task folders, to tell live tasks from closed ones")
+	repoDir := fs.String("repo-dir", "", "IWORK_REPO_DIR: the repositories, which the assistant may read")
 	claudeDir := fs.String("claude-dir", "~/.claude/projects", "Claude Code's per-directory state")
 	codexDir := fs.String("codex-dir", "~/.codex/sessions", "Codex's session files")
 	contextWindows := fs.String("context-windows", os.Getenv("IWORK_CONTEXT_WINDOWS"), "model context sizes overriding the built-in ones: model=tokens,model=tokens")
@@ -261,7 +262,8 @@ func cmdServe(args []string) error {
 	}()
 	_, _ = store.Reap(ctx)
 	assistantCfg := AssistantConfig{Claude: findClaude(*claudeBin), Dir: expandHome(*assistantDir), Model: *assistantModel,
-		Allow: assistantTools(*assistantToolList), TurnLimit: limit, ServerURL: "http://" + ln.Addr().String()}
+		Allow: assistantTools(*assistantToolList), TurnLimit: limit, ServerURL: "http://" + ln.Addr().String(),
+		Roots: nonEmpty(expandHome(*tasksDir), expandHome(*projectsDir), expandHome(*repoDir))}
 	if assistantCfg.Dir == "" {
 		assistantCfg.Dir = filepath.Join(expandHome(*stateDir), "assistant")
 	}
