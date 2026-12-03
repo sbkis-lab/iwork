@@ -98,6 +98,17 @@
     if (e.target.tagName === "DETAILS" && e.target.id) folded[e.target.id] = e.target.open;
   }, true);
 
+  // A command an agent asks you to run is copied, never run for you.
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-copy]");
+    if (!b || !navigator.clipboard) return;
+    navigator.clipboard.writeText(b.dataset.copy).then(function () {
+      var was = b.textContent;
+      b.textContent = "copied";
+      setTimeout(function () { b.textContent = was; }, 1500);
+    }).catch(function () {});
+  });
+
   // Moving to another page swaps #main and, out of band, the sidebar; what is
   // outside them (the top bar, the switcher, the drawer and a running stream)
   // is never touched. A refresh swaps #main too, and leaves the reader where

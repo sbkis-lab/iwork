@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -31,6 +32,7 @@ type ServeConfig struct {
 	IworkBin       string
 	AllowSpawn     bool
 	Assistant      AssistantConfig
+	Classifier     ClassifierConfig
 }
 
 type Server struct {
@@ -41,6 +43,7 @@ type Server struct {
 	streams    context.Context
 	EndStreams context.CancelFunc
 	assistant  *assistant
+	classifier *classifier
 }
 
 func NewServer(store *Store, cfg ServeConfig) *Server {
@@ -50,8 +53,11 @@ func NewServer(store *Store, cfg ServeConfig) *Server {
 		_ = store.RegisterTool(context.Background(), iworkTool(cfg))
 	}
 	s.assistant = newAssistant(s, cfg.Assistant)
-	if cfg.Assistant.Claude != "" || cfg.Assistant.Dir != "" {
-		_ = store.RegisterTool(context.Background(), claudeTool(cfg.Assistant))
+	s.classifier = newClassifier(s, cfg.Classifier)
+	if cfg.Assistant.Claude != "" || cfg.Assistant.Dir != "" || cfg.Classifier.Claude != "" {
+		tool := cfg.Assistant
+		tool.Claude = cmp.Or(tool.Claude, cfg.Classifier.Claude)
+		_ = store.RegisterTool(context.Background(), claudeTool(tool))
 	}
 	s.routes()
 	return s
@@ -207,6 +213,8 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/sessions", s.listSessions)
 	m.HandleFunc("GET /api/sessions/tail", s.getSessionTail)
 	m.HandleFunc("POST /api/sessions", s.startSession)
+	m.HandleFunc("POST /api/sessions/attention", s.sessionAttention)
+	m.HandleFunc("POST /api/questions/{id}/answered", s.answerQuestion)
 	m.HandleFunc("POST /api/sessions/{id}/{action}", s.sessionAction)
 
 	m.HandleFunc("GET /api/templates", s.listTemplates)
@@ -606,7 +614,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if wantsJSON(r) {
 		sessions, _ := s.store.LiveSessions(r.Context(), SessionFilter{TaskID: t.ID})
-		s.effective(sessions)
+		s.effective(r.Context(), sessions)
 		writeJSON(w, map[string]any{"api_version": apiVersion, "task": t, "sessions": sessions})
 		return
 	}
@@ -1248,7 +1256,7 @@ func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, "sessions")
 		return
 	}
-	s.effective(ss)
+	s.effective(r.Context(), ss)
 	if ss == nil {
 		ss = []Session{}
 	}
@@ -1290,7 +1298,7 @@ func agentsJSON(sc Scope, ss []Session) map[string]any {
 		agents = append(agents, map[string]any{
 			"task": nullable(x.TaskName), "task_id": nullable(x.TaskID), "role": x.Role, "session": x.ID, "pid": pid,
 			"pane": nullable(x.Pane), "transcript": nullable(x.Transcript), "last_active_seconds": age,
-			"server": x.ServerName, "state": x.State, "unknown": x.Unknown, "effective_state": x.Effective, "background": nullable(x.Background),
+			"server": x.ServerName, "state": x.State, "unknown": x.Unknown, "effective_state": x.Effective, "background": nullable(x.Background), "attention": x.Attn,
 		})
 	}
 	return map[string]any{"api_version": apiVersion, "project": nullable(project), "project_id": nullable(sc.ProjectID), "agents": agents}
@@ -1324,7 +1332,10 @@ func (s *Server) sessionAction(w http.ResponseWriter, r *http.Request) {
 	case "end":
 		err = s.store.EndSession(r.Context(), id, r.FormValue("reason"))
 	case "state":
-		err = s.store.SetSessionState(r.Context(), id, r.FormValue("state"))
+		state := r.FormValue("state")
+		if err = s.store.SetSessionState(r.Context(), id, state); err == nil {
+			s.sessionStateChanged(r.Context(), id, state)
+		}
 	default:
 		writeText(w, http.StatusNotFound, "no such session action")
 		return

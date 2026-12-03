@@ -57,6 +57,16 @@ func runePrefix(s string, n int) string {
 	return s[:n]
 }
 
+// writeOpenQuestions tells an agent which of its questions the operator has
+// not answered, so it can close them when they do.
+func writeOpenQuestions(b *strings.Builder, qs []QuestionItem) {
+	b.WriteString("\nQuestions you asked the operator that are still open:\n")
+	for _, q := range qs {
+		fmt.Fprintf(b, "  (%s) %s\n", q.Ref(), q.Text)
+	}
+	b.WriteString("  When the operator answers one, run 'iwork answered <id>' (add --note \"...\" to say how).\n")
+}
+
 func (s *Store) TaskContext(ctx context.Context, taskID string, logLines int) (string, error) {
 	t, err := s.Task(ctx, taskID)
 	if err != nil {
@@ -103,6 +113,10 @@ func (s *Store) TaskContext(ctx context.Context, taskID string, logLines int) (s
 		}
 		b.WriteString("  Close each with 'iwork done <id>' when it is finished, or 'iwork drop <id>' if it is not wanted;\n")
 		b.WriteString("  'iwork todo release <id>' puts one you stop working on back in the queue.\n")
+	}
+
+	if qs, _ := s.OpenQuestions(ctx, QuestionFilter{TaskID: t.ID}); len(qs) > 0 {
+		writeOpenQuestions(&b, qs)
 	}
 
 	prs, err := s.TaskPRs(ctx, t.ID)
@@ -182,6 +196,10 @@ func (s *Store) ProjectContext(ctx context.Context, projectID, except string, lo
 			}
 			fmt.Fprintf(&b, "  (%s) %s%s — %s; from %s%s\n", d.Handle, kindLabel(d), d.Text, d.Gate.Opened(), taskLabel(d.TaskName), todoState(d))
 		}
+	}
+
+	if qs, _ := s.OpenQuestions(ctx, QuestionFilter{ProjectID: p.ID, NoTask: true}); len(qs) > 0 {
+		writeOpenQuestions(&b, qs)
 	}
 
 	sessions, err := s.LiveSessions(ctx, SessionFilter{ProjectID: p.ID})

@@ -32,6 +32,9 @@ type Session struct {
 	// Background says what still runs when that is "background".
 	Effective  string `json:"effective_state,omitempty"`
 	Background string `json:"background,omitempty"`
+	// Attn is what a session whose turn ended needs, and so whether that is
+	// the operator (see attention.go); nil for one that is not between turns.
+	Attn *Attention `json:"attention,omitempty"`
 }
 
 func pidAlive(pid int) bool {
@@ -128,6 +131,9 @@ func (s *Store) StartSession(ctx context.Context, n NewSession) error {
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO session_events(session_id, event, pid, pane, server_id, at) VALUES(?,?,?,?,?,?)`,
 			n.ID, event, nullablePID(n.PID), nullable(n.Pane), s.Self, now); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM session_attention WHERE session_id = ?`, n.ID); err != nil {
 			return err
 		}
 		return s.change(ctx, tx, "session", n.ProjectID, n.TaskID)

@@ -4,7 +4,7 @@
   <div class="title-line">
     <h1>{{$p.Name}}</h1>
     <span class="muted id">{{short $p.ID}}</span>
-    {{with .Summary.Master}}<span class="badge master">master</span> {{template "state" .State}} <span class="muted small" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span>{{else}}<span class="badge">master not running</span>{{end}}
+    {{with .Summary.Master}}<span class="badge master">master</span> {{template "sstate" .}} <span class="muted small" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span>{{else}}<span class="badge">master not running</span>{{end}}
     {{with .Summary.Goal}}<span class="goal" title="{{.}}">{{.}}</span>{{end}}
   </div>
   <div class="head-meta">
@@ -106,7 +106,7 @@
       <tbody>
       {{range .LiveTasks}}<tr>
         <td title="{{.Task.Name}}{{with branch .Task}} ({{.}}){{end}}{{with .Task.Base}}, on {{.}}{{end}}{{if .Last.Text}}: {{.Last.Text}}{{end}}"><a href="/t/{{.Task.ID}}">{{.Task.Name}}</a>{{with branch .Task}} <code class="muted">{{.}}</code>{{end}}</td>
-        <td>{{template "state" .State}}{{with .Task.Location}}{{if not .Online}} <span class="warn" title="{{.ServerName}} is not reporting">offline</span>{{end}}{{end}}</td>
+        <td>{{if .Quiet}}{{range .Quiet}}<span class="badge idle quiet-badge" title="{{.Tip}}">{{.Label}}</span>{{end}}{{else}}{{template "state" .State}}{{end}}{{with .Task.Location}}{{if not .Online}} <span class="warn" title="{{.ServerName}} is not reporting">offline</span>{{end}}{{end}}</td>
         <td class="muted" title="{{repos .Task.Repos}}{{if multi}}{{with .Task.Location}} on {{.ServerName}}{{end}}{{end}}">{{repos .Task.Repos}}</td>
       </tr>{{end}}
       </tbody>

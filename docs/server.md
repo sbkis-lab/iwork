@@ -70,7 +70,7 @@ local), so keep the database out of them too.
 
 ## What agents are given
 
-Six templates, rendered by the server so every machine gives its agents the
+Seven templates, rendered by the server so every machine gives its agents the
 same text:
 
 | Template | Becomes |
@@ -81,6 +81,7 @@ same text:
 | `master-session` | the same for a master: its role and its commands |
 | `agent-guide` | `iwork guide` ([agents.md](agents.md)) |
 | `assistant` | what the assistant on Now is told with every turn; it also has `.Repos` and `.Groups`, what `-r` takes on this machine |
+| `turn-classifier` | the prompt that sorts a finished turn (below); it has `.Operator` (the operator's messages of the turn), `.Message` (the agent's last one) and `.Questions` (the open ones, each with `.ID` and `.Text`) |
 
 The defaults are compiled in. Edit one in the panel (Templates) or with
 `iwork template set <name> -f <file>`; `iwork template reset <name>` goes back to
@@ -248,6 +249,91 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   or assigned. Date and merge gates are checked every minute and after each
   sync; deploy gates after each sync.
 
+## What "waiting for you" means
+
+A session whose turn ended is not necessarily waiting for the operator. The
+hooks still set `state` as before (the stop is `waiting`), but what the panel
+counts, lists and badges as waiting is worked out from what the turn ended on,
+and the rest are shown idle with what they wait on. Only an **open question**
+and a turn nothing could explain (`unclassified`, the old behaviour) are
+waiting on the operator: the "N agents waiting" counter, Now's inbox, the
+sidebar badges and the next-waiting key count nothing else.
+
+When a turn ends, iworkd decides in this order, the first that applies winning:
+
+1. **The agent said so.** `iwork ask "<question>" [--recommend "..."]` opens a
+   question (below); `iwork waiting "<what>" [--pr <repo#N>]` says it waits on
+   something other than the operator, and with `--pr` the wait ends by itself
+   when that pull request merges or closes, its checks finish, or someone
+   reviews it. A wait does not stand when the session has an open question. Both
+   name the session by the `X-Iwork-Session` header, or, for an agent that
+   cannot send it (Codex), the live session of the task or master. The assistant
+   has no turns, so it may not run them. A wait is cleared when the session's
+   next turn starts.
+2. **The operator's own input is last.** If the newest thing in the transcript
+   is a message the operator typed, a `!` shell command or a slash command
+   (Claude Code), or a message or shell command of theirs (Codex), the session
+   is idle. This is read from the transcript when the panel is drawn, so a
+   command typed after the stop counts at once.
+3. **A classification of the final message**, below.
+4. **Its pull requests.** For a task with an open linked pull request whose
+   checks still run: "waiting on CI (rent-api#4492)"; whose checks pass while
+   people other than the operator were asked to review and have not:
+   "waiting on review: ekh-anadeainc (rent-api#4492)". These apply to every
+   outcome but an open question, and are worked out when read, so they follow
+   the sync.
+5. Otherwise a report or a finished job is "idle · reported: <summary>", and
+   an external wait is "waiting on <what>". On hover each says where it came
+   from: from the agent, from its PR, classified.
+
+**Classification.** iworkd runs the operator's own Claude Code headless, as the
+assistant does, once for each turn (a queue, at most two at a time, each
+session and turn once, a minute at most): `claude -p --output-format json` with
+the model of the setting (default `claude-haiku-5-5`), `--tools ""` (none),
+`--permission-mode dontAsk`, no MCP servers, no hooks, nothing saved, in
+`<state-dir>/classifier`, a folder that is neither a task nor a project, with
+the prompt of the `turn-classifier` template on stdin. The last message (the
+start and end of it past 6000 characters) is data, not instructions, and the
+answer is parsed defensively: the first JSON object with a `kind` of
+`asks_you`, `report`, `external` or `finished`, lengths capped, anything else
+leaving the session `unclassified`, that is waiting as it did before. A message
+under 40 characters is not sent: ending with `?` it is a question, else it is
+finished. Each run is recorded for the Tools page (tool `claude`, `classify
+turn`); the commands it finds the agent asking the operator to run are shown
+to copy, never run. Settings has "Classify finished turns with Claude (Haiku)"
+(default on) and the model id. With it off every turn that nothing else explains
+is waiting, as before; rules 1, 2 and 4 still apply.
+
+**Questions.** Each question is a row of its own (`session_questions`: id,
+session, task or project, text, recommendation, open, answered or dismissed,
+how it was closed, the turn it was asked in), from `iwork ask` or the
+classifier, shown in the inbox row of its session, the first inline and the
+rest folded, each with the agent's recommendation. A new turn does not throw
+one away. One closes when:
+
+- the classifier, which gets the session's open questions with their ids and
+  the operator's messages since the last turn ended, says the operator answered
+  it or the agent's work settled it (a partial answer closes only those it
+  names); new questions it finds are added, one already open is not added again;
+- the agent runs `iwork answered <id> [--note "..."]` (its own questions only;
+  `iwork ask` prints the id and `iwork context` lists the open ones);
+- the operator presses answered or dismiss in the inbox or on the task page,
+  in the background;
+- with classification off (or no `claude` here), the next prompt of the session
+  closes all its open questions as probably answered; the task page lists those
+  in a quiet fold for a day;
+- its task is closed with `iwork rm`: they are dismissed.
+
+When a session ends its questions stay open, marked "session ended", in the
+inbox (counted apart, not as agents waiting) and on the task page, until the
+operator closes them.
+
+**Storage.** Migration 0012 adds `session_questions`, `session_attention` (up to
+two rows a session, cleared when its next turn starts: what the agent said it
+waits on, and what the turn was found to be) and widens the `templates` check
+with `turn-classifier`. A v11 server ignores the tables and shows every stopped
+session as waiting.
+
 ## The panel
 
 - **Sidebar.** On every page: Now, the work queue, pull requests, todos and
@@ -291,7 +377,9 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   started still run is shown as `background`, not waiting: it resumes when
   they report. Once none runs (done, failed, or silent for ten minutes) it is
   waiting again. `GET /api/sessions` keeps `state` as the hooks set it and
-  adds `effective_state` and `background`.
+  adds `effective_state` and `background`, and an `attention` object for a
+  session between turns or with open questions (kind, source, `needs_you`, its
+  open questions, label and tip).
 - **Project.** Its live tasks with state, machine, branch and repos. Open todos
   with done and drop. The log, with filters, and a form to record. Handoffs,
   documents, agents, past tasks, and the master's Claude memory.
@@ -330,8 +418,10 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   table, so every machine on the database shares them, and are checked by the
   server that saves them (all or nothing): the PR window (default 7 days, 0 is
   no limit), how many days an open PR nobody reviewed waits before it needs
-  attention (default 2) and a comma-separated list of logins to treat as bots
-  (default none). A value at its default is stored as no row.
+  attention (default 2), a comma-separated list of logins to treat as bots
+  (default none), whether to classify finished turns with Claude (on) and the
+  model that does (`claude-haiku-5-5`). A value at its default is stored as no
+  row.
 - **Also:** todos across projects, search (full text, ignoring accents), Claude
   memories (read-only), templates, and a form that starts a task on this
   machine (`--allow-spawn`, which `iwork server start` sets).
@@ -628,6 +718,8 @@ writes.
 | `POST /api/todos/{take\|release}` `task todo=<handle>... steal=1` | the task takes todos (the session in `X-Iwork-Session` is recorded), or puts them back in the queue. A shut gate, or another live task holding one without `steal`, refuses that todo; the rest go through. A line per todo: `ok` or `refused`, its handle, a note or the reason; JSON `result` has `done` and `failed`. Advertised as `todo-take` in `X-Iwork-Features` |
 | `GET /api/docs?scope=everything` | every live document of every project and task, newest update first, with who wrote its current version (`you`, or `task:<name>` / `master:<project>`); `kind=`, `project=`, `q=` (in the path), `agent=1` (written by an agent, not edited by you since), `limit=`, `offset=`. Archives only with `kind=archive`. Feature `doc-list-all` |
 | `GET /api/docs`, `GET`, `PUT`, `DELETE /api/doc?path=` | documents; `tasks/<task>/…` addresses a task's own within a project. `PUT` takes the document as the raw body, `kind=` optional; a form body gets 415 |
+| `POST /api/sessions/attention` `kind=ask\|waiting` `question`, `recommend` \| `what`, `pr`, `pr_hint` | an agent says what its turn ended on (`iwork ask`, `iwork waiting`); the session is the `X-Iwork-Session` header's, else the task's or master's live one; the assistant gets 403. `ask` opens a question and answers with its `q<N>`. Advertised as `turn-attention` |
+| `POST /api/questions/{id}/answered` `note=` | an agent closes one of its own questions (`iwork answered`); 403 for another's |
 | `GET /api/sessions/tail` | the last `n` (default 20, at most 100) user and assistant messages of a session, with time and role; tool calls and output are left out and each message is clipped to 2000 characters, with the count cut. `task=` names a task (its live session, else its latest), `project=` a project (its master: a live one before an ended one, then the most recently active, with `candidates` and `picked` saying which of how many), `ref=` either, a task first. A session on another machine, or with no readable transcript, comes back with a `note` and no messages. Text by default, `format=json` for fields; `iwork session tail` prints the text. Advertised as `session-tail` in `X-Iwork-Features` |
 | `GET /api/context` | what an agent starts from |
 | `GET /api/search?q=` | full text; `only_task`, `all`, `source` |

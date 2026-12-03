@@ -18,6 +18,11 @@
 
 <div class="cols">
 <div class="col-main">
+  {{if or .Asked .Assumed}}<section class="panel" id="questions">
+    {{with .Asked}}<div class="head"><h2>Open questions <span class="count">{{len .}}</span></h2></div>
+    <ul class="qlist">{{range .}}<li>{{template "qtext" .}}{{if .Ended}} <span class="muted small" title="The session it was asked in ended">session ended</span>{{end}}{{template "qacts" .}}</li>{{end}}</ul>{{end}}
+    {{with .Assumed}}<details class="qmore" id="assumed"><summary>{{len .}} probably answered by your next prompt</summary><ul class="qlist">{{range .}}<li>{{template "qtext" .}} <span class="muted small">{{ago .ResolvedAt}}</span></li>{{end}}</ul></details>{{end}}
+  </section>{{end}}
   {{if .Tiles}}<div class="tiles solo">{{range .Tiles}}{{template "tile" .}}{{end}}</div>{{end}}
   {{if .Brief}}<details class="panel prose" id="brief"{{if not .Tiles}} open{{end}}><summary><h2>Brief</h2></summary>{{md .Brief}}</details>{{end}}
   <div class="split">
@@ -38,7 +43,7 @@
 <aside class="col-side">
   <section class="panel">
     <div class="head"><h2>Agents</h2></div>
-    <ul class="list">{{range .Agents}}{{$i := .Info}}<li>{{template "state" .State}} <span class="muted" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span> {{.Role}}{{if .Pane}} <span class="muted">· pane {{.Pane}}</span>{{end}}{{if multi}} <span class="muted">· {{.ServerName}}</span>{{end}}{{if .Unknown}} <span class="warn">machine not reporting</span>{{end}}
+    <ul class="list">{{range .Agents}}{{$i := .Info}}<li>{{template "sstate" .}} <span class="muted" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span> {{.Role}}{{if .Pane}} <span class="muted">· pane {{.Pane}}</span>{{end}}{{if multi}} <span class="muted">· {{.ServerName}}</span>{{end}}{{if .Unknown}} <span class="warn">machine not reporting</span>{{end}}
       {{with $i.Line}}<div class="agent-meta muted">{{.}}{{with $i.Version}} · {{$i.Product}} {{.}}{{end}}{{with $i.Permission}} · {{.}} mode{{end}}</div>{{end}}
       {{template "subagents" $i.Subagents}}</li>{{else}}<li class="muted">No live session.</li>{{end}}</ul>
   </section>

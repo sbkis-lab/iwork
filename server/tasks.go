@@ -453,6 +453,9 @@ func (s *Store) CloseTask(ctx context.Context, taskID, reason, sessionID string)
 		if err := s.requeueAssigned(ctx, tx, taskID, now); err != nil {
 			return err
 		}
+		if _, err := s.closeQuestions(ctx, tx, "state = 'open' AND task_id = ?", []any{taskID}, questionDismissed, byTaskClose, ""); err != nil {
+			return err
+		}
 		return s.change(ctx, tx, "task", t.ProjectID, taskID)
 	})
 }

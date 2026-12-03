@@ -343,6 +343,14 @@ iwork search <words>          # the log, todos and every document; --task, --all
 iwork session tail <task|project> [-n N]
                               # what a live session last said (user and assistant text only);
                               # a project means its master
+iwork ask "<question>" [--recommend "..."]
+                              # a question you need the operator to answer; prints its id (q12),
+                              # stays open across turns until it is answered
+iwork answered <q-id> [--note "..."]
+                              # the operator answered it: close it ('iwork context' lists the open ones)
+iwork waiting "<what>" [--pr <repo#N>]
+                              # you are blocked on CI, a review or a deploy, not on the operator;
+                              # with --pr it ends when that PR merges, its checks finish or it is reviewed
 iwork doc ls                  # the project's documents, and each task's
 iwork doc ls --all            # every document of every project and task, newest first, and who
                               # wrote it last; -p <project>, --kind, --agent, or a text in the path
@@ -466,7 +474,28 @@ agent's. **Settings** (the last item of the sidebar) holds what every machine on
 the database shares: the PR window (PRs opened longer ago than this are left
 out of the PRs page, the sidebar badge, Now's counter and inbox, each behind an
 "older - show" line), how long an unreviewed PR waits before it needs attention,
-and which logins to treat as bots.
+and which logins to treat as bots, and whether Claude (Haiku) classifies finished turns.
+
+**What "waiting for you" means.** A turn that ended is not by itself a reason to
+interrupt you. Now's "agents waiting" counter, its inbox, the sidebar badges and
+the next-waiting key count only the sessions with an open question for you, and
+those nothing could explain. The others are shown idle with what they wait on
+("waiting on CI (rent-api#4492)", "waiting on review: ekh-anadeainc", "idle ·
+reported: ..."); hover says whether that came from the agent, from its PR or was
+classified. When a turn ends, in this order: what the agent said (`iwork ask`,
+`iwork waiting`); your own input being last (a message or a `!` command); a
+classification of the final message by Claude Code running headless with no tools
+(Haiku, one call a turn, at most two at once, recorded on the Tools page; the
+message is treated as data, and a failure leaves the session waiting as it was);
+the task's PRs waiting on CI or review. A question is a row of its own with the
+agent's recommendation, listed in the inbox (the first inline, the rest folded)
+with any commands it asks you to run, to copy, never run. It stays until it is
+answered: the classifier closes the ones your messages answered or the agent's
+work settled (two of three, if that is what you answered), the agent runs
+`iwork answered`, or you press answered or dismiss. With classification off, your
+next prompt closes them as probably answered, listed on the task page for a day.
+A session that ended leaves them open, marked, until you close them; `iwork rm`
+dismisses them. [docs/server.md](docs/server.md) has the details.
 
 ```bash
 iwork done t7dc4      # close a captured todo
@@ -1028,9 +1057,10 @@ the machine can use it. On a machine shared with other users, set
 ### What agents are given
 
 The text in a task's or project's `CLAUDE.md` / `AGENTS.md`, and what a session is
-told as it starts, is rendered by the server from five templates, so every
+told as it starts, is rendered by the server from six templates, so every
 machine gives its agents the same words: `task-context`, `project-context`,
-`task-session`, `master-session` and `agent-guide` (what `iwork guide` prints).
+`task-session`, `master-session` and `agent-guide` (what `iwork guide` prints); a
+seventh, `turn-classifier`, is the prompt that sorts a finished turn.
 The defaults are compiled in. Edit one in the panel or with
 `iwork template set <name> -f <file>`, go back with `iwork template reset <name>`,
 and rewrite existing folders afterwards with `iwork refresh-context --all`.

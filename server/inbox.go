@@ -7,17 +7,18 @@ import (
 	"time"
 )
 
-// inboxItem is one row of Now's inbox: an agent waiting, a PR needing
-// attention, a ready follow-up, a tool that needs the operator, a proposal of
+// inboxItem is one row of Now's inbox: an agent waiting, questions left by a
+// session that ended, a PR needing attention, a ready follow-up, a tool that needs the operator, a proposal of
 // the assistant, or the one line that holds every open decide todo.
 type inboxItem struct {
-	Kind string // agent, pr, ready, tool, proposal or decide
+	Kind string // agent, asked, pr, ready, tool, proposal or decide
 	Chip string
 	Tone string // wait, bad, ready or decide
 	// Since is when it started waiting; the inbox puts the longest wait first.
 	Since   string
 	Summary string
 	Agent   agentRow
+	Asked   askedRow
 	PR      prAttention
 	// Row is the PR as a row of the inbox.
 	Row    prRow
@@ -28,6 +29,46 @@ type inboxItem struct {
 	Oldest string
 	Today  int
 	pinned bool
+}
+
+// askedRow is the open questions a session that is no longer running left.
+type askedRow struct {
+	SessionID, TaskID, TaskName, ProjectID, ProjectName string
+	Questions                                           []QuestionItem
+}
+
+// endedQuestions are the open questions of sessions not among the live ones: the
+// session ended, or its machine's process died. They stay open so the operator
+// can still close them.
+func (s *Server) endedQuestions(ctx context.Context, live []Session) []QuestionItem {
+	open, _ := s.store.OpenQuestions(ctx, QuestionFilter{})
+	running := map[string]bool{}
+	for _, x := range live {
+		running[x.ID] = true
+	}
+	var out []QuestionItem
+	for _, q := range open {
+		if !running[q.SessionID] {
+			q.Ended = true
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+func (b *board) askedRows() []askedRow {
+	var out []askedRow
+	at := map[string]int{}
+	for _, q := range b.Asked {
+		i, ok := at[q.SessionID]
+		if !ok {
+			i = len(out)
+			at[q.SessionID] = i
+			out = append(out, askedRow{SessionID: q.SessionID, TaskID: q.TaskID, TaskName: q.TaskName, ProjectID: q.ProjectID, ProjectName: q.ProjectName})
+		}
+		out[i].Questions = append(out[i].Questions, q)
+	}
+	return out
 }
 
 // proposalRow is a proposal of the assistant waiting for Start or Discard.
@@ -94,7 +135,14 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 		if sum == "" {
 			sum = a.Last.Text
 		}
-		out = append(out, inboxItem{Kind: "agent", Chip: "waiting", Tone: "wait", Since: a.StateAt, Agent: a, Summary: sum})
+		since := a.StateAt
+		if a.State != "waiting" && a.Attn != nil && len(a.Attn.Questions) > 0 {
+			since = a.Attn.Questions[0].CreatedAt
+		}
+		out = append(out, inboxItem{Kind: "agent", Chip: "waiting", Tone: "wait", Since: since, Agent: a, Summary: sum})
+	}
+	for _, g := range b.askedRows() {
+		out = append(out, inboxItem{Kind: "asked", Chip: "session ended", Tone: "wait", Since: g.Questions[0].CreatedAt, Asked: g})
 	}
 	for _, t := range b.Ready {
 		since := t.CreatedAt
