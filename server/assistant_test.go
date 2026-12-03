@@ -201,7 +201,7 @@ func TestAssistantTurnRunsClaudeHeadlessAndResumes(t *testing.T) {
 	}
 	first, second := runs[0], runs[1]
 	for flag, want := range map[string]string{"--output-format": "stream-json", "--model": "claude-sonnet-5-5", "--permission-mode": "dontAsk",
-		"--permission-prompts": "none", "--tools": "Bash,Read,Grep,Glob,ToolSearch"} {
+		"--permission-prompts": "none", "--tools": "Bash,Read,Grep,Glob,Write,ToolSearch"} {
 		if got := flagValue(first, flag); got != want {
 			t.Errorf("%s %q, want %q", flag, got, want)
 		}
@@ -220,12 +220,12 @@ func TestAssistantTurnRunsClaudeHeadlessAndResumes(t *testing.T) {
 	if !has(allow, "Bash(gh pr view:*)") {
 		t.Errorf("allowed: no gh pr view in %q", allow)
 	}
-	for _, bad := range []string{"Bash", "Bash(iwork rm:*)", "Write", "Edit", "mcp__sentry__get_*"} {
+	for _, bad := range []string{"Bash", "Bash(iwork rm:*)", "Edit", "mcp__sentry__get_*"} {
 		if has(allow, bad) {
 			t.Errorf("allowed: %s should not be in %q", bad, allow)
 		}
 	}
-	for _, want := range []string{"Bash(iwork rm:*)", "Bash(iwork cull:*)", "Bash(iwork server:*)", "Bash(iwork config:*)", "Write", "Edit"} {
+	for _, want := range []string{"Bash(iwork rm:*)", "Bash(iwork cull:*)", "Bash(iwork server:*)", "Bash(iwork config:*)", "Edit"} {
 		if !has(deny, want) {
 			t.Errorf("denied: no %s in %q", want, deny)
 		}
@@ -558,7 +558,7 @@ func TestAssistantGuard(t *testing.T) {
 		{"Bash", "", false},
 		{"Read", "", true},
 		{"ToolSearch", "", true},
-		{"Write", "", false},
+		{"Write", "", true}, // where it may write is guardWrite's
 		{"Edit", "", false},
 		{"mcp__sentry__get_issue_details", "", true},
 		{"mcp__sentry__search_issues", "", true},
@@ -1055,5 +1055,53 @@ func TestAssistantTrayHoldsWhatIsPendingAndTheConversationOnlyMarksIt(t *testing
 	_, page2 := off.c.do("GET", "/assistant/"+th2.ID, nil, nil)
 	if strings.Contains(page2, "/start") || strings.Contains(page2, "<select") || !strings.Contains(page2, "Opus 5.5 &middot; high") && !strings.Contains(page2, "Opus 5.5 · high") {
 		t.Errorf("no Start and no dropdowns when starting is off:\n%s", page2)
+	}
+}
+
+// The assistant writes only the brief files it proposes with, in its drafts
+// folder, and iwork propose takes a brief file only from there.
+func TestAssistantWritesOnlyBriefsInItsDrafts(t *testing.T) {
+	dir := t.TempDir()
+	drafts := filepath.Join(dir, "drafts")
+	if err := os.MkdirAll(drafts, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc", filepath.Join(drafts, "out")); err != nil {
+		t.Fatal(err)
+	}
+	for path, ok := range map[string]bool{
+		filepath.Join(drafts, "fix-x.md"):        true,
+		"drafts/fix-y.md":                        true,
+		filepath.Join(drafts, "..", "CLAUDE.md"): false,
+		filepath.Join(dir, "elsewhere.md"):       false,
+		filepath.Join(drafts, ".env"):            false,
+		filepath.Join(drafts, "out", "hosts"):    false,
+		drafts:                                   false,
+	} {
+		if got := guardWrite(path, dir, drafts) == ""; got != ok {
+			t.Errorf("write %s: allowed=%v, want %v", path, got, ok)
+		}
+	}
+	if guardWrite(filepath.Join(drafts, "x.md"), dir, "") == "" {
+		t.Error("without a drafts folder nothing is written")
+	}
+
+	t.Setenv("IWORK_ASSISTANT_DRAFTS", drafts)
+	allow, deny := assistantTools(""), AssistantConfig{}.deny()
+	for cmd, ok := range map[string]bool{
+		"iwork propose task --branch fix/x -r api -m 'look' --brief-file " + filepath.Join(drafts, "fix-x.md"):      true,
+		"iwork propose task --branch fix/x -r api -m 'look' --brief-file=" + filepath.Join(drafts, "fix-x.md"):      true,
+		"iwork propose task --branch fix/x -r api -m 'look' --brief-file /etc/passwd":                               false,
+		"iwork propose task --branch fix/x -r api -m 'look' --brief-file " + filepath.Join(drafts, "out", "passwd"): false,
+		"iwork brief feat-x --brief-file " + filepath.Join(drafts, "fix-x.md"):                                      false,
+		"gh search code 'refresh location' --owner acme":                                                            true,
+		"iwork propose task --branch fix/x -r api -m 'a\nb'":                                                        true,
+	} {
+		if got := guardDecision("Bash", cmd, allow, deny) == ""; got != ok {
+			t.Errorf("%s: allowed=%v, want %v (%s)", cmd, got, ok, guardDecision("Bash", cmd, allow, deny))
+		}
+	}
+	if why := guardDecision("Bash", "iwork propose task --branch fix/x -r api -m \"line one\nline two\"", allow, deny); !strings.Contains(why, "--brief-file") {
+		t.Errorf("a refused multi-line command says how to pass several lines: %s", why)
 	}
 }

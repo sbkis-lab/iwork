@@ -263,7 +263,7 @@ func cmdServe(args []string) error {
 	_, _ = store.Reap(ctx)
 	assistantCfg := AssistantConfig{Claude: findClaude(*claudeBin), Dir: expandHome(*assistantDir), Model: *assistantModel,
 		Allow: assistantTools(*assistantToolList), TurnLimit: limit, ServerURL: "http://" + ln.Addr().String(),
-		Roots: nonEmpty(expandHome(*tasksDir), expandHome(*projectsDir), expandHome(*repoDir))}
+		Roots: nonEmpty(expandHome(*tasksDir), expandHome(*projectsDir), expandHome(*repoDir)), RepoDir: expandHome(*repoDir)}
 	if assistantCfg.Dir == "" {
 		assistantCfg.Dir = filepath.Join(expandHome(*stateDir), "assistant")
 	}

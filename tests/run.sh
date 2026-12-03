@@ -2039,6 +2039,20 @@ test_the_assistant_may_only_read_and_propose() {
   assert_no_grep_str "reading still works" "may only read and propose" "$out"
 }
 
+test_propose_takes_a_brief_file_only_from_the_drafts_folder() {
+  mk_repo backend
+  local thread out
+  thread="$(assistant_thread "look into it")"
+  mkdir -p "$SB/drafts"
+  printf '# Brief\n\nThe exporter fails on the first request.\n' > "$SB/drafts/fix-x.md"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" IWORK_ASSISTANT_DRAFTS="$SB/drafts" iw propose task --branch fix/x -r backend -m 'look' --brief-file "$SB/drafts/fix-x.md" 2>&1)"
+  assert_contains "a brief from the drafts folder is proposed" "Proposed task fix/x" "$out"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" IWORK_ASSISTANT_DRAFTS="$SB/drafts" iw propose task --branch fix/y -r backend -m 'look' --brief-file /etc/hosts 2>&1)"
+  assert_contains "any other file is refused" "takes only a file in" "$out"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" IWORK_ASSISTANT_DRAFTS="$SB/drafts" iw brief feat-x --brief-file "$SB/drafts/fix-x.md" 2>&1)"
+  assert_contains "and only propose takes one" "may only read and propose" "$out"
+}
+
 test_propose_stores_a_card_for_the_operator() {
   mk_repo backend
   mk_repo web

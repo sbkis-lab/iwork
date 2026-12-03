@@ -37,6 +37,10 @@ type TemplateData struct {
 	// Repos and Groups are what '-r' takes on this machine, for the assistant.
 	Repos  []string
 	Groups []RepoGroup
+	// RepoDir is where those repositories are checked out, which the assistant
+	// may search, and Drafts the folder its brief files go in.
+	RepoDir string
+	Drafts  string
 	// Operator and Message are the operator's message that began a turn and the
 	// agent's last message of it, for the turn classifier.
 	Operator  string
@@ -167,12 +171,12 @@ func (s *Store) Render(ctx context.Context, name string, task *Task, project *Pr
 
 // RenderAssistant is the assistant's instructions, with the repos tasks can
 // be started in.
-func (s *Store) RenderAssistant(ctx context.Context, repos []string) (string, error) {
+func (s *Store) RenderAssistant(ctx context.Context, repos []string, repoDir, drafts string) (string, error) {
 	body, _, err := s.Template(ctx, "assistant", "")
 	if err != nil {
 		return "", err
 	}
-	data := TemplateData{Repos: repos}
+	data := TemplateData{Repos: repos, RepoDir: repoDir, Drafts: drafts}
 	data.Groups, _ = s.RepoGroups(ctx)
 	return s.execTemplate(ctx, "assistant", body, data)
 }

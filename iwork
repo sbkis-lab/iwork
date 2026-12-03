@@ -188,7 +188,7 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork whoami
        iwork guide
        iwork propose task --branch <branch> -r <repo|@group> ... [-p <project>]
-                     [--from <task|branch>] -m "<first prompt>" [--brief-text "<markdown>"]
+                     [--from <task|branch>] -m "<first prompt>" [--brief-text "<markdown>" | --brief-file <drafts/file.md>]
                      [--agent claude|codex] [--model <model>] [--effort <level>] [--why "<one line>"]
        iwork propose project <project> [--goal "<one line>"]
 
@@ -9522,7 +9522,7 @@ cmd_guide() {
 propose_usage() {
   cat <<'EOF'
 usage: iwork propose task --branch <branch> -r <repo|@group> ... [-p <project>]
-                          [--from <task|branch>] -m "<first prompt>" [--brief-text "<markdown>"]
+                          [--from <task|branch>] -m "<first prompt>" [--brief-text "<markdown>" | --brief-file <drafts/file.md>]
                           [--agent claude|codex] [--model <model>] [--effort <level>] [--why "<one line>"]
        iwork propose project <project> [--goal "<one line>"]
 
@@ -9532,6 +9532,19 @@ the operator presses Start. --agent, --model and --effort (low, medium, high,
 xhigh or max) are what the task's agent starts on, which the operator can
 change before Start; --why says in a line why that model.
 EOF
+}
+
+# propose_brief_file prints a brief the assistant wrote in its drafts folder.
+# No other file: a brief is shown to the operator and handed to an agent, so
+# reading anything else would let the assistant carry out what it must not read.
+propose_brief_file() {
+  local file="$1" drafts="${IWORK_ASSISTANT_DRAFTS:-}" dir=""
+  [[ -n "$drafts" && -d "$drafts" ]] || die "--brief-file needs the assistant's drafts folder; write the brief there first"
+  [[ -f "$file" && ! -L "$file" ]] || die "no such brief file: $file"
+  dir="$(cd "$(dirname -- "$file")" && pwd -P)" || die "no such brief file: $file"
+  drafts="$(cd "$drafts" && pwd -P)" || die "no drafts folder"
+  [[ "$dir" == "$drafts" || "$dir" == "$drafts"/* ]] || die "--brief-file takes only a file in $drafts"
+  cat -- "$file"
 }
 
 # The assistant's one way to start work: a proposal the operator starts from
@@ -9573,6 +9586,7 @@ cmd_propose() {
       --from) [[ $# -ge 2 ]] || die "expected a task or branch after $1"; from="$2"; shift 2 ;;
       -m|--message) [[ $# -ge 2 ]] || die "expected a prompt after $1"; message="$2"; shift 2 ;;
       --brief-text) [[ $# -ge 2 ]] || die "expected the brief after $1"; brief_text="$2"; shift 2 ;;
+      --brief-file) [[ $# -ge 2 ]] || die "expected a file after $1"; brief_text="$(propose_brief_file "$2")" || exit 1; shift 2 ;;
       --goal) [[ $# -ge 2 ]] || die "expected a goal after $1"; goal="$2"; shift 2 ;;
       --agent) [[ $# -ge 2 ]] || die "expected an agent after $1"; agent="$2"; validate_agent_name "$agent"; shift 2 ;;
       --model) [[ $# -ge 2 ]] || die "expected a model after $1"; model="$2"; validate_agent_model "$model"; shift 2 ;;
@@ -10465,7 +10479,8 @@ assistant_may_run() {
   local a
   for a in "$@"; do
     case "$a" in
-      -f|--file|--file=*|--brief-file|--brief-file=*|--brief|--brief=*|--detach) return 1 ;;
+      -f|--file|--file=*|--brief|--brief=*|--detach) return 1 ;;
+      --brief-file|--brief-file=*) [[ "${1:-}" == propose ]] || return 1 ;;
     esac
   done
 }

@@ -39,8 +39,10 @@ type AssistantConfig struct {
 	Guard string
 	// ServerURL is how the assistant's iwork commands reach this server.
 	ServerURL string
-	// Roots are the folders Read, Grep and Glob may look in.
-	Roots []string
+	// Roots are the folders Read, Grep and Glob may look in; RepoDir is the one
+	// of them that holds the repositories.
+	Roots   []string
+	RepoDir string
 }
 
 // The allowlist in Claude Code's permission syntax, which the guard reads the
@@ -81,6 +83,8 @@ var defaultAssistantAllow = []string{
 	"Read",
 	"Grep",
 	"Glob",
+	"Write",
+	"Bash(gh search code:*)",
 	"ToolSearch",
 	"mcp__sentry__get_*",
 	"mcp__sentry__search_*",
@@ -100,7 +104,7 @@ var defaultAssistantAllow = []string{
 // assistantDeny is refused whatever IWORK_ASSISTANT_TOOLS says. Storing a
 // brief or a report is a write; reading one is not.
 var assistantDeny = []string{
-	"Write", "Edit", "MultiEdit", "NotebookEdit",
+	"Edit", "MultiEdit", "NotebookEdit",
 	"Bash(iwork rm:*)", "Bash(iwork cull:*)", "Bash(iwork park:*)", "Bash(iwork server:*)",
 	"Bash(iwork migrate:*)", "Bash(iwork export:*)", "Bash(iwork install-hooks:*)", "Bash(iwork setup:*)",
 	"Bash(iwork config:*)", "Bash(iwork template:*)", "Bash(iwork project delete:*)",
@@ -193,6 +197,15 @@ func (c AssistantConfig) allow() []string {
 		return append(append([]string{}, allow...), "ToolSearch")
 	}
 	return allow
+}
+
+// drafts is the one folder the assistant may write in: the briefs it hands
+// to iwork propose, which a command line cannot carry.
+func (c AssistantConfig) drafts() string {
+	if c.Dir == "" {
+		return ""
+	}
+	return filepath.Join(c.Dir, "drafts")
 }
 
 func (c AssistantConfig) deny() []string {
@@ -298,6 +311,9 @@ func prepareAssistantDir(dir, serverID string, refuseUnder ...string) error {
 		if rel, err := filepath.Rel(top, abs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("the assistant's folder %s is inside %s, where it would be taken for a task or a project", abs, top)
 		}
+	}
+	if err := os.MkdirAll(filepath.Join(abs, "drafts"), 0o755); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Join(abs, ".iwork"), 0o755); err != nil {
 		return err
@@ -813,6 +829,7 @@ func (a *assistant) env(threadID string) []string {
 	env = append(env, "PATH="+path, "IWORK_ASSISTANT_THREAD="+threadID,
 		"IWORK_ASSISTANT_ALLOW="+strings.Join(a.cfg.allow(), "\n"), "IWORK_ASSISTANT_DENY="+strings.Join(a.cfg.deny(), "\n"),
 		"IWORK_ASSISTANT_ROOTS="+strings.Join(append([]string{a.cfg.Dir}, a.cfg.Roots...), "\n"),
+		"IWORK_ASSISTANT_DRAFTS="+a.cfg.drafts(),
 		"IWORK_NO_TMUX=1", "IWORK_SERVER_AUTOSTART=off")
 	if a.cfg.ServerURL != "" {
 		env = append(env, "IWORK_SERVER_URL="+a.cfg.ServerURL)
@@ -824,7 +841,7 @@ func (a *assistant) env(threadID string) []string {
 }
 
 func (a *assistant) start(reqCtx, runCtx context.Context, th AssistantThread, prompt string, t *turn) error {
-	system, err := a.s.store.RenderAssistant(reqCtx, a.s.repoChoices(reqCtx))
+	system, err := a.s.store.RenderAssistant(reqCtx, a.s.repoChoices(reqCtx), a.cfg.RepoDir, a.cfg.drafts())
 	if err != nil {
 		return err
 	}
