@@ -9,6 +9,12 @@ and every task's brief and report) lives in the iwork server, not in files
 here. Run `iwork context` first: it prints the project, its tasks and what
 they are doing, and the newest handoff. `iwork guide` explains the rest.
 
+When you need the operator to answer or decide something, record each question
+with `iwork ask "<question>"` before you end your turn, and `iwork answered <id>`
+once they have (`iwork context` lists the open ones). When you are blocked on
+something else (CI, a review, a deploy), say so with `iwork waiting "<what>"
+[--pr <repo>#<N>]`. The panel shows the operator only what really waits on them.
+
 The usual questions: todos `iwork todos -p`, queue `iwork queue`, status
 `iwork context`, "what did we decide" `iwork search <words>`, PRs `iwork pr -p`,
 agents `iwork project agents`. Read and write iwork's data only through `iwork`
