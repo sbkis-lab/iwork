@@ -176,6 +176,7 @@
   });
 
   function enhance() {
+    restoreDrafts(document);
     markLong(document);
     pinTiles(document);
     applyNav(document);
@@ -1001,6 +1002,72 @@
     });
   }
   if (toast) toast.addEventListener("click", function () { say(toast, ""); });
+
+  // Answering an agent's questions: a box grows with what is typed, Enter sends
+  // that question and Shift+Enter breaks the line. A refresh of the page must not
+  // lose what is typed, so each box's text is kept by question and put back.
+  var drafts = {};
+  function grow(t) {
+    t.style.height = "auto";
+    t.style.height = Math.min(t.scrollHeight + 2, 160) + "px";
+  }
+  function restoreDrafts(root) {
+    root.querySelectorAll(".qans textarea[data-qid]").forEach(function (t) {
+      var d = drafts[t.dataset.qid];
+      if (d && !t.value) t.value = d;
+      grow(t);
+    });
+  }
+  document.addEventListener("input", function (e) {
+    var t = e.target;
+    if (!t.matches || !t.matches(".qans textarea[data-qid]")) return;
+    drafts[t.dataset.qid] = t.value;
+    grow(t);
+  });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || !t.matches || !t.matches(".qans textarea[data-qid]")) return;
+    e.preventDefault();
+    if (!t.value.trim()) return;
+    var row = t.closest(".qa");
+    var go = row.querySelector(t.dataset.mode === "send" ? "button[name=only]" : "button[data-copy-answers]");
+    if (go) go.click();
+  });
+  document.addEventListener("htmx:afterRequest", function (e) {
+    var d = e.detail;
+    if (!d.successful || !d.elt.closest || !d.elt.closest("form.qans") || !d.requestConfig || !/\/answers$/.test(d.requestConfig.path || "")) return;
+    var p = d.requestConfig.parameters || {};
+    var one = p.only || p.use;
+    d.elt.closest("form.qans").querySelectorAll("textarea[data-qid]").forEach(function (t) {
+      if (one && t.dataset.qid !== String(one)) return;
+      t.value = "";
+      delete drafts[t.dataset.qid];
+      grow(t);
+    });
+    // A box still holding text kept the page from refreshing; it is empty now.
+    // The refresh the response asked for is throttled, so this one comes after it.
+    setTimeout(function () { htmx.trigger(document.body, "iwork:changed"); }, 800);
+  });
+  // Without a window to type into, the answer is the message to paste.
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-copy-answers]");
+    if (!b) return;
+    var only = b.dataset.copyAnswers;
+    var blocks = [];
+    b.closest("form").querySelectorAll(".qa").forEach(function (row) {
+      var t = row.querySelector("textarea[data-qid]");
+      if (!t || !t.value.trim() || (only && t.dataset.qid !== only)) return;
+      blocks.push("> " + row.dataset.q.replace(/\s+/g, " ").trim() + "\n" + t.value.trim());
+    });
+    if (!blocks.length) {
+      say(toast, "Type an answer first.", 4000);
+      return;
+    }
+    if (!navigator.clipboard) return;
+    navigator.clipboard.writeText(blocks.join("\n\n")).then(function () {
+      say(toast, "Copied. Paste it into the agent's session.", 5000);
+    }).catch(function () {});
+  });
 
   // The sidebar: which projects are open is kept per browser. The page's own
   // project opens by itself unless it was closed on this page.

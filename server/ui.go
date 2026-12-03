@@ -581,6 +581,8 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("POST /todos/bulk", s.uiTodosBulk)
 	m.HandleFunc("POST /todos/{id}/{action}", s.uiTodo)
 	m.HandleFunc("POST /questions/{id}/{action}", s.uiQuestion)
+	m.HandleFunc("POST /s/{id}/answers", s.uiAnswers)
+	m.HandleFunc("POST /messages/{id}/dismiss", s.uiMessageDismiss)
 	m.HandleFunc("POST /log/bulk", s.uiLogBulk)
 	m.HandleFunc("POST /log/{id}/{action}", s.uiLogAction)
 	m.HandleFunc("POST /queue", s.uiQueueAdd)
@@ -1647,6 +1649,8 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 	}
 	prs, _ := s.store.TaskPRs(ctx, t.ID)
 	asked, _ := s.store.OpenQuestions(ctx, QuestionFilter{TaskID: t.ID})
+	waiting, _ := s.store.Messages(ctx, MessageFilter{TaskID: t.ID, States: []string{msgQueued, msgFailed}})
+	sent, _ := s.store.Messages(ctx, MessageFilter{TaskID: t.ID, States: []string{msgDelivered}, DeliveredSince: s.store.now().Add(-sentShown).UTC().Format(time.RFC3339)})
 	branches, _ := s.store.TaskBranches(ctx, t.ID)
 	b, _ := s.board(ctx)
 	repos, otherPRs := repoCards(t, branches, b.Rows.rows(prs, "task"))
@@ -1662,7 +1666,7 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 		"Title": t.Name, "Project": t.ProjectID, "T": t, "Here": "/t/" + t.ID, "board": b, "Next": nextFrom(b, "/t/"+t.ID),
 		"Siblings": strip, "SibMore": more, "AllSiblings": siblings, "Events": events, "Repos": repos, "OtherPRs": otherPRs, "Log": entries, "Todos": todos, "InProgress": inProgress, "TodoCount": len(todos) + len(inProgress), "Docs": docs,
 		"Sessions": sessions, "Tiles": tiles, "Agents": agents, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body),
-		"MemorySlug": slug, "MemoryFiles": files, "Asked": asked, "Assumed": s.store.QuestionsAssumed(ctx, t.ID),
+		"MemorySlug": slug, "MemoryFiles": files, "Asked": asked, "AskedForms": s.answerForms(ctx, asked, waiting, false), "Sent": sent, "Assumed": s.store.QuestionsAssumed(ctx, t.ID),
 	})
 }
 

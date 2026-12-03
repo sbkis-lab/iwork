@@ -168,6 +168,11 @@ func (s *Store) EndSession(ctx context.Context, id, reason string) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO session_events(session_id, event, reason, server_id, at) VALUES(?, 'ended', ?, ?, ?)`, id, nullable(reason), s.Self, now); err != nil {
 			return err
 		}
+		// Nothing will type a message that waited for a turn to end into a
+		// session that is gone, and a resumed one is not the conversation it was for.
+		if _, err := tx.ExecContext(ctx, `UPDATE session_messages SET state = 'failed', error = 'the session ended before its turn did, so this was never sent' WHERE session_id = ? AND state = 'queued'`, id); err != nil {
+			return err
+		}
 		return s.change(ctx, tx, "session", projectID.String, taskID.String)
 	})
 }

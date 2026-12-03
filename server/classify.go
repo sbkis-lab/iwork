@@ -592,7 +592,13 @@ func (s *Server) sessionStateChanged(ctx context.Context, id, state string) {
 			_, _ = s.store.CloseQuestions(ctx, QuestionFilter{SessionID: id}, nil, questionAnswered, byAssumed, "")
 		}
 	case "waiting":
-		go s.turnEnded(s.streams, id)
+		go func() {
+			// An answer the operator sent while the turn ran is typed first; what
+			// it answers is closed, so the finished turn has nothing left to read.
+			if !s.deliverQueued(s.streams, id) {
+				s.turnEnded(s.streams, id)
+			}
+		}()
 	}
 }
 
