@@ -81,6 +81,10 @@ BRIEF_FILE=""
 # Per-invocation only (-m): the agent's first prompt, and the argv tail that
 # hands it over (see agent_message_args).
 INITIAL_MESSAGE=""
+# Per-invocation only (--model, --effort): replace whatever IWORK_AGENT_ARGS_<CLI>
+# says about the model and effort for the agent this run starts.
+AGENT_MODEL=""
+AGENT_EFFORT=""
 AGENT_ARGS=()
 SHOW_LOG_LINES="${IWORK_SHOW_LOG_LINES:-12}"
 CHECKPOINT_NUDGE_AFTER=40
@@ -182,6 +186,7 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork guide
        iwork propose task --branch <branch> -r <repo|@group> ... [-p <project>]
                      [--from <task|branch>] -m "<first prompt>" [--brief-text "<markdown>"]
+                     [--agent claude|codex] [--model <model>] [--effort <level>] [--why "<one line>"]
        iwork propose project <project> [--goal "<one line>"]
 
        iwork server [build | start | stop | restart | status | url | install | rename]
@@ -191,6 +196,7 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork template [list | show <name> | set <name> -f <file> | reset <name>]
 
        flags: [--no-tmux] [--no-context] [--detach|-d] [--big] [--agent <cli>]
+              [--model <model>] [--effort <level>]
               [--message|-m <message>] [--brief <file>]
 
 Create a task folder in the tasks directory and set up git worktrees for
@@ -276,7 +282,10 @@ Which CLI a task runs is IWORK_AGENT, 'claude' unless you say otherwise, and
 --agent <cli> overrides it for one invocation. iwork knows claude and codex.
 IWORK_AGENT_ARGS_CLAUDE and IWORK_AGENT_ARGS_CODEX are handed to that CLI on
 every start, so a flag you always want lives in the config rather than in your
-fingers. A project's master is always claude: its brief arrives through the
+fingers. --model <model> and --effort <low|medium|high|xhigh|max> are for the
+one agent this invocation starts: they replace any --model or --effort in those
+params for this run only, and change nothing afterwards. codex gets the effort
+as -c model_reasoning_effort=<level>, with max sent as xhigh. A project's master is always claude: its brief arrives through the
 Claude SessionStart hook, and nothing else reads it.
 
 'iwork claude <task>' and 'iwork codex <task>' still name the CLI themselves,
@@ -626,6 +635,11 @@ Options (all accepted before the branch name or after the repo list):
                 to it
   --big         Give the task its own tmux session, with a window per repo
                 (editor + shell) alongside the agent window
+  --agent       The CLI the agent starts as: claude or codex (default
+                IWORK_AGENT)
+  --model       The model the agent starts on, over IWORK_AGENT_ARGS_<CLI>
+  --effort      The agent's effort: low, medium, high, xhigh or max, over
+                IWORK_AGENT_ARGS_<CLI>
   --from        Start the new branches from this task or branch instead of
                 origin/main
   --message, -m The agent's first prompt, so it starts work on its own
@@ -694,6 +708,21 @@ validate_agent_name() {
   esac
 }
 
+# A model id as a CLI takes it, such as claude-opus-5-5 or claude-opus-5-5[1m]:
+# never anything that could be read as a flag.
+validate_agent_model() {
+  local re='^[A-Za-z0-9][A-Za-z0-9._:/-]*(\[[0-9a-z]+\])?$'
+
+  [[ "$1" =~ $re ]] || die "'$1' is not a model name"
+}
+
+validate_agent_effort() {
+  case "$1" in
+    low|medium|high|xhigh|max) ;;
+    *) die "unknown effort '$1'; use low, medium, high, xhigh or max" ;;
+  esac
+}
+
 # Anything to hand this CLI on every start, from the config. Word-split on
 # purpose: it is a command line, written as one.
 agent_start_args() {
@@ -702,6 +731,39 @@ agent_start_args() {
 
   var="IWORK_AGENT_ARGS_$(agent_config_suffix "$agent")"
   printf '%s' "${!var:-}"
+}
+
+# --model and --effort replace the config's own, which are dropped rather than
+# left for the CLI to settle between two of them.
+apply_agent_overrides() {
+  local agent="$1"
+  local kept=()
+  local arg=""
+  local drop_next=0
+
+  [[ -n "$AGENT_MODEL" || -n "$AGENT_EFFORT" ]] || return 0
+  for arg in ${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}; do
+    if (( drop_next )); then
+      drop_next=0
+      continue
+    fi
+    case "$arg" in
+      --model=*) [[ -z "$AGENT_MODEL" ]] || continue ;;
+      --model) [[ -z "$AGENT_MODEL" ]] || { drop_next=1; continue; } ;;
+      -m) [[ -z "$AGENT_MODEL" || "$agent" != codex ]] || { drop_next=1; continue; } ;;
+      --effort=*) [[ -z "$AGENT_EFFORT" ]] || continue ;;
+      --effort) [[ -z "$AGENT_EFFORT" ]] || { drop_next=1; continue; } ;;
+    esac
+    kept+=("$arg")
+  done
+  AGENT_ARGS=(${kept[@]+"${kept[@]}"})
+
+  [[ -z "$AGENT_MODEL" ]] || AGENT_ARGS+=(--model "$AGENT_MODEL")
+  [[ -n "$AGENT_EFFORT" ]] || return 0
+  case "$agent" in
+    codex) AGENT_ARGS+=(-c "model_reasoning_effort=${AGENT_EFFORT/max/xhigh}") ;;
+    *) AGENT_ARGS+=(--effort "$AGENT_EFFORT") ;;
+  esac
 }
 
 # How each CLI takes a first prompt, which is not the same shape twice: claude
@@ -715,6 +777,7 @@ agent_message_args() {
 
   extra="$(agent_start_args "$agent")"
   [[ -z "$extra" ]] || AGENT_ARGS=($extra)
+  apply_agent_overrides "$agent"
 
   [[ -n "$INITIAL_MESSAGE" ]] || return 0
 
@@ -1779,6 +1842,18 @@ take_task_flag() {
       validate_agent_name "$IWORK_AGENT"
       FLAG_SHIFT=2
       ;;
+    --model)
+      [[ $# -gt 1 ]] || die "--model needs a model"
+      validate_agent_model "$2"
+      AGENT_MODEL="$2"
+      FLAG_SHIFT=2
+      ;;
+    --effort)
+      [[ $# -gt 1 ]] || die "--effort needs a level"
+      validate_agent_effort "$2"
+      AGENT_EFFORT="$2"
+      FLAG_SHIFT=2
+      ;;
     --from)
       [[ $# -gt 1 ]] || die "--from needs a task or branch name"
       BASE_SPEC="$2"
@@ -2021,7 +2096,7 @@ iwork() {
       -m|--message)
         [[ $# -ge 2 ]] || break
         msg="$2"; lead+=("$1" "$2"); shift 2 ;;
-      --from)
+      --from|--agent|--model|--effort)
         [[ $# -ge 2 ]] || break
         lead+=("$1" "$2"); shift 2 ;;
       *) break ;;
@@ -2292,7 +2367,7 @@ _iwork() {
 
   if [[ "$prev" == "-r" || -n "$seen_r" ]]; then
     if [[ "$cur" == -* && "$cmd" != "rm" ]]; then
-      COMPREPLY=( $(compgen -W "--message -m --detach -d --big --from --no-tmux --no-context" -- "$cur") )
+      COMPREPLY=( $(compgen -W "--message -m --detach -d --big --agent --model --effort --from --no-tmux --no-context" -- "$cur") )
       return 0
     fi
 
@@ -2317,7 +2392,7 @@ _iwork() {
   fi
 
   if [[ -z "$cmd" ]]; then
-    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo todos log decided revoke done drop queue unqueue gate pr context search doc task whoami guide handoff brief report server migrate export refresh-context template init setup install-hooks --no-tmux --no-context --detach -d --big --agent --from -b --branch --message -m -h --help --completion" -- "$cur") )
+    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo todos log decided revoke done drop queue unqueue gate pr context search doc task whoami guide handoff brief report server migrate export refresh-context template init setup install-hooks --no-tmux --no-context --detach -d --big --agent --model --effort --from -b --branch --message -m -h --help --completion" -- "$cur") )
     return 0
   fi
 
@@ -2327,7 +2402,7 @@ _iwork() {
     elif [[ "$cmd" == "park" ]]; then
       COMPREPLY=( $(compgen -W "-p --project" -- "$cur") )
     else
-      COMPREPLY=( $(compgen -W "-r -p --project --from --message -m -h --help --completion --no-tmux --no-context --detach -d --big" -- "$cur") )
+      COMPREPLY=( $(compgen -W "-r -p --project --agent --model --effort --from --message -m -h --help --completion --no-tmux --no-context --detach -d --big" -- "$cur") )
     fi
     return 0
   fi
@@ -2378,7 +2453,7 @@ iwork() {
       -m|--message)
         [[ $# -ge 2 ]] || break
         msg="$2"; lead+=("$1" "$2"); shift 2 ;;
-      --from)
+      --from|--agent|--model|--effort)
         [[ $# -ge 2 ]] || break
         lead+=("$1" "$2"); shift 2 ;;
       *) break ;;
@@ -2559,6 +2634,8 @@ _iwork() {
       '-d[create the task window without switching to it]' \
       '--big[give the task its own tmux session with a window per repo]' \
       '--agent[which CLI the task starts: claude or codex]' \
+      '--model[the model the agent starts on, this run only]' \
+      '--effort[the agent effort: low, medium, high, xhigh or max]' \
       '--from[start the new branches from this task or branch]' \
       '-b[branch for the new worktrees (add-repo only)]' \
       '--branch[branch for the new worktrees (add-repo only)]' \
@@ -2738,6 +2815,8 @@ _iwork() {
         '-d[create the task window without switching to it]' \
         '--big[give the task its own tmux session with a window per repo]' \
       '--agent[which CLI the task starts: claude or codex]' \
+        '--model[the model the agent starts on, this run only]' \
+        '--effort[the agent effort: low, medium, high, xhigh or max]' \
         '--from[start the new branches from this task or branch]' \
         '-b[branch for the new worktrees (add-repo only)]' \
         '--branch[branch for the new worktrees (add-repo only)]' \
@@ -2793,7 +2872,7 @@ validate_initial_message() {
     "")
       die "-m needs a message"
       ;;
-    -r|-d|-m|-h|--message|--detach|--big|--from|--help|--no-tmux|--no-context)
+    -r|-d|-m|-h|--message|--detach|--big|--from|--model|--effort|--help|--no-tmux|--no-context)
       die "-m needs a message, got the flag '$message'"
       ;;
   esac
@@ -9274,10 +9353,14 @@ propose_usage() {
   cat <<'EOF'
 usage: iwork propose task --branch <branch> -r <repo|@group> ... [-p <project>]
                           [--from <task|branch>] -m "<first prompt>" [--brief-text "<markdown>"]
+                          [--agent claude|codex] [--model <model>] [--effort <level>] [--why "<one line>"]
        iwork propose project <project> [--goal "<one line>"]
 
 For the assistant on the panel's Now page: stores the task or project as a
-card in its conversation. Nothing starts until the operator presses Start.
+proposal in its conversation, in the tray above the box. Nothing starts until
+the operator presses Start. --agent, --model and --effort (low, medium, high,
+xhigh or max) are what the task's agent starts on, which the operator can
+change before Start; --why says in a line why that model.
 EOF
 }
 
@@ -9293,6 +9376,10 @@ cmd_propose() {
   local brief_text=""
   local name=""
   local goal=""
+  local agent=""
+  local model=""
+  local effort=""
+  local why=""
   local repos=()
   local form=()
 
@@ -9317,6 +9404,10 @@ cmd_propose() {
       -m|--message) [[ $# -ge 2 ]] || die "expected a prompt after $1"; message="$2"; shift 2 ;;
       --brief-text) [[ $# -ge 2 ]] || die "expected the brief after $1"; brief_text="$2"; shift 2 ;;
       --goal) [[ $# -ge 2 ]] || die "expected a goal after $1"; goal="$2"; shift 2 ;;
+      --agent) [[ $# -ge 2 ]] || die "expected an agent after $1"; agent="$2"; validate_agent_name "$agent"; shift 2 ;;
+      --model) [[ $# -ge 2 ]] || die "expected a model after $1"; model="$2"; validate_agent_model "$model"; shift 2 ;;
+      --effort) [[ $# -ge 2 ]] || die "expected a level after $1"; effort="$2"; validate_agent_effort "$effort"; shift 2 ;;
+      --why) [[ $# -ge 2 ]] || die "expected a reason after $1"; why="$2"; shift 2 ;;
       -h|--help) propose_usage; return 0 ;;
       -*) die "unknown option '$1' (run 'iwork propose -h')" ;;
       *)
@@ -9334,7 +9425,8 @@ cmd_propose() {
     [[ -n "$branch" ]] || die "name the branch: --branch <prefix/slug>"
     validate_branch "$branch"
     (( ${#repos[@]} > 0 )) || die "name the repos: -r <repo|@group> ..."
-    form+=("branch=$branch" "repos=${repos[*]}" "project=$project" "from=$from" "message=$message")
+    form+=("branch=$branch" "repos=${repos[*]}" "project=$project" "from=$from" "message=$message"
+      "agent=$agent" "model=$model" "effort=$effort" "why=$why")
     [[ -z "$brief_text" ]] || form+=("brief=$brief_text")
   else
     [[ -n "$name" ]] || die "name the project: iwork propose project <name>"

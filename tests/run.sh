@@ -211,6 +211,7 @@ iw() {
   [[ -n "${WANT_GROUP_STACK:-}" ]] && env_args+=(IWORK_REPO_GROUP_STACK="$WANT_GROUP_STACK")
   [[ -n "${WANT_GROUP_RENT_STACK:-}" ]] && env_args+=(IWORK_REPO_GROUP_RENT_STACK="$WANT_GROUP_RENT_STACK")
   [[ -n "${WANT_AGENT:-}" ]] && env_args+=(IWORK_AGENT="$WANT_AGENT")
+  [[ -n "${WANT_AGENT_ARGS_CLAUDE:-}" ]] && env_args+=(IWORK_AGENT_ARGS_CLAUDE="$WANT_AGENT_ARGS_CLAUDE")
   [[ -n "${WANT_AGENT_ARGS_CODEX:-}" ]] && env_args+=(IWORK_AGENT_ARGS_CODEX="$WANT_AGENT_ARGS_CODEX")
   [[ -n "${WANT_MASTER_RC:-}" ]] && env_args+=(IWORK_MASTER_REMOTE_CONTROL="$WANT_MASTER_RC")
 
@@ -2069,6 +2070,24 @@ test_propose_stores_a_card_for_the_operator() {
   assert_contains "an existing project is refused" "already exists" "$out"
   out="$(IWORK_ASSISTANT_THREAD=no-such-thread iw propose project other 2>&1)"
   assert_contains "an unknown conversation is refused" "not found" "$out"
+}
+
+test_propose_names_the_agent_model_and_effort() {
+  mk_repo backend
+  local thread out page
+  thread="$(assistant_thread "what is this error?")"
+
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/invoice-export -r backend -m "look" \
+    --agent claude --model claude-opus-5-5 --effort high --why "money: invoices are exported" 2>&1)"
+  assert_contains "it is proposed" "Proposed task fix/invoice-export" "$out"
+  page="$(sbcurl -s "$SB_SERVER_URL/assistant/$thread")"
+  assert_contains "the tray shows the model and effort it chose" 'Opus 5.5 &middot; high' "$page"
+  assert_contains "and why" "money: invoices are exported" "$page"
+
+  assert_contains "an effort it does not know" "unknown effort" "$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/a -r backend -m x --effort extreme 2>&1)"
+  assert_contains "a model the panel does not offer" "unknown model" "$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/b -r backend -m x --model gpt-9 2>&1)"
+  assert_contains "an agent iwork does not know" "unknown agent" "$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/c -r backend -m x --agent emacs 2>&1)"
+  assert_contains "usage lists them" "--effort <level>" "$(iw propose -h 2>&1)"
 }
 
 test_hook_autologs_a_pr() {
@@ -5183,6 +5202,60 @@ test_per_agent_params_are_passed_on() {
 
   assert_contains "the configured params went with it" "CODEX RAN: --full-auto" \
     "$(pane_text_eventually '=tasks:feat-one' 'CODEX RAN')"
+}
+
+test_model_and_effort_flags_reach_the_agent() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  recording_claude
+
+  WANT_TMUX=1 iw --detach --model claude-opus-5-5 --effort high -m go feat/one -r backend >/dev/null 2>&1
+  wait_for_claude_argv 'effort high' || true
+  assert_eq "the run's own model and effort, then the prompt" "--model claude-opus-5-5 --effort high -- go" \
+    "$(cat "$SB/claude-argv" 2>/dev/null)"
+
+  # What the config says about them is replaced for this run, and the rest of
+  # it is kept; without the flags the config is all there is.
+  : > "$SB/claude-argv"
+  WANT_AGENT_ARGS_CLAUDE="--model sonnet --effort=low --verbose" WANT_TMUX=1 \
+    iw --detach --model claude-opus-5-5 --effort high -m go feat/two -r backend >/dev/null 2>&1
+  wait_for_claude_argv 'effort high' || true
+  assert_eq "the config's model and effort are dropped" "--verbose --model claude-opus-5-5 --effort high -- go" \
+    "$(cat "$SB/claude-argv" 2>/dev/null)"
+
+  : > "$SB/claude-argv"
+  WANT_AGENT_ARGS_CLAUDE="--model sonnet --effort=low --verbose" WANT_TMUX=1 \
+    iw --detach -m go feat/three -r backend >/dev/null 2>&1
+  wait_for_claude_argv 'verbose' || true
+  assert_eq "and are what runs without them" "--model sonnet --effort=low --verbose -- go" \
+    "$(cat "$SB/claude-argv" 2>/dev/null)"
+
+  : > "$SB/claude-argv"
+  WANT_AGENT_ARGS_CLAUDE="--verbose" WANT_TMUX=1 iw --detach --effort max -m go feat/four -r backend >/dev/null 2>&1
+  wait_for_claude_argv 'effort max' || true
+  assert_eq "one of the two alone" "--verbose --effort max -- go" "$(cat "$SB/claude-argv" 2>/dev/null)"
+}
+
+test_model_and_effort_reach_codex_in_its_own_shape() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/codex-argv"\n' "$SB" > "$SB/bin/codex"
+  chmod +x "$SB/bin/codex"
+
+  WANT_AGENT_ARGS_CODEX="-m old-model --full-auto" WANT_TMUX=1 \
+    iw --detach --agent codex --model gpt-5-codex --effort max feat/one -r backend >/dev/null 2>&1
+  local waited=0
+  while (( waited < 50 )) && [[ ! -s "$SB/codex-argv" ]]; do command sleep 0.1; waited=$((waited + 1)); done
+  assert_eq "codex takes the model as a flag and the effort as config, max as xhigh" \
+    "--full-auto --model gpt-5-codex -c model_reasoning_effort=xhigh" "$(cat "$SB/codex-argv" 2>/dev/null)"
+}
+
+test_a_model_or_effort_it_cannot_take_is_refused() {
+  mk_repo backend
+  assert_contains "an effort it does not know" "unknown effort 'extreme'" "$(iw --effort extreme feat/one -r backend 2>&1)"
+  assert_contains "a model that could be a flag" "not a model name" "$(iw --model --full-auto feat/one -r backend 2>&1)"
+  assert_contains "a model with nothing after it" "--model needs a model" "$(iw --model 2>&1)"
+  assert_no_file "and nothing was created" "$SB_TASKS/feat-one"
 }
 
 test_a_first_prompt_is_shaped_for_the_agent() {
