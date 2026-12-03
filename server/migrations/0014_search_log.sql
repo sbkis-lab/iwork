@@ -1,4 +1,4 @@
--- compatible-with: 12
+-- compatible-with: 13
 -- Every search the server answers, so how agents and the operator use search
 -- can be studied: one row each, from `iwork search` (cli, or assistant when it
 -- ran for the assistant on Now), the panel's Search page (panel) and the

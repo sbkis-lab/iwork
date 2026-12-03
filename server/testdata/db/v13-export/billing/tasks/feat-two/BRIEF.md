@@ -1,3 +1,0 @@
-# Brief
-
-Do the thing.

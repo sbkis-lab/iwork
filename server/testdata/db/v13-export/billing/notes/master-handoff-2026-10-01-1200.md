@@ -1,3 +1,0 @@
-# Handoff
-
-Where things stand.

@@ -778,7 +778,7 @@ func writeAttention(t *testing.T, s *Store) {
 	}
 }
 
-// writeSearchLog fills what schema v13 added: a search by an agent that found
+// writeSearchLog fills what schema v14 added: a search by an agent that found
 // something and one the same session refined, and the retention setting.
 func writeSearchLog(t *testing.T, s *Store) {
 	t.Helper()
@@ -802,12 +802,12 @@ func writeSearchLog(t *testing.T, s *Store) {
 	}
 }
 
-// 0013 adds the search log: a v12 database opens with an empty one, the
+// 0014 adds the search log: a v13 database opens with an empty one, the
 // default retention, and records the first search.
-func TestAV12DatabaseGainsTheSearchLog(t *testing.T) {
-	body, err := os.ReadFile("testdata/db/v12.db")
+func TestAV13DatabaseGainsTheSearchLog(t *testing.T) {
+	body, err := os.ReadFile("testdata/db/v13.db")
 	if err != nil {
-		t.Skip("no v12 fixture")
+		t.Skip("no v13 fixture")
 	}
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "iwork.db")

@@ -1,5 +1,0 @@
-# timestamp	event	task	session	pid	pane	transcript
-2026-09-22T14:52:31+0000	registered	feat-one	sess-1	1	%1	/tmp/t1.jsonl
-# timestamp	event	task	session	pid	pane	transcript	role	reason
-2026-09-22T14:54:42+0000	registered		sess-m		%2	/tmp/m.jsonl	master	
-2026-09-22T15:54:42+0000	ended	feat-one	sess-1	1	%1	/tmp/t1.jsonl	task	other
