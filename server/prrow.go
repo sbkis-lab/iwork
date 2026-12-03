@@ -103,11 +103,15 @@ type prRowCtx struct {
 	tasks map[string][]prTask
 	repos map[string]PRRepo
 	bots  map[string]bool
+	// account is this machine's gh login: "you" in the rows, and the PRs it
+	// wrote are the ones the panel acts on.
+	account string
 }
 
 func (s *Server) newRowCtx(ctx context.Context, open []PullRequest) *prRowCtx {
 	tasks := s.store.prTasks(ctx)
-	return &prRowCtx{rels: prRelations(open, tasks), tasks: tasks, repos: s.store.PRRepos(ctx), bots: s.store.PRSettings(ctx).botSet()}
+	return &prRowCtx{rels: prRelations(open, tasks), tasks: tasks, repos: s.store.PRRepos(ctx), bots: s.store.PRSettings(ctx).botSet(),
+		account: s.store.GHAccount(ctx)}
 }
 
 func (c *prRowCtx) row(p PullRequest, view string) prRow {
@@ -131,7 +135,11 @@ func (c *prRowCtx) row(p PullRequest, view string) prRow {
 	if p.State == "open" {
 		people := reviewPeople(p, c.bots)
 		for _, a := range people.Asked {
-			r.Asked = append(r.Asked, a.Login)
+			if c.account != "" && strings.EqualFold(a.Login, c.account) {
+				r.Asked = append([]string{"you"}, r.Asked...)
+			} else {
+				r.Asked = append(r.Asked, a.Login)
+			}
 		}
 		for _, x := range people.Said {
 			r.Said = append(r.Said, prSaid{x.Login, x.State, x.ReviewedAt})
@@ -140,8 +148,12 @@ func (c *prRowCtx) row(p PullRequest, view string) prRow {
 			r.Bots = append(r.Bots, prSaid{x.Login, x.State, x.ReviewedAt})
 		}
 	}
-	repo, known := c.repos[strings.ToLower(p.Repo)]
-	r.Actions = prActionsFor(p, repo, known)
+	// Someone else's PR is theirs to merge, re-run or mark ready, unless a task
+	// of the operator's has taken it on.
+	if strings.EqualFold(p.Author, c.account) || len(c.tasks[key]) > 0 {
+		repo, known := c.repos[strings.ToLower(p.Repo)]
+		r.Actions = prActionsFor(p, repo, known)
+	}
 	return r
 }
 

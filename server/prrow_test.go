@@ -423,13 +423,29 @@ func actionServer(t *testing.T, node map[string]any) (*Store, client, *fakeGH) {
 	t.Helper()
 	ctx := context.Background()
 	s, c := newTestServer(t, ServeConfig{})
+	node["author"] = map[string]any{"login": "me"}
 	f := &fakeGH{login: "me", byNumber: map[string]map[string]any{"acme/rent-api#12": node}}
 	sy := newSyncer(s, f)
 	if _, err := sy.refresh(ctx, PRRef{"acme/rent-api", 12}); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.SetToolAccount(ctx, "gh", "me"); err != nil {
+		t.Fatal(err)
+	}
 	f.calls = nil
 	return s, c, f
+}
+
+func TestSomeoneElsesPROffersNoAction(t *testing.T) {
+	ctx := context.Background()
+	s, c, _ := actionServer(t, readyNode("acme/rent-api", 12, nil))
+	if _, err := s.UpsertPRs(ctx, []PullRequest{{Repo: "acme/rent-api", Number: 12, Title: "theirs", URL: "https://github.com/acme/rent-api/pull/12",
+		Author: "vignir", State: "open", Checks: "success", Review: "approved", Mergeable: "mergeable", MergeState: "clean"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, page := c.do("GET", "/prs?all=1", nil, nil); strings.Contains(page, "Squash and merge") {
+		t.Errorf("an approved PR the operator neither wrote nor took on in a task is its author's to merge:\n%s", page)
+	}
 }
 
 func actionCalls(f *fakeGH) []string {
