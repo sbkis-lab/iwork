@@ -486,7 +486,9 @@ func TestPanelScriptNeverReloadsThePage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(b), "location.reload") {
-		t.Error("app.js reloads the page")
+	// The one reload allowed is the page catching up with a newer build of
+	// the server, which a boosted navigation would otherwise draw with old styles.
+	if n := strings.Count(string(b), "location.reload"); n != 1 || !strings.Contains(string(b), "if (theirs && theirs !== mine) location.reload();") {
+		t.Errorf("app.js reloads the page other than when the server's build changed (%d reloads)", n)
 	}
 }

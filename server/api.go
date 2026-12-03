@@ -69,6 +69,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if buildID != "" {
 		w.Header().Set("X-Iwork-Build", buildID)
 	}
+	w.Header().Set("X-Iwork-Asset", assetVersion)
 	if !s.sameOrigin(w, r) || !s.authorized(w, r) || !s.compatible(w, r) {
 		return
 	}

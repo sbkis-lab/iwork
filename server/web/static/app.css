@@ -695,6 +695,12 @@ ul.ib { list-style: none; margin: 0; padding: 0; }
 .meta .chip, .meta .badge, .meta .gate, .meta .mg, .meta .rv, .meta .ck, .meta .yr { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; color: var(--muted); font-size: 12px; font-weight: 400; vertical-align: baseline; line-height: inherit; }
 .meta .chip, .meta .ckf { display: inline; max-width: none; }
 .meta .prref, .meta .ckf { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.meta .prref { color: var(--accent); }
+/* The quiet line stays grey except for what changes what to do next. */
+.meta .mg-queue, .meta .mg-auto { padding: 0 6px; border-radius: 8px; background: var(--bgrun-soft); color: var(--bgrun); font-size: 11px; line-height: 16px; }
+.meta .rv-approved { color: var(--work); }
+.meta .rv-changes_requested { color: var(--danger); }
+.meta .badge.pr-open { padding: 0 6px; border-radius: 8px; background: var(--work-soft); color: var(--work); font-size: 11px; line-height: 16px; }
 .meta .ck::before, .meta .mg-bad::before { content: "\25CF"; margin-right: 4px; font-size: 9px; vertical-align: 1px; }
 .meta .ck-success::before { color: var(--work); }
 .meta .ck-failure::before, .meta .mg-bad::before { color: var(--danger); }
@@ -757,7 +763,7 @@ ul.prs { container: prl / inline-size; }
 .mine li { display: block; padding: 5px 0; border-top: 1px solid var(--line); }
 .mine li:first-child { border-top: 0; }
 .mine .mm { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 8px; min-width: 0; font-size: 12px; color: var(--muted); }
-.mine .mm .prref { color: var(--muted); }
+.mine .mm .prref { color: var(--accent); }
 .mine .rel { color: var(--text); font-weight: 600; }
 .prtop .head > h2 { flex: none; }
 .prsec { margin: 0; }

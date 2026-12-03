@@ -5,9 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="htmx-config" content='{"scrollIntoViewOnBoost":false,"historyCacheSize":12}'>
 <title>{{.Title}} · iwork</title>
-<link rel="stylesheet" href="/static/app.css">
+<meta name="iwork-asset" content="{{asset}}">
+<link rel="stylesheet" href="/static/app.css?v={{asset}}">
 <script src="/static/htmx.min.js"></script>
-<script src="/static/app.js" defer></script>
+<script src="/static/app.js?v={{asset}}" defer></script>
 </head>
 <body hx-boost="true">
 <header class="top">

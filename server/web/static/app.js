@@ -1297,3 +1297,17 @@
 
   connect();
 })();
+
+// A page swapped in by a boosted link keeps the stylesheet and script it was
+// opened with; once the server runs a newer build, the next response reloads
+// the page so it never draws new markup with old styles.
+(function () {
+  var meta = document.querySelector('meta[name="iwork-asset"]');
+  if (!meta) return;
+  var mine = meta.getAttribute("content");
+  document.addEventListener("htmx:afterRequest", function (e) {
+    var x = e.detail && e.detail.xhr;
+    var theirs = x && x.getResponseHeader && x.getResponseHeader("X-Iwork-Asset");
+    if (theirs && theirs !== mine) location.reload();
+  });
+})();

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -40,7 +41,13 @@ func init() {
 // the same for every page; with one, naming it on every row is noise.
 var severalMachines atomic.Bool
 
+// assetVersion names the stylesheet and script a page loads, so a browser
+// never keeps an older build's: the build id, or this process's start time
+// for a build that has none.
+var assetVersion = cmp.Or(buildID, strconv.FormatInt(time.Now().Unix(), 36))
+
 var templateFuncs = template.FuncMap{
+	"asset":  func() string { return assetVersion },
 	"ago":    ago,
 	"dur":    dur,
 	"multi":  severalMachines.Load,
