@@ -407,6 +407,7 @@ type ghCheck struct {
 	Context    string `json:"context"`
 	State      string `json:"state"`
 	TargetURL  string `json:"targetUrl"`
+	DatabaseID int64  `json:"databaseId"`
 }
 
 // maxFailingChecks keeps a PR with a broken pipeline from storing every job.
@@ -444,22 +445,75 @@ func (c ghCheck) failing() (PRCheck, bool) {
 
 // failingChecks are the failing checks, then those still running, at most
 // maxFailingChecks.
-func failingChecks(cs []ghCheck) []PRCheck {
-	var fail, pending []PRCheck
+// checkOutcome is the PR's checks judged check by check, not GitHub's rollup
+// state: the rollup calls a commit failed when a duplicate run was cancelled
+// (a concurrency group cancelling the older of two) although the other run
+// of the same check passed, and when a failed run was re-run and passed.
+func checkOutcome(cs []ghCheck) (string, []PRCheck) {
+	type named struct {
+		passed, cancelled bool
+		pending           *PRCheck
+		failed            *PRCheck
+		failedID, passID  int64
+	}
+	byName := map[string]*named{}
+	var order []string
 	for _, c := range cs {
+		name := c.Name
+		if c.Type == "StatusContext" {
+			name = c.Context
+		}
+		if name == "" {
+			continue
+		}
+		n := byName[name]
+		if n == nil {
+			n = &named{}
+			byName[name] = n
+			order = append(order, name)
+		}
 		if f, ok := c.failing(); ok {
-			if f.State == "failure" {
-				fail = append(fail, f)
-			} else {
-				pending = append(pending, f)
+			switch {
+			case f.State == "pending":
+				n.pending = &f
+			case c.Type == "CheckRun" && c.Conclusion == "CANCELLED":
+				n.cancelled = true
+			case n.failed == nil || c.DatabaseID > n.failedID:
+				n.failed, n.failedID = &f, c.DatabaseID
 			}
+			continue
+		}
+		if c.Conclusion == "SUCCESS" || c.State == "SUCCESS" {
+			n.passed = true
+			n.passID = max(n.passID, c.DatabaseID)
+		}
+	}
+	var fail, pending []PRCheck
+	passed := false
+	for _, name := range order {
+		n := byName[name]
+		switch {
+		case n.pending != nil:
+			pending = append(pending, *n.pending)
+		case n.failed != nil && !(n.passed && n.passID > n.failedID):
+			fail = append(fail, *n.failed)
+		case n.passed:
+			passed = true
 		}
 	}
 	out := append(fail, pending...)
 	if len(out) > maxFailingChecks {
 		out = out[:maxFailingChecks]
 	}
-	return out
+	switch {
+	case len(fail) > 0:
+		return "failure", out
+	case len(pending) > 0:
+		return "pending", out
+	case passed:
+		return "success", out
+	}
+	return "none", out
 }
 
 func lowerOneOf(v string, ok ...string) string {
@@ -536,14 +590,17 @@ func (g ghPR) pullRequest() (PullRequest, bool) {
 	}
 	p.InQueue = p.QueueState != ""
 	if n := g.Commits.Nodes; len(n) > 0 && n[len(n)-1].Commit.StatusCheckRollup != nil {
-		p.FailingChecks = failingChecks(n[len(n)-1].Commit.StatusCheckRollup.Contexts.Nodes)
-		switch n[len(n)-1].Commit.StatusCheckRollup.State {
-		case "SUCCESS":
-			p.Checks = "success"
-		case "FAILURE", "ERROR":
-			p.Checks = "failure"
-		case "PENDING", "EXPECTED":
-			p.Checks = "pending"
+		roll := n[len(n)-1].Commit.StatusCheckRollup
+		p.Checks, p.FailingChecks = checkOutcome(roll.Contexts.Nodes)
+		if len(roll.Contexts.Nodes) == 0 {
+			switch roll.State {
+			case "SUCCESS":
+				p.Checks = "success"
+			case "FAILURE", "ERROR":
+				p.Checks = "failure"
+			case "PENDING", "EXPECTED":
+				p.Checks = "pending"
+			}
 		}
 	}
 	return p, true

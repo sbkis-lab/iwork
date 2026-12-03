@@ -703,3 +703,30 @@ func TestWaitingForReviewIsWorkedOutPerLogin(t *testing.T) {
 		t.Fatalf("the reader's account is the one the machine's gh runs as: %d", waiting)
 	}
 }
+
+func TestChecksAreJudgedCheckByCheckNotByTheRollup(t *testing.T) {
+	run := func(name, status, conclusion string, id int64) ghCheck {
+		return ghCheck{Type: "CheckRun", Name: name, Status: status, Conclusion: conclusion, DatabaseID: id}
+	}
+	for _, tc := range []struct {
+		name   string
+		checks []ghCheck
+		want   string
+		listed int
+	}{
+		{"a duplicate run cancelled beside one that passed (rent-api#4509)", []ghCheck{run("commitlint", "COMPLETED", "CANCELLED", 1),
+			run("migrate", "COMPLETED", "SKIPPED", 2), run("commitlint", "COMPLETED", "SUCCESS", 3), run("CodeQL", "COMPLETED", "SUCCESS", 4)}, "success", 0},
+		{"a cancelled duplicate while the rest still runs (rent-api#4492)", []ghCheck{run("commitlint", "COMPLETED", "CANCELLED", 1),
+			run("commitlint", "IN_PROGRESS", "", 2), run("Analyze", "IN_PROGRESS", "", 3)}, "pending", 2},
+		{"a failure re-run and passed", []ghCheck{run("tests", "COMPLETED", "FAILURE", 1), run("tests", "COMPLETED", "SUCCESS", 2)}, "success", 0},
+		{"a pass, then a newer run failed", []ghCheck{run("tests", "COMPLETED", "SUCCESS", 1), run("tests", "COMPLETED", "FAILURE", 2)}, "failure", 1},
+		{"a real failure", []ghCheck{run("tests", "COMPLETED", "FAILURE", 1), run("lint", "COMPLETED", "SUCCESS", 2)}, "failure", 1},
+		{"a commit status failing", []ghCheck{{Type: "StatusContext", Context: "ci/legacy", State: "ERROR"}}, "failure", 1},
+		{"only skipped", []ghCheck{run("tests", "COMPLETED", "SKIPPED", 1)}, "none", 0},
+	} {
+		got, listed := checkOutcome(tc.checks)
+		if got != tc.want || len(listed) != tc.listed {
+			t.Errorf("%s: %s with %d listed, want %s with %d", tc.name, got, len(listed), tc.want, tc.listed)
+		}
+	}
+}
