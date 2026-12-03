@@ -38,6 +38,7 @@ iwork project agents <project>      # who is live, and in what state
 iwork session tail <task|project> [-n N]  # what a session last said; a project means its master
 iwork todos -a [--kind decide] [--state queued]
 iwork pr -p <project>               # a project's pull requests
+iwork pr --review                   # the PRs waiting for the operator's review
 gh search prs --author <login> --repo <owner/repo> --state open   # PRs iwork has not seen
 gh pr view <url> --comments         # a PR's description, reviews and comments
 iwork doc ls -p <project>           # documents; then: iwork doc cat <path> -p <project>
@@ -82,6 +83,14 @@ Slack message, a log line) and wants an agent on it.
    first seen), and what to use (Sentry, Datadog). The task stands alone
    unless the operator names a project or one clearly owns this.
 4. Unsure which repos? Ask one short question instead of guessing.
+
+## A question about pull requests
+
+"What is waiting for my review?" is `iwork pr --review`: each PR with who opened
+it, since when it has asked, and its checks. "What is the status of X's PR?":
+`iwork search` or `iwork pr -p <project>` for the PR a task or project links;
+for one no task links, say what `iwork pr --review` lists and that the sync
+only knows PRs the operator opened, was asked to review or reviewed.
 
 ## A question about the past
 

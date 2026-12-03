@@ -16,9 +16,11 @@ import (
 )
 
 // The PR sync asks GitHub, through whoever 'gh' is logged in as on this
-// machine, for the PRs that account opened in the last few days, plus the
-// ones tasks link to or todo gates name, in one GraphQL query per round where
-// it can. Several machines on one database each sync their own account.
+// machine, for the PRs that account opened in the last few days, the open ones
+// that ask it for a review, those it reviewed in the last few days, and the
+// ones tasks link to or todo gates name that none of those found: a search
+// each, and the lookups in aliased queries. Several machines on one database
+// each sync their own account.
 
 type PRSyncConfig struct {
 	On       bool
@@ -65,7 +67,7 @@ func ghNotLoggedIn(err error) bool {
 
 // ghTool is how gh shows among the server's tools.
 func ghTool(cfg PRSyncConfig) ToolSpec {
-	sp := ToolSpec{Name: "gh", About: "GitHub CLI: syncs pull requests and checks releases for deploy gates",
+	sp := ToolSpec{Name: "gh", About: "GitHub CLI: syncs pull requests, those waiting for your review, and checks releases for deploy gates",
 		Schedule: fmt.Sprintf("every %s, PRs of the last %d days", cfg.Interval, cfg.Days)}
 	if !cfg.On {
 		sp.Off = "turned off (IWORK_PR_SYNC=off)"
@@ -212,7 +214,11 @@ func (p *prSyncer) round(ctx context.Context) error {
 		}
 	}
 	from := now.AddDate(0, 0, -p.cfg.Days).UTC().Format("2006-01-02")
-	prs, login, answered, err := p.fetch(ctx, "is:pr author:@me created:>="+from, extra)
+	prs, login, answered, err := p.fetch(ctx, []prSearch{
+		{"search PRs", "is:pr author:@me created:>=" + from},
+		{"search PRs asking for a review", "is:pr is:open user-review-requested:@me"},
+		{"search PRs reviewed", "is:pr reviewed-by:@me updated:>=" + from},
+	}, extra)
 	if !answered {
 		return p.failed(err)
 	}
@@ -258,9 +264,14 @@ func (p *prSyncer) round(ctx context.Context) error {
 	return nil
 }
 
+// The requests carry no time, so each one's is that of the newest request
+// event for its login among the last few; a team's request has no login.
 const ghPRFields = `number title url isDraft state createdAt updatedAt mergedAt headRefName baseRefName
 	author { login } repository { nameWithOwner } mergeCommit { oid } reviewDecision
-	commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`
+	commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+	reviewRequests(first: 30) { nodes { requestedReviewer { ... on User { login } } } }
+	latestReviews(first: 30) { nodes { author { login } state submittedAt } }
+	timelineItems(last: 30, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }`
 
 // Aliased lookups per query: GitHub caps a query's cost, and a few dozen
 // stays far below it.
@@ -294,6 +305,10 @@ func prQuery(search bool, extra []PRRef) string {
 	return b.String()
 }
 
+type ghLogin struct {
+	Login string `json:"login"`
+}
+
 type ghPR struct {
 	Number      int     `json:"number"`
 	Title       string  `json:"title"`
@@ -315,7 +330,25 @@ type ghPR struct {
 		Oid string `json:"oid"`
 	} `json:"mergeCommit"`
 	ReviewDecision *string `json:"reviewDecision"`
-	Commits        struct {
+	ReviewRequests struct {
+		Nodes []struct {
+			RequestedReviewer *ghLogin `json:"requestedReviewer"`
+		} `json:"nodes"`
+	} `json:"reviewRequests"`
+	LatestReviews struct {
+		Nodes []struct {
+			Author      *ghLogin `json:"author"`
+			State       string   `json:"state"`
+			SubmittedAt string   `json:"submittedAt"`
+		} `json:"nodes"`
+	} `json:"latestReviews"`
+	TimelineItems struct {
+		Nodes []struct {
+			CreatedAt         string   `json:"createdAt"`
+			RequestedReviewer *ghLogin `json:"requestedReviewer"`
+		} `json:"nodes"`
+	} `json:"timelineItems"`
+	Commits struct {
 		Nodes []struct {
 			Commit struct {
 				StatusCheckRollup *struct {
@@ -353,6 +386,7 @@ func (g ghPR) pullRequest() (PullRequest, bool) {
 			p.Review = r
 		}
 	}
+	p.Reviewers = g.reviewers()
 	if n := g.Commits.Nodes; len(n) > 0 && n[len(n)-1].Commit.StatusCheckRollup != nil {
 		switch n[len(n)-1].Commit.StatusCheckRollup.State {
 		case "SUCCESS":
@@ -364,6 +398,48 @@ func (g ghPR) pullRequest() (PullRequest, bool) {
 		}
 	}
 	return p, true
+}
+
+// reviewers merges who is asked, when, and each reviewer's latest verdict.
+func (g ghPR) reviewers() []PRReviewer {
+	by := map[string]*PRReviewer{}
+	var order []string
+	get := func(login string) *PRReviewer {
+		k := strings.ToLower(login)
+		if by[k] == nil {
+			by[k] = &PRReviewer{Login: login}
+			order = append(order, k)
+		}
+		return by[k]
+	}
+	for _, n := range g.ReviewRequests.Nodes {
+		if n.RequestedReviewer != nil && n.RequestedReviewer.Login != "" {
+			get(n.RequestedReviewer.Login).Requested = true
+		}
+	}
+	for _, n := range g.TimelineItems.Nodes {
+		if n.RequestedReviewer != nil {
+			if r := by[strings.ToLower(n.RequestedReviewer.Login)]; r != nil && r.Requested {
+				r.RequestedAt = n.CreatedAt
+			}
+		}
+	}
+	for _, n := range g.LatestReviews.Nodes {
+		if n.Author == nil || n.Author.Login == "" {
+			continue
+		}
+		switch st := strings.ToLower(n.State); st {
+		case "approved", "changes_requested", "commented", "dismissed":
+			r := get(n.Author.Login)
+			r.State, r.ReviewedAt = st, n.SubmittedAt
+		}
+	}
+	out := make([]PRReviewer, 0, len(order))
+	for _, k := range order {
+		out = append(out, *by[k])
+	}
+	sortReviewers(out)
+	return out
 }
 
 type ghResponse struct {
@@ -421,81 +497,72 @@ func viewerLogin(data map[string]json.RawMessage) string {
 	return v.Login
 }
 
-// fetch returns the PRs the search finds, then the extra ones by number;
-// answered is whether GitHub answered at all.
-func (p *prSyncer) fetch(ctx context.Context, search string, extra []PRRef) (out []PullRequest, login string, answered bool, err error) {
-	var valid []PRRef
-	for _, r := range extra {
-		if _, _, ok := splitRepo(r.Repo); ok {
-			valid = append(valid, r)
-		}
-	}
+type prSearch struct {
+	// op names the call among the server's tool calls.
+	op, query string
+}
+
+// fetch returns the PRs each search finds, one query per page, then those of
+// extra that no search found, by number; a PR several searches find is kept
+// once. answered is whether GitHub answered at all.
+func (p *prSyncer) fetch(ctx context.Context, searches []prSearch, extra []PRRef) (out []PullRequest, login string, answered bool, err error) {
 	var firstErr error
 	keep := func(err error) {
 		if firstErr == nil {
 			firstErr = err
 		}
 	}
-	addAliases := func(data map[string]json.RawMessage, n int) {
-		for i := 0; i < n; i++ {
-			var repo struct {
-				PullRequest *ghPR `json:"pullRequest"`
-			}
-			if json.Unmarshal(data["p"+strconv.Itoa(i)], &repo) == nil && repo.PullRequest != nil {
-				if pr, ok := repo.PullRequest.pullRequest(); ok {
-					out = append(out, pr)
-				}
-			}
+	seen := map[string]bool{}
+	add := func(g ghPR) {
+		if pr, ok := g.pullRequest(); ok && !seen[strings.ToLower(pr.Ref().String())] {
+			seen[strings.ToLower(pr.Ref().String())] = true
+			out = append(out, pr)
 		}
 	}
-
-	first := valid[:min(len(valid), ghAliasesPerQuery)]
-	rest := valid[len(first):]
-	cursor := ""
-	for page := 0; page < 20; page++ {
-		aliases := []PRRef(nil)
-		if page == 0 {
-			aliases = first
-		}
-		vars := []string{"q=" + search}
-		if cursor != "" {
-			vars = append(vars, "after="+cursor)
-		}
-		op := "search PRs"
-		if page > 0 {
-			op += fmt.Sprintf(", page %d", page+1)
-		} else if len(aliases) > 0 {
-			op += fmt.Sprintf(" and look up %d linked or gated", len(aliases))
-		}
-		data, err := p.graphql(ctx, op, prQuery(true, aliases), vars...)
-		if err != nil {
-			if data == nil {
-				return out, login, answered, err
+	for _, search := range searches {
+		cursor := ""
+		for page := 0; page < 20; page++ {
+			vars := []string{"q=" + search.query}
+			if cursor != "" {
+				vars = append(vars, "after="+cursor)
 			}
-			keep(err)
-		}
-		answered = true
-		if l := viewerLogin(data); l != "" {
-			login = l
-		}
-		addAliases(data, len(aliases))
-		var sr struct {
-			PageInfo struct {
-				HasNextPage bool   `json:"hasNextPage"`
-				EndCursor   string `json:"endCursor"`
-			} `json:"pageInfo"`
-			Nodes []ghPR `json:"nodes"`
-		}
-		_ = json.Unmarshal(data["search"], &sr)
-		for _, n := range sr.Nodes {
-			if pr, ok := n.pullRequest(); ok {
-				out = append(out, pr)
+			op := search.op
+			if page > 0 {
+				op += fmt.Sprintf(", page %d", page+1)
 			}
+			data, err := p.graphql(ctx, op, prQuery(true, nil), vars...)
+			if err != nil {
+				if data == nil {
+					return out, login, answered, err
+				}
+				keep(err)
+			}
+			answered = true
+			if l := viewerLogin(data); l != "" {
+				login = l
+			}
+			var sr struct {
+				PageInfo struct {
+					HasNextPage bool   `json:"hasNextPage"`
+					EndCursor   string `json:"endCursor"`
+				} `json:"pageInfo"`
+				Nodes []ghPR `json:"nodes"`
+			}
+			_ = json.Unmarshal(data["search"], &sr)
+			for _, n := range sr.Nodes {
+				add(n)
+			}
+			if !sr.PageInfo.HasNextPage || sr.PageInfo.EndCursor == "" {
+				break
+			}
+			cursor = sr.PageInfo.EndCursor
 		}
-		if !sr.PageInfo.HasNextPage || sr.PageInfo.EndCursor == "" {
-			break
+	}
+	var rest []PRRef
+	for _, r := range extra {
+		if _, _, ok := splitRepo(r.Repo); ok && !seen[strings.ToLower(r.String())] {
+			rest = append(rest, r)
 		}
-		cursor = sr.PageInfo.EndCursor
 	}
 	for len(rest) > 0 {
 		chunk := rest[:min(len(rest), ghAliasesPerQuery)]
@@ -507,7 +574,14 @@ func (p *prSyncer) fetch(ctx context.Context, search string, extra []PRRef) (out
 			}
 			keep(err)
 		}
-		addAliases(data, len(chunk))
+		for i := range chunk {
+			var repo struct {
+				PullRequest *ghPR `json:"pullRequest"`
+			}
+			if json.Unmarshal(data["p"+strconv.Itoa(i)], &repo) == nil && repo.PullRequest != nil {
+				add(*repo.PullRequest)
+			}
+		}
 	}
 	return out, login, answered, firstErr
 }

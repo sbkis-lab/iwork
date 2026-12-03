@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -29,11 +32,69 @@ type PullRequest struct {
 	MergedAt    string `json:"merged_at"`
 	MergeCommit string `json:"merge_commit"`
 	SyncedAt    string `json:"synced_at"`
+	// Who is asked for review and what each reviewer last did, by login.
+	Reviewers []PRReviewer `json:"reviewers,omitempty"`
+	// Worked out when read, against the gh account of the machine reading: the
+	// database is shared, so whose review is waiting is nothing the sync stores.
+	WaitingForYou bool        `json:"waiting_for_you,omitempty"`
+	Yours         *PRReviewer `json:"you,omitempty"`
 	// Set on the lists of a task's or a project's PRs.
 	TaskID   string `json:"task_id,omitempty"`
 	TaskName string `json:"task,omitempty"`
 	LinkedBy string `json:"linked_by,omitempty"`
 	LinkedAt string `json:"linked_at,omitempty"`
+}
+
+// PRReviewer is a login a PR asks for review, or that has reviewed it, or
+// both: GitHub drops a request once its reviewer reviews and adds it again on
+// a re-request. State is the reviewer's latest verdict (approved,
+// changes_requested, commented or dismissed), empty before any.
+type PRReviewer struct {
+	Login       string `json:"login"`
+	Requested   bool   `json:"requested,omitempty"`
+	RequestedAt string `json:"requested_at,omitempty"`
+	State       string `json:"state,omitempty"`
+	ReviewedAt  string `json:"reviewed_at,omitempty"`
+}
+
+func sortReviewers(rs []PRReviewer) {
+	sort.SliceStable(rs, func(i, j int) bool { return strings.ToLower(rs[i].Login) < strings.ToLower(rs[j].Login) })
+}
+
+func (p PullRequest) reviewer(login string) (PRReviewer, bool) {
+	if login == "" {
+		return PRReviewer{}, false
+	}
+	for _, r := range p.Reviewers {
+		if strings.EqualFold(r.Login, login) {
+			return r, true
+		}
+	}
+	return PRReviewer{}, false
+}
+
+// WaitingFor is whether the PR waits for login's review: open, not a draft,
+// and asking login.
+func (p PullRequest) WaitingFor(login string) bool {
+	r, ok := p.reviewer(login)
+	return ok && r.Requested && p.State == "open" && !p.Draft
+}
+
+// RequestedAt is when login was last asked; a request older than the sync's
+// window into the PR's history counts from the PR's opening.
+func (p PullRequest) RequestedAt(login string) string {
+	if r, ok := p.reviewer(login); ok && r.RequestedAt != "" {
+		return r.RequestedAt
+	}
+	return p.CreatedAt
+}
+
+// same is whether two PRs hold what a sync records, leaving out what is
+// worked out on reading.
+func (p PullRequest) same(o PullRequest) bool {
+	a, b := p, o
+	a.Reviewers, b.Reviewers, a.WaitingForYou, b.WaitingForYou, a.Yours, b.Yours = nil, nil, false, false, nil, nil
+	return reflect.DeepEqual(a, b) && slices.Equal(p.Reviewers, o.Reviewers)
 }
 
 type PRRef struct {
@@ -70,6 +131,9 @@ func (p PullRequest) Summary() string {
 			parts = append(parts, "changes requested")
 		case "review_required":
 			parts = append(parts, "review required")
+		}
+		if p.WaitingForYou {
+			parts = append(parts, "waiting for your review")
 		}
 	}
 	return strings.Join(parts, ", ")
@@ -168,7 +232,135 @@ func (s *Store) PR(ctx context.Context, r PRRef) (PullRequest, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return PullRequest{Repo: r.Repo, Number: r.Number}, ErrNotFound
 	}
+	if err == nil {
+		prs := []PullRequest{p}
+		s.fillReviewers(ctx, prs, s.GHAccount(ctx))
+		p = prs[0]
+	}
 	return p, err
+}
+
+// GHAccount is the GitHub login gh runs as on this machine, as the last sync
+// learned it; empty before any has.
+func (s *Store) GHAccount(ctx context.Context) string {
+	var a string
+	_ = s.db.QueryRowContext(ctx, `SELECT account FROM tool_status WHERE server_id = ? AND tool = 'gh'`, s.Self).Scan(&a)
+	return a
+}
+
+// ghAccounts are the logins gh runs as on any machine of this database, in
+// lower case: the operator's own, whichever machine synced them.
+func (s *Store) ghAccounts(ctx context.Context) map[string]bool {
+	out := map[string]bool{}
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT lower(account) FROM tool_status WHERE tool = 'gh' AND account != ''`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a string
+		if rows.Scan(&a) == nil {
+			out[a] = true
+		}
+	}
+	return out
+}
+
+type prQueryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+const reviewersChunk = 300
+
+// loadReviewers reads the reviewers of the given PRs, by lower-case ref.
+func loadReviewers(ctx context.Context, q prQueryer, refs []PRRef) (map[string][]PRReviewer, error) {
+	out := map[string][]PRReviewer{}
+	for len(refs) > 0 {
+		chunk := refs[:min(len(refs), reviewersChunk)]
+		refs = refs[len(chunk):]
+		args := make([]any, 0, 2*len(chunk))
+		for _, r := range chunk {
+			args = append(args, r.Repo, r.Number)
+		}
+		rows, err := q.QueryContext(ctx, `SELECT repo, number, login, requested, coalesce(requested_at, ''), coalesce(state, ''), coalesce(reviewed_at, '')
+			FROM pr_reviewers WHERE (repo, number) IN (VALUES `+strings.TrimSuffix(strings.Repeat("(?, ?), ", len(chunk)), ", ")+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var r PRRef
+			var x PRReviewer
+			if err := rows.Scan(&r.Repo, &r.Number, &x.Login, &x.Requested, &x.RequestedAt, &x.State, &x.ReviewedAt); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			k := strings.ToLower(r.String())
+			out[k] = append(out[k], x)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	for _, rs := range out {
+		sortReviewers(rs)
+	}
+	return out, nil
+}
+
+// fillReviewers adds each PR's reviewers, and what they mean for login.
+func (s *Store) fillReviewers(ctx context.Context, prs []PullRequest, login string) {
+	refs := make([]PRRef, len(prs))
+	for i, p := range prs {
+		refs[i] = p.Ref()
+	}
+	by, err := loadReviewers(ctx, s.db, refs)
+	if err != nil {
+		return
+	}
+	for i := range prs {
+		p := &prs[i]
+		p.Reviewers = by[strings.ToLower(p.Ref().String())]
+		if r, ok := p.reviewer(login); ok {
+			p.Yours = &r
+			p.WaitingForYou = p.WaitingFor(login)
+		}
+	}
+}
+
+// ReviewRequests are the open PRs waiting for login's review, the one asked
+// longest ago first.
+func (s *Store) ReviewRequests(ctx context.Context, login string) ([]PullRequest, error) {
+	if login == "" {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+prCols+` FROM pull_requests pr JOIN pr_reviewers r ON r.repo = pr.repo AND r.number = pr.number
+		WHERE r.login = ? AND r.requested = 1 AND pr.state = 'open' AND pr.draft = 0`, login)
+	if err != nil {
+		return nil, err
+	}
+	var out []PullRequest
+	for rows.Next() {
+		p, err := scanPR(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.fillReviewers(ctx, out, login)
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i].RequestedAt(login), out[j].RequestedAt(login)
+		if a != b {
+			return a < b
+		}
+		return out[i].Ref().String() < out[j].Ref().String()
+	})
+	return out, nil
 }
 
 type PRFilter struct {
@@ -241,7 +433,12 @@ func (s *Store) PRs(ctx context.Context, f PRFilter) ([]PullRequest, error) {
 		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	s.fillReviewers(ctx, out, s.GHAccount(ctx))
+	return out, nil
 }
 
 func (s *Store) TaskPRs(ctx context.Context, taskID string) ([]PullRequest, error) {
@@ -268,7 +465,14 @@ func (s *Store) UpsertPRs(ctx context.Context, prs []PullRequest) (int, error) {
 				return err
 			}
 			p.SyncedAt, old.SyncedAt = "", ""
-			if err == nil && old == p {
+			if err == nil {
+				by, rerr := loadReviewers(ctx, tx, []PRRef{p.Ref()})
+				if rerr != nil {
+					return rerr
+				}
+				old.Reviewers = by[strings.ToLower(p.Ref().String())]
+			}
+			if err == nil && old.same(p) {
 				if _, err := tx.ExecContext(ctx, `UPDATE pull_requests SET synced_at = ? WHERE repo = ? AND number = ?`, now, p.Repo, p.Number); err != nil {
 					return err
 				}
@@ -285,6 +489,9 @@ func (s *Store) UpsertPRs(ctx context.Context, prs []PullRequest) (int, error) {
 			if err != nil {
 				return fmt.Errorf("%s: %w", p.Ref(), err)
 			}
+			if err := replaceReviewers(ctx, tx, p); err != nil {
+				return fmt.Errorf("%s: %w", p.Ref(), err)
+			}
 			changed++
 		}
 		if changed == 0 {
@@ -293,6 +500,19 @@ func (s *Store) UpsertPRs(ctx context.Context, prs []PullRequest) (int, error) {
 		return s.change(ctx, tx, "pr", "", "")
 	})
 	return changed, err
+}
+
+func replaceReviewers(ctx context.Context, tx *sql.Tx, p PullRequest) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pr_reviewers WHERE repo = ? AND number = ?`, p.Repo, p.Number); err != nil {
+		return err
+	}
+	for _, r := range p.Reviewers {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO pr_reviewers(repo, number, login, requested, requested_at, state, reviewed_at) VALUES(?,?,?,?,?,?,?)`,
+			p.Repo, p.Number, r.Login, r.Requested, nullable(r.RequestedAt), nullable(r.State), nullable(r.ReviewedAt)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // LinkPR links a PR to a task; by is agent, operator or branch. A link by

@@ -475,6 +475,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 	writeBranches(t, s, tasks)
 	writeTaken(t, s, sc)
 	writeAssistant(t, s)
+	writeReviews(t, s)
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -674,6 +675,105 @@ func writeAssistant(t *testing.T, s *Store) {
 	}
 	if err := s.DecideAction(ctx, p.ID, "discarded", ""); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// writeReviews fills what schema v9 added: a PR that asks the fixture's gh
+// account and another login for review, one the account reviewed, and one
+// merged after it approved.
+func writeReviews(t *testing.T, s *Store) {
+	t.Helper()
+	if _, err := s.UpsertPRs(context.Background(), []PullRequest{
+		{Repo: "example/api", Number: 31, Title: "Rate limit the export", URL: "https://github.com/example/api/pull/31", Author: "someone",
+			State: "open", HeadRef: "someone/rate-limit", BaseRef: "main", Checks: "success", Review: "review_required",
+			CreatedAt: "2026-12-02T09:00:00Z", UpdatedAt: "2026-12-02T11:00:00Z", Reviewers: []PRReviewer{
+				{Login: "fixture", Requested: true, RequestedAt: "2026-12-02T09:30:00Z"},
+				{Login: "other", Requested: true, RequestedAt: "2026-12-02T09:30:00Z", State: "commented", ReviewedAt: "2026-12-02T10:00:00Z"}}},
+		{Repo: "example/web", Number: 8, Title: "Staff page copy", URL: "https://github.com/example/web/pull/8", Author: "someone",
+			State: "open", HeadRef: "someone/copy", BaseRef: "main", Checks: "pending", Review: "changes_requested",
+			CreatedAt: "2026-12-01T12:00:00Z", UpdatedAt: "2026-12-02T08:00:00Z", Reviewers: []PRReviewer{
+				{Login: "fixture", State: "changes_requested", ReviewedAt: "2026-12-02T08:00:00Z"}}},
+		{Repo: "example/web", Number: 6, Title: "Footer links", URL: "https://github.com/example/web/pull/6", Author: "someone",
+			State: "merged", HeadRef: "someone/footer", BaseRef: "main", Checks: "success", Review: "approved",
+			CreatedAt: "2026-11-27T12:00:00Z", UpdatedAt: "2026-11-29T08:00:00Z", MergedAt: "2026-11-29T08:00:00Z", MergeCommit: "4567beef", Reviewers: []PRReviewer{
+				{Login: "fixture", State: "approved", ReviewedAt: "2026-11-28T08:00:00Z"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 0009 only adds a table: a v8 database opens with it empty, and the PRs it
+// held read as asking no one.
+func TestAV8DatabaseGainsPRReviewers(t *testing.T) {
+	body, err := os.ReadFile("testdata/db/v8.db")
+	if err != nil {
+		t.Skip("no v8 fixture")
+	}
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "iwork.db")
+	_ = os.WriteFile(path, body, 0o600)
+	s, err := OpenStore(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var held, reviewers int
+	_ = s.db.QueryRow(`SELECT count(*) FROM pull_requests`).Scan(&held)
+	_ = s.db.QueryRow(`SELECT count(*) FROM pr_reviewers`).Scan(&reviewers)
+	if held == 0 || reviewers != 0 {
+		t.Fatalf("%d PRs held, %d reviewers", held, reviewers)
+	}
+	prs, err := s.PRs(ctx, PRFilter{})
+	if err != nil || len(prs) != held {
+		t.Fatalf("the PRs it held: %d %v", len(prs), err)
+	}
+	for _, p := range prs {
+		if len(p.Reviewers) != 0 || p.WaitingForYou {
+			t.Fatalf("a PR no sync has asked reviewers of: %+v", p)
+		}
+	}
+	p := prs[0]
+	p.Reviewers = []PRReviewer{{Login: "fixture", Requested: true, RequestedAt: "2026-12-03T09:00:00Z"}}
+	if n, err := s.UpsertPRs(ctx, []PullRequest{p}); err != nil || n != 1 {
+		t.Fatalf("recording reviewers: %d %v", n, err)
+	}
+	if got, err := s.PR(ctx, p.Ref()); err != nil || len(got.Reviewers) != 1 || !got.Reviewers[0].Requested {
+		t.Fatalf("read back: %+v %v", got, err)
+	}
+}
+
+// 0009 widens the templates table's names, so the assistant's can be saved,
+// and keeps the templates a database held.
+func TestAV8DatabaseCanSaveTheAssistantTemplate(t *testing.T) {
+	body, err := os.ReadFile("testdata/db/v8.db")
+	if err != nil {
+		t.Skip("no v8 fixture")
+	}
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "iwork.db")
+	_ = os.WriteFile(path, body, 0o600)
+	s, err := OpenStore(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var held int
+	_ = s.db.QueryRow(`SELECT count(*) FROM templates WHERE name = 'task-session'`).Scan(&held)
+	if held != 1 {
+		t.Fatalf("the fixture's own template: %d", held)
+	}
+	if err := s.SetTemplate(ctx, "assistant", "", "custom assistant\n", ""); err != nil {
+		t.Fatalf("saving the assistant's template: %v", err)
+	}
+	var got string
+	if err := s.db.QueryRow(`SELECT body FROM templates WHERE name = 'assistant'`).Scan(&got); err != nil || got != "custom assistant\n" {
+		t.Fatalf("read back: %q %v", got, err)
+	}
+	if err := s.db.QueryRow(`SELECT count(*) FROM templates WHERE name = 'task-session'`).Scan(&held); err != nil || held != 1 {
+		t.Fatalf("the others are kept: %d %v", held, err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO templates(name, body, updated_at) VALUES('task-session', 'x', 'now')`); err == nil {
+		t.Fatal("the unique scope index is kept")
 	}
 }
 

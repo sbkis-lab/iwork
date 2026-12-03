@@ -430,6 +430,17 @@ its PR at once, and `iwork pr <url|owner/repo#N|repo#N>` links any other.
 says whether the sync runs and as whom. Without `gh`, or logged out, the sync is
 off and says so; nothing else depends on it.
 
+The sync also fetches the open PRs that ask that account for a review and those
+it reviewed in the same window. A PR that asks you, is open and is not a draft
+is waiting for your review: Now's inbox has a row for it (the oldest request
+first) that counts with the PRs needing attention, the Pull requests page
+lists them first, and wherever a PR is shown it carries a "your review" badge.
+Open PRs you reviewed that no longer ask you show your latest verdict.
+`iwork pr --review` lists the waiting ones: repo#N, title, author, since when
+it asked, checks and URL. Whose review is waiting is worked out against the `gh`
+account of the machine you ask on, so machines on different accounts each see
+their own.
+
 ```bash
 iwork done t7dc4      # close a captured todo
 iwork drop t7dc4      # abandon one

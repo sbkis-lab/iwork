@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,13 +16,15 @@ import (
 // fakeGH stands in for gh: it answers GraphQL queries from canned PRs and
 // releases, compares from a table, and records every call.
 type fakeGH struct {
-	login    string
-	search   [][]map[string]any // pages of search nodes
-	byNumber map[string]map[string]any
-	releases map[string][]map[string]any
-	compare  map[string]string // "repo commit tag" -> status
-	err      error
-	calls    [][]string
+	login  string
+	search [][]map[string]any // pages of search nodes, for the account's own PRs
+	// pages for the searches that ask for a review and that find those reviewed.
+	requested, reviewed [][]map[string]any
+	byNumber            map[string]map[string]any
+	releases            map[string][]map[string]any
+	compare             map[string]string // "repo commit tag" -> status
+	err                 error
+	calls               [][]string
 }
 
 func ghNode(repo string, number int, state, head string, extra map[string]any) map[string]any {
@@ -62,11 +65,18 @@ func (f *fakeGH) run(ctx context.Context, args ...string) ([]byte, error) {
 		if c := vars["after"]; c != "" {
 			fmt.Sscanf(c, "page%d", &page)
 		}
-		var nodes []map[string]any
-		if page < len(f.search) {
-			nodes = f.search[page]
+		pages := f.search
+		switch {
+		case strings.Contains(vars["q"], "user-review-requested"):
+			pages = f.requested
+		case strings.Contains(vars["q"], "reviewed-by"):
+			pages = f.reviewed
 		}
-		more := page+1 < len(f.search)
+		var nodes []map[string]any
+		if page < len(pages) {
+			nodes = pages[page]
+		}
+		more := page+1 < len(pages)
 		data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": more, "endCursor": fmt.Sprintf("page%d", page+1)}, "nodes": nodes}
 	}
 	for _, line := range strings.Split(q, "\n") {
@@ -90,6 +100,23 @@ func (f *fakeGH) run(ctx context.Context, args ...string) ([]byte, error) {
 		data[alias] = map[string]any{"releases": map[string]any{"nodes": f.releases[owner+"/"+name]}}
 	}
 	return json.Marshal(map[string]any{"data": data})
+}
+
+// ghReviewFields are a node's review data: asked is login and time of each
+// request, reviews login, state and time of each latest review.
+func ghReviewFields(asked [][2]string, reviews [][3]string) map[string]any {
+	var reqs, events, revs []any
+	for _, a := range asked {
+		reqs = append(reqs, map[string]any{"requestedReviewer": map[string]any{"login": a[0]}})
+		if a[1] != "" {
+			events = append(events, map[string]any{"createdAt": a[1], "requestedReviewer": map[string]any{"login": a[0]}})
+		}
+	}
+	for _, r := range reviews {
+		revs = append(revs, map[string]any{"author": map[string]any{"login": r[0]}, "state": r[1], "submittedAt": r[2]})
+	}
+	nodes := func(n []any) map[string]any { return map[string]any{"nodes": n} }
+	return map[string]any{"reviewRequests": nodes(reqs), "timelineItems": nodes(events), "latestReviews": nodes(revs)}
 }
 
 func newSyncer(s *Store, f *fakeGH) *prSyncer {
@@ -183,12 +210,19 @@ func TestPRSyncRecordsLinksAndIsIdempotent(t *testing.T) {
 	if err := sy.round(ctx); err != nil {
 		t.Fatal(err)
 	}
-	first := strings.Join(f.calls[0], " ")
-	if !strings.Contains(first, "q=is:pr author:@me created:>=2026-11-22") || !strings.Contains(first, "p0: repository(owner: \"acme\", name: \"api\") { pullRequest(number: 77)") {
-		t.Fatalf("one query: the account's recent PRs and the linked one outside them: %s", first)
+	var queries []string
+	for _, c := range f.calls {
+		queries = append(queries, strings.Join(c, " "))
 	}
-	if len(f.calls) != 2 || !strings.Contains(strings.Join(f.calls[1], " "), "after=page1") || strings.Contains(strings.Join(f.calls[1], " "), "pullRequest(number") {
-		t.Fatalf("the second page only pages: %v", f.calls)
+	if len(queries) != 5 || !strings.Contains(queries[0], "q=is:pr author:@me created:>=2026-11-22") || !strings.Contains(queries[1], "after=page1") ||
+		!strings.Contains(queries[2], "q=is:pr is:open user-review-requested:@me") || !strings.Contains(queries[3], "q=is:pr reviewed-by:@me updated:>=2026-11-22") ||
+		!strings.Contains(queries[4], "p0: repository(owner: \"acme\", name: \"api\") { pullRequest(number: 77)") {
+		t.Fatalf("three searches, the first paged, then the linked PR outside them: %v", queries)
+	}
+	for _, q := range queries[:4] {
+		if strings.Contains(q, "pullRequest(number") {
+			t.Fatalf("a search only searches: %s", q)
+		}
 	}
 	st := s.PRSyncStatus()
 	if !st.On || st.Account != "the-account" || st.LastSuccess == "" || st.LastError != "" {
@@ -223,8 +257,10 @@ func TestPRSyncRecordsLinksAndIsIdempotent(t *testing.T) {
 	if after := changesOf(t, s, "pr"); after != before {
 		t.Fatalf("a round that finds nothing new announces nothing: %d then %d", before, after)
 	}
-	if strings.Contains(strings.Join(f.calls[0], " "), "pullRequest(number: 77)") {
-		t.Fatal("a merged PR is not looked up again")
+	for _, c := range f.calls {
+		if strings.Contains(strings.Join(c, " "), "pullRequest(number: 77)") {
+			t.Fatal("a merged PR is not looked up again")
+		}
 	}
 
 	if err := s.UnlinkPR(ctx, task.ID, PRRef{"acme/api", 12}); err != nil {
@@ -472,8 +508,8 @@ func TestDormantLinksAreLookedUpInBatchesAndNotEveryRound(t *testing.T) {
 		}
 	}
 	sy := newSyncer(s, f)
-	if err := sy.round(ctx); err != nil || len(f.calls) != 3 {
-		t.Fatalf("100 lookups in 3 queries: %d calls, %v", len(f.calls), err)
+	if err := sy.round(ctx); err != nil || len(f.calls) != 6 {
+		t.Fatalf("three searches and 100 lookups in 3 queries: %d calls, %v", len(f.calls), err)
 	}
 	synced := 0
 	prs, _ := s.TaskPRs(ctx, gone.ID)
@@ -487,13 +523,168 @@ func TestDormantLinksAreLookedUpInBatchesAndNotEveryRound(t *testing.T) {
 	}
 	f.calls = nil
 	_ = sy.round(ctx)
-	if len(f.calls) != 1 || strings.Contains(strings.Join(f.calls[0], " "), "pullRequest(") {
+	if len(f.calls) != 3 || strings.Contains(strings.Join(f.calls[0], " "), "pullRequest(") {
 		t.Fatalf("found ones and missing ones are not asked again the same day: %v", f.calls)
 	}
 	s.now = func() time.Time { return time.Date(2026, 12, 3, 11, 0, 0, 0, time.UTC) }
 	f.calls = nil
 	_ = sy.round(ctx)
-	if len(f.calls) != 2 || strings.Count(strings.Join(f.calls[0], " ")+strings.Join(f.calls[1], " "), "pullRequest(") != 50 {
+	if len(f.calls) != 5 || strings.Count(strings.Join(f.calls[3], " ")+strings.Join(f.calls[4], " "), "pullRequest(") != 50 {
 		t.Fatalf("the missing ones a day later: %d calls", len(f.calls))
+	}
+}
+
+func TestPRSyncFetchesWhatAsksForReviewOnce(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	fixedClock(s)
+	mine := ghNode("acme/api", 1, "OPEN", "feat/mine", map[string]any{"author": map[string]any{"login": "me"}})
+	asked := ghNode("acme/api", 2, "OPEN", "someone/x", ghReviewFields(
+		[][2]string{{"me", "2026-12-02T09:00:00Z"}, {"bob", "2026-12-02T09:05:00Z"}, {"", ""}},
+		[][3]string{{"bob", "COMMENTED", "2026-12-02T10:00:00Z"}, {"carol", "PENDING", "2026-12-02T10:00:00Z"}}))
+	reasked := ghNode("acme/web", 3, "OPEN", "someone/y", ghReviewFields(
+		[][2]string{{"Me", "2026-12-03T08:00:00Z"}},
+		[][3]string{{"me", "APPROVED", "2026-12-01T08:00:00Z"}}))
+	reviewed := ghNode("acme/web", 4, "OPEN", "someone/z", ghReviewFields(nil, [][3]string{{"me", "CHANGES_REQUESTED", "2026-12-02T12:00:00Z"}}))
+	merged := ghNode("acme/web", 5, "MERGED", "someone/w", ghReviewFields(nil, [][3]string{{"me", "APPROVED", "2026-12-01T12:00:00Z"}}))
+	f := &fakeGH{login: "me",
+		search:    [][]map[string]any{{mine, asked}},
+		requested: [][]map[string]any{{asked, reasked}},
+		reviewed:  [][]map[string]any{{reviewed, asked, merged}},
+		byNumber:  map[string]map[string]any{"acme/web#9": ghNode("acme/web", 9, "OPEN", "x", nil)},
+	}
+	sy := newSyncer(s, f)
+	if _, err := s.CreateTask(ctx, NewTask{Name: "feat-x", Branch: "feat/x"}); err != nil {
+		t.Fatal(err)
+	}
+	task, _ := s.ResolveTask(ctx, "feat-x")
+	for _, r := range []PRRef{{"acme/api", 2}, {"acme/web", 9}} {
+		if _, err := s.LinkPR(ctx, task.ID, r, "agent"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sy.round(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var queries []string
+	for _, c := range f.calls {
+		queries = append(queries, strings.Join(c, " "))
+	}
+	if len(queries) != 4 || !strings.Contains(queries[3], "pullRequest(number: 9)") || strings.Contains(queries[3], "pullRequest(number: 2)") {
+		t.Fatalf("three searches, then only the linked PR no search found: %v", queries)
+	}
+	if all, _ := s.PRs(ctx, PRFilter{}); len(all) != 6 {
+		t.Fatalf("each PR once, whichever searches found it: %d", len(all))
+	}
+	if st := s.GHAccount(ctx); st != "me" {
+		t.Fatalf("the account the sync learned: %q", st)
+	}
+
+	got, err := s.PR(ctx, PRRef{"acme/api", 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []PRReviewer{
+		{Login: "bob", Requested: true, RequestedAt: "2026-12-02T09:05:00Z", State: "commented", ReviewedAt: "2026-12-02T10:00:00Z"},
+		{Login: "me", Requested: true, RequestedAt: "2026-12-02T09:00:00Z"}}
+	if !slices.Equal(got.Reviewers, want) || !got.WaitingForYou || got.Yours == nil || got.Yours.Login != "me" {
+		t.Fatalf("who is asked, a team and a pending review left out: %+v", got)
+	}
+	if got, _ := s.PR(ctx, PRRef{"acme/web", 3}); !got.WaitingForYou || got.Yours.State != "approved" || got.RequestedAt("me") != "2026-12-03T08:00:00Z" {
+		t.Fatalf("asked again after approving: %+v", got)
+	}
+	if got, _ := s.PR(ctx, PRRef{"acme/web", 4}); got.WaitingForYou || got.Yours == nil || got.Yours.State != "changes_requested" {
+		t.Fatalf("reviewed, no longer asked: %+v", got)
+	}
+
+	before := changesOf(t, s, "pr")
+	f.calls = nil
+	if err := sy.round(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if after := changesOf(t, s, "pr"); after != before {
+		t.Fatalf("a round that finds nothing new announces nothing: %d then %d", before, after)
+	}
+
+	reasked["reviewRequests"] = map[string]any{"nodes": []any{}}
+	reasked["latestReviews"] = map[string]any{"nodes": []any{map[string]any{"author": map[string]any{"login": "me"}, "state": "APPROVED", "submittedAt": "2026-12-03T09:00:00Z"}}}
+	if err := sy.round(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if after := changesOf(t, s, "pr"); after != before+1 {
+		t.Fatalf("reviewing changes the PR: %d then %d", before, after)
+	}
+	if got, _ := s.PR(ctx, PRRef{"acme/web", 3}); got.WaitingForYou || got.Yours.Requested || got.Yours.ReviewedAt != "2026-12-03T09:00:00Z" {
+		t.Fatalf("the request is gone once it is reviewed: %+v", got)
+	}
+}
+
+func TestWaitingForReviewIsWorkedOutPerLogin(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	pr := func(n int, state string, draft bool, rs ...PRReviewer) PullRequest {
+		return PullRequest{Repo: "acme/api", Number: n, Title: fmt.Sprint("PR ", n), State: state, Draft: draft, Checks: "none", Review: "none",
+			CreatedAt: "2026-12-01T00:00:00Z", Reviewers: rs}
+	}
+	asked := func(login, at string) PRReviewer { return PRReviewer{Login: login, Requested: true, RequestedAt: at} }
+	if _, err := s.UpsertPRs(ctx, []PullRequest{
+		pr(1, "open", false, asked("Alice", "2026-12-02T10:00:00Z"), asked("bob", "2026-12-02T08:00:00Z")),
+		pr(2, "open", false, asked("bob", "2026-12-01T08:00:00Z")),
+		pr(3, "open", true, asked("alice", "2026-12-02T08:00:00Z")),
+		pr(4, "merged", false, asked("alice", "2026-12-02T08:00:00Z")),
+		pr(5, "open", false, PRReviewer{Login: "alice", State: "approved", ReviewedAt: "2026-12-02T08:00:00Z"}),
+		pr(6, "open", false, PRReviewer{Login: "alice", Requested: true}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	numbers := func(login string) []int {
+		prs, err := s.ReviewRequests(ctx, login)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []int
+		for _, p := range prs {
+			out = append(out, p.Number)
+		}
+		return out
+	}
+	if got := numbers("alice"); !slices.Equal(got, []int{6, 1}) {
+		t.Fatalf("alice: open, not a draft, asked; the one asked longest ago first (a request with no time counts from the PR's opening): %v", got)
+	}
+	if got := numbers("BOB"); !slices.Equal(got, []int{2, 1}) {
+		t.Fatalf("bob, whatever the case: %v", got)
+	}
+	if got := numbers("carol"); len(got) != 0 {
+		t.Fatalf("carol: %v", got)
+	}
+	if got := numbers(""); len(got) != 0 {
+		t.Fatalf("no account known: %v", got)
+	}
+
+	// The same rows read from two machines: each sees its own waiting.
+	for login, want := range map[string]map[int]bool{"alice": {1: true, 6: true}, "bob": {1: true, 2: true}} {
+		prs, _ := s.PRs(ctx, PRFilter{})
+		s.fillReviewers(ctx, prs, login)
+		for _, p := range prs {
+			if p.WaitingForYou != want[p.Number] {
+				t.Errorf("%s reading #%d: waiting %v", login, p.Number, p.WaitingForYou)
+			}
+		}
+	}
+	if err := s.SetToolAccount(ctx, "gh", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	prs, _ := s.PRs(ctx, PRFilter{State: "open"})
+	waiting := 0
+	for _, p := range prs {
+		if p.WaitingForYou {
+			waiting++
+		}
+		if p.Number == 5 && (p.Yours == nil || p.Yours.State != "approved") {
+			t.Fatalf("the verdict of a PR no longer asking: %+v", p)
+		}
+	}
+	if waiting != 2 {
+		t.Fatalf("the reader's account is the one the machine's gh runs as: %d", waiting)
 	}
 }
