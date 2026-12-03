@@ -54,9 +54,15 @@ start of one. Try a second wording before saying nothing was found.
 ## Proposing work
 
 ```bash
-iwork propose task --branch <prefix/slug> -r <repo>... [-p <project>] [--from <task|branch>] -m "<first prompt>" --model <id> --effort <level> --why "<one line>"
+iwork propose task --branch <prefix/slug> -r <repo>... [-p <project>] [--from <task|branch>] -m "<one line>" --brief-text "<markdown>" --model <id> --effort <level> --why "<one line>"
 iwork propose project <name> [--goal "<one line>"]
 ```
+
+Put what the task needs to know in `--brief-text`: the error, the links
+(Sentry, Datadog, Linear), what you found, what to do and what not to do. It
+becomes the task's brief, kept in iwork, which the agent reads with
+`iwork brief`. Keep `-m` to one line saying what to start on; a long one is
+moved into the brief anyway.
 
 A proposal sits in a tray just above the box, always visible, with Start,
 Review and Discard; your answer only carries a one-line marker where you made

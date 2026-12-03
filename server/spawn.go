@@ -68,6 +68,7 @@ func (s *Server) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	if err := req.validate(); err != nil {
 		return "", err
 	}
+	req = req.briefed()
 	args := append([]string{"--detach"}, req.agentFlags()...)
 	if req.Message != "" {
 		args = append(args, "-m", req.Message)
@@ -117,6 +118,28 @@ func (s *Server) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	}
 	_ = s.store.RecordToolRun(ctx, run)
 	return string(out), err
+}
+
+// briefMessageMax is the longest first prompt typed to the agent as it is; a
+// longer one is the task's brief, which iwork keeps and shows the agent.
+const briefMessageMax = 280
+
+// briefPointer is the first prompt of a task whose brief carries the details.
+const briefPointer = "Your brief is in iwork: read it with 'iwork brief' and start on it."
+
+// briefed moves a long first prompt into the task's brief, so the details
+// live with the task (iwork brief, the panel) and the agent is pointed there.
+func (r SpawnRequest) briefed() SpawnRequest {
+	msg := strings.TrimSpace(r.Message)
+	if len([]rune(msg)) <= briefMessageMax {
+		return r
+	}
+	brief := msg
+	if extra := strings.TrimSpace(r.Brief); extra != "" {
+		brief += "\n\n" + extra
+	}
+	r.Brief, r.Message = brief+"\n", briefPointer
+	return r
 }
 
 func (r SpawnRequest) validate() error {

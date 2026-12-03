@@ -5278,6 +5278,24 @@ test_a_first_prompt_is_shaped_for_the_agent() {
   esac
 }
 
+test_a_long_first_prompt_reaches_the_agent_whole() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  printf '#!/bin/sh\nprintf "%%s" "$*" > "%s/codex-args"\n' "$SB" > "$SB/bin/codex"
+  chmod +x "$SB/bin/codex"
+
+  # A shell still starting holds typed input in a 1024-byte line and drops the
+  # rest, Enter included; a long command goes through a script instead.
+  local long i
+  long="$(printf 'the scraper died on its first request; %.0s' $(seq 1 40))ENDOFPROMPT"
+  WANT_AGENT=codex WANT_TMUX=1 \
+    iw -m "$long" --detach feat/long -r backend >/dev/null 2>&1
+
+  for i in $(seq 1 50); do [[ -s "$SB/codex-args" ]] && break; sleep 0.1; done
+  assert_eq "the whole prompt reached the agent" "$long" "$(cat "$SB/codex-args" 2>/dev/null)"
+  assert_eq "and the script removed itself" "" "$(ls "${TMPDIR:-/tmp}"/iwork-start.* 2>/dev/null)"
+}
+
 test_a_task_can_be_named_the_way_its_branch_was() {
   mk_repo backend
   iw feat/one -r backend >/dev/null 2>&1

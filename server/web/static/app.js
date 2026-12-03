@@ -643,9 +643,22 @@
     if (!f.closest || !f.closest(".tr")) return;
     e.preventDefault();
     var b = e.submitter;
-    if (b) b.disabled = true;
+    var row = f.closest(".tr");
+    var was = b ? b.textContent : "";
+    // Starting makes worktrees and opens the agent: that takes seconds, and a
+    // button that looks untouched meanwhile reads as nothing having happened.
+    var starting = /\/start$/.test(f.action);
+    if (b) {
+      b.disabled = true;
+      b.textContent = starting ? "Starting…" : "…";
+    }
+    if (starting && row) row.classList.add("busy");
     post(f.action, new URLSearchParams(new FormData(f))).then(function (r) {
-      if (b) b.disabled = false;
+      if (b) {
+        b.disabled = false;
+        b.textContent = was;
+      }
+      if (row) row.classList.remove("busy");
       if (r.notice) say(toast, r.notice, 8000);
       if (!r.ok) {
         say(toast, r.text || "That did not work.", 8000);

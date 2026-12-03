@@ -4480,10 +4480,25 @@ spawn_agent_window() {
   tmux split-window ${PANE_ENV[@]+"${PANE_ENV[@]}"} -h -t "$pane_id" -c "$dir" 2>/dev/null || warn "could not split tmux window '$name'"
   tmux select-pane -t "$pane_id" 2>/dev/null || true
 
-  printf -v tool_cmd '%q ' "$tool" "$@"
+  tool_cmd="$(agent_keys "$tool" "$@")"
   tmux send-keys -t "$pane_id" "$tool_cmd" Enter 2>/dev/null || warn "could not start $tool in tmux window '$name'"
 
   printf '%s\n' "$window_id"
+}
+
+# agent_keys is what to type into a new pane to start the agent. A shell that
+# is still starting holds typed input in a line buffer of 1024 bytes on macOS
+# and drops the rest, Enter included, so a long first prompt would sit unrun at
+# the prompt; a long command goes into a script that removes itself.
+agent_keys() {
+  local cmd="" script=""
+  printf -v cmd '%q ' "$@"
+  if (( ${#cmd} <= 600 )) || ! script="$(mktemp "${TMPDIR:-/tmp}/iwork-start.XXXXXX")"; then
+    printf '%s' "$cmd"
+    return 0
+  fi
+  printf 'rm -f -- "$0"\nexec %s\n' "$cmd" > "$script"
+  printf 'bash %q' "$script"
 }
 
 open_task_window() {
@@ -4688,7 +4703,7 @@ open_task_session() {
     tmux split-window ${PANE_ENV[@]+"${PANE_ENV[@]}"} -h -t "$pane_id" -c "$folder_path" 2>/dev/null || warn "could not split tmux window '$folder'"
     tmux select-pane -t "$pane_id" 2>/dev/null || true
 
-    printf -v tool_cmd '%q ' "$tool" "$@"
+    tool_cmd="$(agent_keys "$tool" "$@")"
     tmux send-keys -t "$pane_id" "$tool_cmd" Enter 2>/dev/null || warn "could not start $tool in tmux window '$folder'"
   fi
 

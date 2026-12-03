@@ -778,3 +778,5 @@ ul.prs { container: prl / inline-size; }
   .ib-row > .prrow > .pr-acts { grid-column: 1; grid-row: 2; flex-direction: row; justify-content: flex-start; }
   .ib-row.k-decide > details > summary .l1 { padding-right: 0; }
 }
+.tr.busy { opacity: .7; }
+.tr.busy::after { content: "Creating the worktrees and starting the agent…"; display: block; font-size: 12px; color: var(--muted); padding-top: 4px; }
