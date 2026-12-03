@@ -477,6 +477,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 	writeAssistant(t, s)
 	writeReviews(t, s)
 	writeProposalModels(t, s)
+	writePRState(t, s)
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -716,6 +717,82 @@ func writeProposalModels(t *testing.T, s *Store) {
 		Message: "The export times out for large accounts.", Agent: "claude", Model: "claude-opus-5-5", Effort: "high",
 		Why: "money: invoices are exported"}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// writePRState fills what schema v11 added: settings, a PR with its merge
+// state, failing checks, assignees and a bot reviewer, a repo's merge methods,
+// and the release holding a merged PR.
+func writePRState(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	if err := s.SetSettings(ctx, map[string]string{settingPRWindow: "14", settingBotLogins: "Review-Helper, other-app"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertPRs(ctx, []PullRequest{{Repo: "example/api", Number: 40, Title: "Queue the export", URL: "https://github.com/example/api/pull/40", Author: "fixture",
+		State: "open", HeadRef: "fixture/export-queue", BaseRef: "main", Checks: "failure", Review: "review_required", CreatedAt: "2026-12-02T08:00:00Z", UpdatedAt: "2026-12-02T09:00:00Z",
+		Mergeable: "mergeable", MergeState: "blocked", AutoMerge: "squash", AutoMergeBy: "fixture", AutoMergeAt: "2026-12-02T09:30:00Z", InQueue: true, QueuePosition: 2, QueueState: "queued",
+		QueueAt: "2026-12-02T09:40:00Z", QueueRequired: true, HeadOID: "89abcdef", Assignees: []string{"someone"},
+		FailingChecks: []PRCheck{{Name: "lint", State: "failure", URL: "https://github.com/example/api/actions/runs/123/job/456"}, {Name: "tests", State: "pending"}},
+		Reviewers: []PRReviewer{{Login: "someone", Requested: true, RequestedAt: "2026-12-02T08:30:00Z"},
+			{Login: "igloo-code-reviewer", Bot: true, State: "commented", ReviewedAt: "2026-12-02T08:45:00Z"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertPRRepos(ctx, []PRRepo{{Repo: "example/api", Squash: true, Merge: false, Rebase: true, AutoMerge: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetReleasedIn(ctx, PRRef{"example/web", 6}, "v1.2.0"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 0011 adds the settings table and the PR merge state: a v10 database opens
+// with the PRs it held showing none of it, the settings at their defaults,
+// and takes the new state.
+func TestAV10DatabaseGainsSettingsAndPRState(t *testing.T) {
+	body, err := os.ReadFile("testdata/db/v10.db")
+	if err != nil {
+		t.Skip("no v10 fixture")
+	}
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "iwork.db")
+	_ = os.WriteFile(path, body, 0o600)
+	s, err := OpenStore(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var held, stated, reviewers, bots, settings int
+	_ = s.db.QueryRow(`SELECT count(*) FROM pull_requests`).Scan(&held)
+	_ = s.db.QueryRow(`SELECT count(*) FROM pull_requests WHERE mergeable <> '' OR merge_state <> '' OR auto_merge <> '' OR queue_state <> '' OR failing_checks <> '[]'
+		OR assignees <> '[]' OR released_in IS NOT NULL`).Scan(&stated)
+	_ = s.db.QueryRow(`SELECT count(*), coalesce(sum(bot), 0) FROM pr_reviewers`).Scan(&reviewers, &bots)
+	_ = s.db.QueryRow(`SELECT count(*) FROM settings`).Scan(&settings)
+	if held == 0 || stated != 0 || reviewers == 0 || bots != 0 || settings != 0 {
+		t.Fatalf("%d PRs held, %d with the new state, %d reviewers, %d bots, %d settings", held, stated, reviewers, bots, settings)
+	}
+	if set := s.PRSettings(ctx); set.WindowDays != 7 || set.StaleReviewDays != 2 || len(set.Bots) != 0 {
+		t.Fatalf("the defaults: %+v", set)
+	}
+	prs, err := s.PRs(ctx, PRFilter{})
+	if err != nil || len(prs) != held {
+		t.Fatalf("the PRs it held: %d %v", len(prs), err)
+	}
+	for _, p := range prs {
+		if p.Mergeable != "" || p.InQueue || p.AutoMerge != "" || p.FailingChecks != nil || p.ReleaseKnown {
+			t.Fatalf("a PR no sync has asked about: %+v", p)
+		}
+	}
+	p := prs[0]
+	p.MergeState, p.AutoMerge, p.Assignees = "clean", "merge", []string{"someone"}
+	if n, err := s.UpsertPRs(ctx, []PullRequest{p}); err != nil || n != 1 {
+		t.Fatalf("recording merge state: %d %v", n, err)
+	}
+	if got, err := s.PR(ctx, p.Ref()); err != nil || got.MergeState != "clean" || got.AutoMerge != "merge" || len(got.Assignees) != 1 {
+		t.Fatalf("read back: %+v %v", got, err)
+	}
+	if err := s.SetSettings(ctx, map[string]string{settingPRWindow: "30"}); err != nil || s.PRSettings(ctx).WindowDays != 30 {
+		t.Fatalf("a setting: %v", err)
 	}
 }
 

@@ -1,7 +1,7 @@
 {{define "nav"}}<div class="grp">
   <a class="si{{if eq .Path "/"}} on{{end}}" href="/" title="Now">{{template "ico" "now"}}<span class="nm">Now</span>{{with .NowCount}}<span class="nb" title="{{.}} waiting on you">{{.}}</span>{{end}}</a>
   <a class="si" href="/#queue" title="Work queue">{{template "ico" "queue"}}<span class="nm">Work queue</span><span class="ct">{{.Queue}}</span></a>
-  <a class="si{{if eq .Path "/prs"}} on{{end}}" href="/prs" title="Pull requests">{{template "ico" "pr"}}<span class="nm">Pull requests</span>{{with .PRs}}<span class="nb" title="{{.}} need attention">{{.}}</span>{{end}}</a>
+  <a class="si{{if eq .Path "/prs"}} on{{end}}" href="/prs" title="Pull requests">{{template "ico" "pr"}}<span class="nm">Pull requests</span>{{with .PRs}}<span class="nb" title="{{$.PRTip}}">{{.}}</span>{{end}}</a>
   <a class="si{{if eq .Path "/todos"}} on{{end}}" href="/todos" title="Todos">{{template "ico" "todo"}}<span class="nm">Todos</span><span class="ct">{{.Todos}}</span></a>
   <a class="si{{if eq .Path "/search"}} on{{end}}" href="/search" title="Search">{{template "ico" "search"}}<span class="nm">Search</span></a>
   {{if .Spawn}}<a class="si{{if eq .Path "/new"}} on{{end}}" href="/new" title="New task">{{template "ico" "new"}}<span class="nm">New task</span></a>{{end}}
@@ -20,6 +20,7 @@
   {{if .Memories}}<a class="si{{if eq .Path "/memories"}} on{{end}}" href="/memories" title="Memories">{{template "ico" "memory"}}<span class="nm">Memories</span></a>{{end}}
   <a class="si{{if eq .Path "/templates"}} on{{end}}" href="/templates" title="Templates">{{template "ico" "template"}}<span class="nm">Templates</span></a>
   <a class="si{{if eq .Path "/tools"}} on{{end}}" href="/tools" title="Tools">{{template "ico" "tools"}}<span class="nm">Tools</span></a>
+  <a class="si{{if eq .Path "/settings"}} on{{end}}" href="/settings" title="Settings">{{template "ico" "settings"}}<span class="nm">Settings</span></a>
 </div>{{end}}
 
 {{define "navproject"}}<div class="np-item{{if .Open}} open{{end}}" data-p="{{.ID}}"{{if .Current}} data-cur{{end}}>
@@ -35,8 +36,33 @@
 
 {{define "prchip"}}<a class="prc pc-{{prTone .}}" href="{{prURL .}}" target="_blank" rel="noopener noreferrer" title="{{.Repo}}#{{.Number}}: {{.Summary}}{{with .Title}} · {{.}}{{end}}">{{repoShort .Repo}}#{{.Number}}{{if eq .State "merged"}} merged{{else if eq .State "closed"}} closed{{else if .Draft}} draft{{end}}{{if .WaitingForYou}} <span class="yr">your review</span>{{end}}</a>{{end}}
 
-{{define "prattn"}}<li>{{template "prref" .PullRequest}} <span class="why w-{{.Level}}">{{.Why}}</span> <span class="prtitle" title="{{.Title}}">{{.Title}}</span>{{if eq .Level "review"}}{{with .Author}} <span class="muted small">by {{.}}</span>{{end}}{{end}}{{template "practive" .PullRequest}}{{if .TaskName}}<a class="chip" href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{end}}</li>{{end}}
+{{define "prrow"}}<div class="prrow{{if .Under}} under{{end}}" data-row="prrow" id="prr-{{.DomID}}">
+  {{if .Under}}<span class="stk" aria-hidden="true">&#8627;</span>{{end}}{{template "prref" .PullRequest}}{{with .Why}} <span class="why w-{{$.Level}}"{{with $.Note}} title="{{.}}"{{end}}>{{.}}</span>{{end}} {{template "prstate" .PullRequest}}
+  <span class="prtitle" title="{{.Title}}">{{.Title}}</span>
+  {{if eq .State "merged"}}<span class="muted small prmerged">merged {{ago .MergedAt}}{{with .MergedBy}} by {{.}}{{end}}{{if .ReleaseKnown}}{{if .ReleasedIn}} · released in <b>{{.ReleasedIn}}</b>{{else}} · not released yet{{end}}{{end}}</span>{{end}}
+  {{with .Author}}<span class="muted small">by {{.}}</span>{{end}}{{if .HasTask}}<a class="chip" href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{end}}{{template "practive" .PullRequest}}
+  {{template "prpeople" .}}{{template "prrel" .}}{{template "practs" .}}
+</div>{{end}}
+
+{{define "prpeople"}}{{if or .Asked .Said .Bots .Assigned}}<div class="pr-line small muted">
+  {{with .Asked}}<span title="Asked to review, not answered yet">waiting on {{$.AskedList}}</span>{{end}}
+  {{range .Said}}<span class="rv rv-{{.State}}" title="{{.Login}}'s latest review, {{ago .When}}">{{.Login}} {{prVerdict .State}} {{ago .When}}</span>{{end}}
+  {{with .Assigned}}<span title="Assigned">assigned to {{join . ", "}}</span>{{end}}
+  {{if .Bots}}<span title="{{.BotTip}}">{{len .Bots}} bot review{{if ne (len .Bots) 1}}s{{end}}</span>{{end}}
+</div>{{end}}{{end}}
+
+{{define "prrel"}}{{if or .Stacked .Pairs}}<div class="pr-line pr-rel small muted">
+  {{with .Stacked}}<span>stacked on <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Label}}</a></span>{{end}}
+  {{with .Pairs}}<span>pairs with {{range $i, $p := .}}{{if $i}}, {{end}}<a href="{{$p.URL}}" target="_blank" rel="noopener noreferrer">{{$p.Label}}</a>{{end}}</span>{{end}}
+</div>{{end}}{{end}}
+
+{{/* Each action asks first: its button only opens the question, and the confirming button is the one that posts. */}}
+{{define "practs"}}{{if .Actions}}<div class="pr-acts">{{range .Actions}}<details class="pc" id="pc-{{$.DomID}}-{{.Key}}"{{if eq $.Open .Key}} open{{end}}><summary class="mini{{if .Quiet}} quiet{{end}}">{{.Label}}</summary><form method="post" action="/prs/{{$.Repo}}/{{$.Number}}/{{.Key}}" hx-post="/prs/{{$.Repo}}/{{$.Number}}/{{.Key}}" hx-target="closest .prrow" hx-swap="outerHTML"><input type="hidden" name="confirm" value="1"><input type="hidden" name="method" value="{{.Method}}"><input type="hidden" name="view" value="{{$.View}}"><span class="pc-q">{{.Ask}}</span> <button class="mini">{{.Confirm}}</button> <button type="button" class="mini quiet pc-cancel">cancel</button></form></details>{{end}}</div>{{end}}{{end}}
+
+{{define "prlist"}}<ul class="prs">{{range .Rows}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul>{{template "prolder" .}}{{end}}
+
+{{define "prolder"}}{{with .Older}}<details class="older" id="older-{{$.Key}}"><summary class="quiet-line">{{len .}} older · show</summary><ul class="prs">{{range .}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul></details>{{end}}{{end}}
 
 {{define "practive"}}{{with .UpdatedAt}} <span class="muted small practive" title="last activity on GitHub: {{.}}">active {{ago .}}</span>{{end}}{{end}}
 
-{{define "ico"}}<svg class="ico" viewBox="0 0 16 16" aria-hidden="true">{{if eq . "now"}}<path d="M2 9.5h3.2l1 2h3.6l1-2H14M3.5 3h9l1.5 6.5V13h-11V9.5z"/>{{else if eq . "queue"}}<path d="M3 4h10M3 8h10M3 12h6"/>{{else if eq . "pr"}}<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="12.5" r="1.5"/><path d="M4.5 5v6M11.5 11V7.5A2.5 2.5 0 0 0 9 5H7"/>{{else if eq . "todo"}}<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.2 8.2l1.9 1.9 3.7-3.9"/>{{else if eq . "search"}}<circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2L14 14"/>{{else if eq . "new"}}<path d="M8 3v10M3 8h10"/>{{else if eq . "memory"}}<path d="M4 2.5h8v11l-4-2.8-4 2.8z"/>{{else if eq . "template"}}<path d="M4 2.5h5.5L12.5 5.5v8H4zM9.5 2.5v3h3"/>{{else if eq . "tools"}}<path d="M3 5h10M3 11h10"/><circle cx="6" cy="5" r="1.6"/><circle cx="10" cy="11" r="1.6"/>{{else if eq . "menu"}}<path d="M2.5 4h11M2.5 8h11M2.5 12h11"/>{{end}}</svg>{{end}}
+{{define "ico"}}<svg class="ico" viewBox="0 0 16 16" aria-hidden="true">{{if eq . "now"}}<path d="M2 9.5h3.2l1 2h3.6l1-2H14M3.5 3h9l1.5 6.5V13h-11V9.5z"/>{{else if eq . "queue"}}<path d="M3 4h10M3 8h10M3 12h6"/>{{else if eq . "pr"}}<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="12.5" r="1.5"/><path d="M4.5 5v6M11.5 11V7.5A2.5 2.5 0 0 0 9 5H7"/>{{else if eq . "todo"}}<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.2 8.2l1.9 1.9 3.7-3.9"/>{{else if eq . "search"}}<circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2L14 14"/>{{else if eq . "new"}}<path d="M8 3v10M3 8h10"/>{{else if eq . "memory"}}<path d="M4 2.5h8v11l-4-2.8-4 2.8z"/>{{else if eq . "template"}}<path d="M4 2.5h5.5L12.5 5.5v8H4zM9.5 2.5v3h3"/>{{else if eq . "tools"}}<path d="M3 5h10M3 11h10"/><circle cx="6" cy="5" r="1.6"/><circle cx="10" cy="11" r="1.6"/>{{else if eq . "settings"}}<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M3.6 12.4L5 11M11 5l1.4-1.4"/>{{else if eq . "menu"}}<path d="M2.5 4h11M2.5 8h11M2.5 12h11"/>{{end}}</svg>{{end}}

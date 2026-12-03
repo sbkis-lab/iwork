@@ -1028,6 +1028,17 @@
   }
   if (menu) menu.addEventListener("click", function () { setMenu(!document.body.classList.contains("nav-open")); });
 
+  // The cancel beside an action's question puts the question away again.
+  document.addEventListener("click", function (e) {
+    var c = e.target.closest && e.target.closest(".pc-cancel");
+    if (!c) return;
+    var d = c.closest("details.pc");
+    if (d) {
+      d.open = false;
+      folded[d.id] = false;
+    }
+  });
+
   // Popups close when the reader clicks elsewhere.
   document.addEventListener("click", function (e) {
     document.querySelectorAll("details.sibmenu[open], details.np[open]").forEach(function (d) {

@@ -19,12 +19,15 @@ type fakeGH struct {
 	login  string
 	search [][]map[string]any // pages of search nodes, for the account's own PRs
 	// pages for the searches that ask for a review and that find those reviewed.
-	requested, reviewed [][]map[string]any
-	byNumber            map[string]map[string]any
-	releases            map[string][]map[string]any
-	compare             map[string]string // "repo commit tag" -> status
-	err                 error
-	calls               [][]string
+	requested, reviewed, merged [][]map[string]any
+	byNumber                    map[string]map[string]any
+	releases                    map[string][]map[string]any
+	compare                     map[string]string // "repo commit tag" -> status
+	err                         error
+	calls                       [][]string
+	// What a pr or run command answers with, and what it does to the PRs.
+	actionErr error
+	after     func(args []string)
 }
 
 func ghNode(repo string, number int, state, head string, extra map[string]any) map[string]any {
@@ -45,6 +48,15 @@ func (f *fakeGH) run(ctx context.Context, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, args)
 	if f.err != nil {
 		return nil, f.err
+	}
+	if len(args) > 0 && (args[0] == "pr" || args[0] == "run") {
+		if f.actionErr != nil {
+			return nil, f.actionErr
+		}
+		if f.after != nil {
+			f.after(args)
+		}
+		return nil, nil
 	}
 	if len(args) >= 2 && args[0] == "api" && args[1] != "graphql" {
 		// repos/O/R/compare/SHA...TAG --jq .status
@@ -71,6 +83,8 @@ func (f *fakeGH) run(ctx context.Context, args ...string) ([]byte, error) {
 			pages = f.requested
 		case strings.Contains(vars["q"], "reviewed-by"):
 			pages = f.reviewed
+		case strings.Contains(vars["q"], "is:merged"):
+			pages = f.merged
 		}
 		var nodes []map[string]any
 		if page < len(pages) {
@@ -214,12 +228,13 @@ func TestPRSyncRecordsLinksAndIsIdempotent(t *testing.T) {
 	for _, c := range f.calls {
 		queries = append(queries, strings.Join(c, " "))
 	}
-	if len(queries) != 5 || !strings.Contains(queries[0], "q=is:pr author:@me created:>=2026-11-22") || !strings.Contains(queries[1], "after=page1") ||
+	if len(queries) != 6 || !strings.Contains(queries[0], "q=is:pr author:@me created:>=2026-11-22") || !strings.Contains(queries[1], "after=page1") ||
 		!strings.Contains(queries[2], "q=is:pr is:open user-review-requested:@me") || !strings.Contains(queries[3], "q=is:pr reviewed-by:@me updated:>=2026-11-22") ||
-		!strings.Contains(queries[4], "p0: repository(owner: \"acme\", name: \"api\") { pullRequest(number: 77)") {
-		t.Fatalf("three searches, the first paged, then the linked PR outside them: %v", queries)
+		!strings.Contains(queries[4], "p0: repository(owner: \"acme\", name: \"api\") { pullRequest(number: 77)") ||
+		!strings.Contains(queries[5], "q=is:pr is:merged merged:>=2026-11-25 repo:") {
+		t.Fatalf("three searches, the first paged, the linked PR outside them, then the merged ones of the repos worked in: %v", queries)
 	}
-	for _, q := range queries[:4] {
+	for _, q := range append(append([]string(nil), queries[:4]...), queries[5]) {
 		if strings.Contains(q, "pullRequest(number") {
 			t.Fatalf("a search only searches: %s", q)
 		}
@@ -508,8 +523,8 @@ func TestDormantLinksAreLookedUpInBatchesAndNotEveryRound(t *testing.T) {
 		}
 	}
 	sy := newSyncer(s, f)
-	if err := sy.round(ctx); err != nil || len(f.calls) != 6 {
-		t.Fatalf("three searches and 100 lookups in 3 queries: %d calls, %v", len(f.calls), err)
+	if err := sy.round(ctx); err != nil || len(f.calls) != 7 {
+		t.Fatalf("three searches, 100 lookups in 3 queries and the merged search: %d calls, %v", len(f.calls), err)
 	}
 	synced := 0
 	prs, _ := s.TaskPRs(ctx, gone.ID)
@@ -523,13 +538,13 @@ func TestDormantLinksAreLookedUpInBatchesAndNotEveryRound(t *testing.T) {
 	}
 	f.calls = nil
 	_ = sy.round(ctx)
-	if len(f.calls) != 3 || strings.Contains(strings.Join(f.calls[0], " "), "pullRequest(") {
+	if len(f.calls) != 4 || strings.Contains(strings.Join(f.calls[0], " "), "pullRequest(") {
 		t.Fatalf("found ones and missing ones are not asked again the same day: %v", f.calls)
 	}
 	s.now = func() time.Time { return time.Date(2026, 12, 3, 11, 0, 0, 0, time.UTC) }
 	f.calls = nil
 	_ = sy.round(ctx)
-	if len(f.calls) != 5 || strings.Count(strings.Join(f.calls[3], " ")+strings.Join(f.calls[4], " "), "pullRequest(") != 50 {
+	if len(f.calls) != 6 || strings.Count(strings.Join(f.calls[3], " ")+strings.Join(f.calls[4], " "), "pullRequest(") != 50 {
 		t.Fatalf("the missing ones a day later: %d calls", len(f.calls))
 	}
 }
@@ -570,8 +585,8 @@ func TestPRSyncFetchesWhatAsksForReviewOnce(t *testing.T) {
 	for _, c := range f.calls {
 		queries = append(queries, strings.Join(c, " "))
 	}
-	if len(queries) != 4 || !strings.Contains(queries[3], "pullRequest(number: 9)") || strings.Contains(queries[3], "pullRequest(number: 2)") {
-		t.Fatalf("three searches, then only the linked PR no search found: %v", queries)
+	if len(queries) != 5 || !strings.Contains(queries[3], "pullRequest(number: 9)") || strings.Contains(queries[3], "pullRequest(number: 2)") || !strings.Contains(queries[4], "is:merged") {
+		t.Fatalf("three searches, then only the linked PR no search found, then the merged search: %v", queries)
 	}
 	if all, _ := s.PRs(ctx, PRFilter{}); len(all) != 6 {
 		t.Fatalf("each PR once, whichever searches found it: %d", len(all))

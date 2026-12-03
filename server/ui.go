@@ -31,7 +31,7 @@ var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 var pages = map[string]*template.Template{}
 
 func init() {
-	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs"} {
+	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "settings"} {
 		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/nav.html", "web/templates/assistant.html", "web/templates/"+page+".html"))
 	}
 }
@@ -69,6 +69,9 @@ var templateFuncs = template.FuncMap{
 	"gateDone":  gateDone,
 	"repoShort": repoName,
 	"prURL":     prURL,
+	"failTip":   failTip,
+	"firstFail": firstFail,
+	"join":      strings.Join,
 	"prChecks": func(c string) string {
 		return map[string]string{"success": "checks pass", "failure": "checks fail", "pending": "checks running"}[c]
 	},
@@ -235,6 +238,44 @@ func prTone(p PullRequest) string {
 	return "wait"
 }
 
+// failTip names the checks that fail and those still running, for the hover
+// of the checks chip.
+func failTip(p PullRequest) string {
+	var fail, run []string
+	for _, c := range p.FailingChecks {
+		if c.State == "failure" {
+			fail = append(fail, c.Name)
+		} else {
+			run = append(run, c.Name)
+		}
+	}
+	var parts []string
+	if len(fail) > 0 {
+		parts = append(parts, "failing: "+strings.Join(fail, ", "))
+	}
+	if len(run) > 0 {
+		parts = append(parts, "running: "+strings.Join(run, ", "))
+	}
+	label := map[string]string{"success": "checks pass", "failure": "checks fail", "pending": "checks running"}[p.Checks]
+	if len(parts) == 0 {
+		return label
+	}
+	return label + " (" + strings.Join(parts, "; ") + ")"
+}
+
+// firstFail is the first check that fails, which the row links.
+func firstFail(p PullRequest) *PRCheck {
+	if p.Checks != "failure" {
+		return nil
+	}
+	for i := range p.FailingChecks {
+		if p.FailingChecks[i].State == "failure" {
+			return &p.FailingChecks[i]
+		}
+	}
+	return nil
+}
+
 func prURL(p PullRequest) string {
 	if p.URL != "" {
 		return p.URL
@@ -245,20 +286,20 @@ func prURL(p PullRequest) string {
 type branchLine struct {
 	Name    string
 	Current bool
-	PRs     []PullRequest
+	PRs     []prRow
 }
 
 type repoCard struct {
 	Repo     string
 	Branches []branchLine
 	// PRs from a branch the task never recorded.
-	PRs []PullRequest
+	PRs []prRow
 }
 
 // repoCards puts each PR under the branch and repo it was opened from. A PR
 // from a branch the task never recorded goes under its repo; one in a repo the
 // task does not have (linked by hand) is listed apart.
-func repoCards(t Task, branches []TaskBranch, prs []PullRequest) ([]repoCard, []PullRequest) {
+func repoCards(t Task, branches []TaskBranch, prs []prRow) ([]repoCard, []prRow) {
 	var cards []repoCard
 	at := map[string]int{}
 	card := func(name string) int {
@@ -278,7 +319,7 @@ func repoCards(t Task, branches []TaskBranch, prs []PullRequest) ([]repoCard, []
 		i := card(b.Repo)
 		cards[i].Branches = append(cards[i].Branches, branchLine{Name: b.Branch, Current: b.Current})
 	}
-	var other []PullRequest
+	var other []prRow
 	for _, p := range prs {
 		i, ok := at[canonRepo(p.Repo)]
 		if !ok {
@@ -561,6 +602,9 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("GET /nav", s.uiNav)
 	m.HandleFunc("GET /next", s.uiNext)
 	m.HandleFunc("GET /prs", s.uiPRs)
+	m.HandleFunc("POST /prs/{owner}/{repo}/{number}/{action}", s.uiPRAction)
+	m.HandleFunc("GET /settings", s.uiSettings)
+	m.HandleFunc("POST /settings", s.uiSaveSettings)
 	m.HandleFunc("GET /api/switch", s.apiSwitch)
 	m.HandleFunc("POST /assistant", s.uiAssistantSend)
 	m.HandleFunc("GET /assistant/threads", s.uiAssistantThreads)
@@ -568,6 +612,36 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("GET /assistant/{id}/stream", s.uiAssistantStream)
 	m.HandleFunc("POST /assistant/{id}/stop", s.uiAssistantStop)
 	m.HandleFunc("POST /assistant/actions/{id}/{action}", s.uiAssistantAction)
+}
+
+func (s *Server) uiSettings(w http.ResponseWriter, r *http.Request) {
+	s.render(w, r, "settings", pageData{"Title": "Settings", "Settings": s.store.Settings(r.Context()), "Live": false})
+}
+
+// uiSaveSettings checks every value before saving any; they are shared by
+// every machine on the database, so it is the operator's, from the panel.
+func (s *Server) uiSaveSettings(w http.ResponseWriter, r *http.Request) {
+	if strings.TrimSpace(r.Header.Get("X-Iwork-Session")) != "" {
+		http.Error(w, "Only the operator changes settings, from the panel.", http.StatusForbidden)
+		return
+	}
+	_ = r.ParseForm()
+	values := map[string]string{}
+	for _, d := range settingDefs {
+		if _, ok := r.PostForm[d.Key]; ok {
+			values[d.Key] = r.PostFormValue(d.Key)
+		}
+	}
+	if err := s.store.SetSettings(r.Context(), values); err != nil {
+		refuse(w, r, http.StatusBadRequest, storeMessage(err), "/settings")
+		return
+	}
+	flash(w, r, "Settings saved.")
+	if background(r) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	http.Redirect(w, r, "/settings", http.StatusSeeOther)
 }
 
 func (s *Server) uiTools(w http.ResponseWriter, r *http.Request) {
@@ -725,7 +799,8 @@ func (s *Server) uiOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	s.render(w, r, "overview", pageData{"Title": "Now", "board": b, "Inbox": s.inbox(ctx, b, waiting), "Waiting": waiting, "Working": working, "Idle": idle,
 		"Active": cards, "ActiveSpan": span, "ActiveMore": more, "Decisions": decisions, "Todos": todos, "Activity": activity,
-		"Revised": s.revisedEntries(ctx, 12), "Tab": tab, "Decide": b.Decide, "Ready": b.Ready, "Attention": b.Attention, "Proposals": b.Proposals, "PRNeeds": b.PRCount(),
+		"Revised": s.revisedEntries(ctx, 12), "Tab": tab, "Decide": b.Decide, "Ready": b.Ready, "Attention": b.Attention, "Proposals": b.Proposals, "PRNeeds": b.PRCount(), "PROlder": b.PROlder(),
+		"PRTip": b.prCountTip(), "InboxOlder": prList{Key: "inbox", Older: b.olderPRRows()},
 		"AllTools": b.Tools, "NeedTools": b.NeedTools, "Queue": queueGroups(b.Queue), "QueueCount": len(b.Queue), "QueueProjects": b.All, "Poll": "60s"})
 }
 
@@ -745,49 +820,127 @@ func (s *Server) decideTodos(ctx context.Context, projectID string) []Todo {
 type prAttention struct {
 	PullRequest
 	Why string
-	// Level is fail, changes, approved or stale, the order of the band; or
-	// review, for a PR waiting for the operator's review, which has Since.
-	Level    string
+	// Note is what the reason says on hover.
+	Note string
+	// Level is fail, changes, approved, comment, waiting or stale, the order of
+	// the band; or review, for a PR waiting for the operator's review.
+	Level string
+	// Since is when it started needing the operator.
 	Since    string
 	severity int
+	// Row is the PR as the PRs page draws it.
+	Row prRow
 }
 
-const prStaleAfter = 48 * time.Hour
-
-// prsNeedingAttention are the open PRs the operator should look at: checks
-// failing, changes requested, approved but not merged, or open a while with
-// no review; with the live task that links each, when one does.
-func (s *Server) prsNeedingAttention(ctx context.Context) []prAttention {
-	prs, err := s.store.PRs(ctx, PRFilter{State: "open"})
-	if err != nil {
-		return nil
+// attentionOf says whether an open PR needs the operator and why: checks
+// failing, changes requested, approved but not merged, a person's comment
+// with nothing approved, a reviewer who has not answered, or nobody asked.
+// Bots are kept apart from people: only a person's review answers a request,
+// and a PR only bots reviewed counts as unreviewed.
+func attentionOf(p PullRequest, now time.Time, set PRSettings) (prAttention, bool) {
+	a := prAttention{PullRequest: p, Since: p.UpdatedAt}
+	people := reviewPeople(p, set.botSet())
+	var changes, comment *PRReviewer
+	for i := range people.Said {
+		switch x := &people.Said[i]; x.State {
+		case "changes_requested":
+			if changes == nil {
+				changes = x
+			}
+		case "commented":
+			if comment == nil {
+				comment = x
+			}
+		}
 	}
-	tasks := s.store.livePRTasks(ctx)
+	stale := time.Duration(set.StaleReviewDays) * 24 * time.Hour
+	created, _ := time.Parse(time.RFC3339, p.CreatedAt)
+	switch {
+	case p.Checks == "failure":
+		a.Why, a.Level, a.severity = "checks failing", "fail", 0
+	case p.Review == "changes_requested" || (changes != nil && p.Review != "approved"):
+		a.Why, a.Level, a.severity = "changes requested", "changes", 1
+		if changes != nil {
+			a.Why = changes.Login + " requested changes"
+		}
+	case p.Review == "approved" && !p.Draft:
+		// Queued or set to merge by itself, there is nothing left for the operator.
+		if p.InQueue || p.AutoMerge != "" {
+			return a, false
+		}
+		a.Why, a.Level, a.severity = "approved, not merged", "approved", 2
+	case p.Draft:
+		return a, false
+	case comment != nil && p.Review != "approved":
+		a.Why, a.Level, a.severity, a.Since = comment.Login+" commented "+dur(comment.ReviewedAt)+" ago", "comment", 3, comment.ReviewedAt
+		if p.Review == "review_required" {
+			a.Why += " · approval needed"
+		}
+	default:
+		if p.Review == "approved" {
+			return a, false
+		}
+		waiting := people.waitingOn(p)
+		if len(waiting) > 0 {
+			since := ""
+			var names []string
+			for _, w := range waiting {
+				names = append(names, w.Login)
+				at := w.RequestedAt
+				if at == "" {
+					at = p.CreatedAt
+				}
+				if since == "" || at < since {
+					since = at
+				}
+			}
+			sort.Strings(names)
+			if t, err := time.Parse(time.RFC3339, since); err == nil && now.Sub(t) > stale {
+				a.Why, a.Level, a.severity, a.Since = "waiting on "+strings.Join(names, ", ")+" "+dur(since), "waiting", 4, since
+				return a, true
+			}
+			return a, false
+		}
+		if len(people.Said) == 0 && !created.IsZero() && now.Sub(created) > stale {
+			a.Why, a.Level, a.severity, a.Since = "open "+dur(p.CreatedAt)+", no reviewer", "stale", 5, p.CreatedAt
+			if n := len(people.Bots); n > 0 {
+				a.Note = "bots only: " + plural(n, "bot review") + ", no person has reviewed"
+			}
+			return a, true
+		}
+		return a, false
+	}
+	return a, true
+}
+
+// prsNeedingAttention are the open PRs the operator should look at, with the
+// live task that links each, when one does. Someone else's PR is not here to
+// be nagged about: it is for review.
+func (s *Server) prsNeedingAttention(ctx context.Context, open []PullRequest, rc *prRowCtx, set PRSettings) []prAttention {
 	accounts := s.store.ghAccounts(ctx)
 	var out []prAttention
-	for _, p := range prs {
-		_, linked := tasks[strings.ToLower(p.Ref().String())]
-		// Someone else's PR is here to be reviewed, not to be nagged about.
+	now := time.Now()
+	for _, p := range open {
+		key := strings.ToLower(p.Ref().String())
+		linked := false
+		for _, t := range rc.tasks[key] {
+			linked = linked || t.Active
+		}
 		if p.WaitingForYou || (len(accounts) > 0 && !linked && !accounts[strings.ToLower(p.Author)]) {
 			continue
 		}
-		a := prAttention{PullRequest: p}
-		created, _ := time.Parse(time.RFC3339, p.CreatedAt)
-		switch {
-		case p.Checks == "failure":
-			a.Why, a.Level, a.severity = "checks failing", "fail", 0
-		case p.Review == "changes_requested":
-			a.Why, a.Level, a.severity = "changes requested", "changes", 1
-		case p.Review == "approved" && !p.Draft:
-			a.Why, a.Level, a.severity = "approved, not merged", "approved", 2
-		case !p.Draft && p.Review != "approved" && !created.IsZero() && time.Since(created) > prStaleAfter:
-			a.Why, a.Level, a.severity = "open "+dur(p.CreatedAt)+" without review", "stale", 3
-		default:
+		a, ok := attentionOf(p, now, set)
+		if !ok {
 			continue
 		}
-		if t, ok := tasks[strings.ToLower(p.Ref().String())]; ok {
-			a.TaskID, a.TaskName = t.ID, t.Name
+		for _, t := range rc.tasks[key] {
+			if t.Active {
+				a.TaskID, a.TaskName = t.ID, t.Name
+				break
+			}
 		}
+		a.Row = rc.row(a.PullRequest, "attn")
+		a.Row.Why, a.Row.Level, a.Row.Note = a.Why, a.Level, a.Note
 		out = append(out, a)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].severity < out[j].severity })
@@ -796,19 +949,23 @@ func (s *Server) prsNeedingAttention(ctx context.Context) []prAttention {
 
 // reviewsWaiting are the open PRs waiting for login's review, the one asked
 // longest ago first, with the live task that links each, when one does.
-func (s *Server) reviewsWaiting(ctx context.Context, login string) []prAttention {
+func (s *Server) reviewsWaiting(ctx context.Context, login string, rc *prRowCtx) []prAttention {
 	prs, err := s.store.ReviewRequests(ctx, login)
 	if err != nil {
 		return nil
 	}
-	tasks := s.store.livePRTasks(ctx)
 	var out []prAttention
 	for _, p := range prs {
 		since := p.RequestedAt(login)
 		a := prAttention{PullRequest: p, Level: "review", Since: since, Why: "requested " + dur(since) + " ago"}
-		if t, ok := tasks[strings.ToLower(p.Ref().String())]; ok {
-			a.TaskID, a.TaskName = t.ID, t.Name
+		for _, t := range rc.tasks[strings.ToLower(p.Ref().String())] {
+			if t.Active {
+				a.TaskID, a.TaskName = t.ID, t.Name
+				break
+			}
 		}
+		a.Row = rc.row(a.PullRequest, "review")
+		a.Row.Why, a.Row.Level = a.Why, a.Level
 		out = append(out, a)
 	}
 	return out
@@ -989,7 +1146,7 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 		"Tiles": s.tiles(ctx, sum), "LogOpen": f.Kind != "" || f.Query != "" || f.TaskID != "" || before > 0,
 		"MemorySlug": memSlug, "MemoryFiles": memFiles,
 		"TKind": tkind, "WaitingOn": waitingOn, "WaitingCount": waitingCount, "Ready": ready, "Decide": decide,
-		"PRs": prs, "PRsMore": prsMore, "NeedsCount": len(waiting) + len(decide),
+		"PRs": b.Rows.rows(prs, "project"), "PRsMore": prsMore, "NeedsCount": len(waiting) + len(decide),
 	})
 }
 
@@ -1456,8 +1613,8 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 	}
 	prs, _ := s.store.TaskPRs(ctx, t.ID)
 	branches, _ := s.store.TaskBranches(ctx, t.ID)
-	repos, otherPRs := repoCards(t, branches, prs)
 	b, _ := s.board(ctx)
+	repos, otherPRs := repoCards(t, branches, b.Rows.rows(prs, "task"))
 	var siblings []unit
 	if p, ok := b.project(t.ProjectID); ok {
 		for _, k := range p.Tasks {

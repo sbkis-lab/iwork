@@ -156,6 +156,14 @@ type board struct {
 	Tools     []ToolStatus
 	NeedTools []ToolStatus
 	Attention []prAttention
+	// AttentionOlder and ReviewsOlder are those opened before the PR window,
+	// which neither the badge nor the counter counts.
+	AttentionOlder []prAttention
+	ReviewsOlder   []prAttention
+	Set            PRSettings
+	// Open is every open PR, and Rows what builds their rows.
+	Open []PullRequest
+	Rows *prRowCtx
 	// Proposals are the assistant's, waiting for Start or Discard.
 	Proposals []AssistantAction
 	// Reviews wait for the review of Account, the GitHub login this
@@ -189,8 +197,12 @@ func (s *Server) board(ctx context.Context) (*board, error) {
 	b.Tools, _ = st.ToolStatuses(ctx, "")
 	b.NeedTools = toolsNeedingYou(b.Tools)
 	b.Account = st.GHAccount(ctx)
-	b.Reviews = s.reviewsWaiting(ctx, b.Account)
-	b.Attention = s.prsNeedingAttention(ctx)
+	b.Set = st.PRSettings(ctx)
+	b.Open, _ = st.PRs(ctx, PRFilter{State: "open"})
+	b.Rows = s.newRowCtx(ctx, b.Open)
+	opened := func(a prAttention) string { return a.CreatedAt }
+	b.Reviews, b.ReviewsOlder = windowSplit(s.reviewsWaiting(ctx, b.Account, b.Rows), b.Set.WindowDays, opened)
+	b.Attention, b.AttentionOlder = windowSplit(s.prsNeedingAttention(ctx, b.Open, b.Rows, b.Set), b.Set.WindowDays, opened)
 	b.Proposals = s.proposals(ctx)
 	b.Queue, _ = st.Queue(ctx, QueueFilter{})
 	b.OpenTodos = st.OpenTodoCount(ctx)
@@ -260,9 +272,45 @@ func (b *board) quiet(u unit) bool {
 	return u.Needs == 0 && len(u.Tasks) == 0 && u.LastAt < b.now.Add(-quietAfter).UTC().Format(time.RFC3339)
 }
 
-// PRCount is the PRs that need the operator: those to look at and those
-// waiting for their review.
+// PRCount is the PRs opened within the window that need the operator: those
+// to look at and those waiting for their review.
 func (b *board) PRCount() int { return len(b.Attention) + len(b.Reviews) }
+
+// PROlder is those the window leaves out.
+func (b *board) PROlder() int { return len(b.AttentionOlder) + len(b.ReviewsOlder) }
+
+// prCountTip says what the sidebar badge and Now's counter count.
+func (b *board) prCountTip() string {
+	tip := plural(b.PRCount(), "pull request") + " opened in " + b.Set.WindowLabel() + " need attention"
+	if n := b.PROlder(); n > 0 {
+		tip += "; " + strconv.Itoa(n) + " older not counted"
+	}
+	return tip
+}
+
+// windowSplit divides items, in their order, into those opened within the PR
+// window and the older ones; a window of 0 leaves nothing out.
+func windowSplit[T any](items []T, days int, opened func(T) string) (recent, older []T) {
+	if days <= 0 {
+		return items, nil
+	}
+	cutoff := time.Now().AddDate(0, 0, -days)
+	for _, it := range items {
+		if t, err := time.Parse(time.RFC3339, opened(it)); err == nil && t.Before(cutoff) {
+			older = append(older, it)
+		} else {
+			recent = append(recent, it)
+		}
+	}
+	return recent, older
+}
+
+// newestFirst orders items by when they were opened.
+func newestFirst[T any](items []T, opened func(T) string) []T {
+	out := append([]T(nil), items...)
+	sort.SliceStable(out, func(i, j int) bool { return opened(out[i]) > opened(out[j]) })
+	return out
+}
 
 // NeedsYou is everything that waits on the operator, as Now's badge counts it.
 func (b *board) NeedsYou() int {
@@ -307,6 +355,7 @@ type navView struct {
 	NowCount  int
 	Queue     int
 	PRs       int
+	PRTip     string
 	Todos     int
 	Spawn     bool
 	Memories  bool
@@ -332,7 +381,7 @@ func shown(us []unit, n int) int {
 // nav is the sidebar for a page: projectID and taskID are the page's, marked
 // current and opened.
 func (b *board) nav(path, projectID, taskID string) navView {
-	v := navView{Path: path, NowCount: b.NeedsYou(), Queue: len(b.Queue), PRs: b.PRCount(), Todos: b.OpenTodos}
+	v := navView{Path: path, NowCount: b.NeedsYou(), Queue: len(b.Queue), PRs: b.PRCount(), PRTip: b.prCountTip(), Todos: b.OpenTodos}
 	for _, p := range b.Projects {
 		p.Current = p.ID == projectID
 		p.Here = p.Current && taskID == ""
@@ -522,7 +571,7 @@ func (s *Server) apiSwitch(w http.ResponseWriter, r *http.Request) {
 	if q != "" {
 		var pages []switchItem
 		for _, p := range [][2]string{{"Now", "/"}, {"Work queue", "/#queue"}, {"Pull requests", "/prs"}, {"Todos", "/todos"},
-			{"Search", "/search"}, {"Memories", "/memories"}, {"Templates", "/templates"}, {"Tools", "/tools"}} {
+			{"Search", "/search"}, {"Memories", "/memories"}, {"Templates", "/templates"}, {"Tools", "/tools"}, {"Settings", "/settings"}} {
 			if has(p[0]) {
 				pages = append(pages, switchItem{Kind: "page", Label: p[0], URL: p[1]})
 			}
@@ -607,11 +656,19 @@ type prGroup struct {
 
 type prTaskGroup struct {
 	Name, URL, State string
-	PRs              []PullRequest
+	List             prList
 }
 
-// uiPRs lists the PRs needing attention, then every open PR under the live
-// task that links it and that task's project.
+// mergedShown caps the Recently merged list, which GitHub's merges can fill.
+const (
+	mergedShown    = 40
+	mergedShownAll = 100
+)
+
+// uiPRs lists the PRs waiting for the operator's review, those needing
+// attention, every open PR under the live task that links it and that task's
+// project, and what merged lately. Each list leaves out the PRs opened before
+// the window, with a line that shows them; ?all=1 shows every list whole.
 func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	b, err := s.board(ctx)
@@ -619,12 +676,11 @@ func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 		s.uiError(w, r, 500, err.Error())
 		return
 	}
-	open, _ := s.store.PRs(ctx, PRFilter{State: "open"})
+	rc := b.Rows
 	linked := s.store.livePRTasks(ctx)
 	byTask := map[string][]PullRequest{}
-	var loose []PullRequest
-	var reviewed []PullRequest
-	for _, p := range open {
+	var loose, reviewed []PullRequest
+	for _, p := range b.Open {
 		t, isLinked := linked[strings.ToLower(p.Ref().String())]
 		switch {
 		case p.WaitingForYou:
@@ -637,15 +693,41 @@ func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sort.SliceStable(reviewed, func(i, j int) bool { return reviewed[i].Yours.ReviewedAt > reviewed[j].Yours.ReviewedAt })
+	all := r.URL.Query().Get("all") == "1"
+	days := b.Set.WindowDays
+	if all {
+		days = 0
+	}
+	opened := func(p PullRequest) string { return p.CreatedAt }
+	list := func(key string, prs []PullRequest, view string) prList {
+		recent, older := windowSplit(newestFirst(prs, opened), days, opened)
+		return prList{Key: key, Rows: arrangeRows(rc.rows(recent, view)), Older: arrangeRows(rc.rows(older, view))}
+	}
+	attnList := func(key string, recent, older []prAttention) prList {
+		rows := func(as []prAttention) []prRow {
+			out := make([]prRow, len(as))
+			for i, a := range newestFirst(as, func(a prAttention) string { return a.CreatedAt }) {
+				out[i] = a.Row
+			}
+			return out
+		}
+		if all {
+			return prList{Key: key, Rows: rows(append(append([]prAttention(nil), recent...), older...))}
+		}
+		return prList{Key: key, Rows: rows(recent), Older: rows(older)}
+	}
 	var groups []prGroup
 	add := func(g prGroup, tasks []unit) {
 		for _, t := range tasks {
 			if prs := byTask[t.ID]; t.Kind == "task" && len(prs) > 0 {
-				g.Tasks = append(g.Tasks, prTaskGroup{t.Name, t.URL(), t.State, prs})
-				g.Count += len(prs)
+				tg := prTaskGroup{Name: t.Name, URL: t.URL(), State: t.State, List: list("t-"+t.ID, prs, "page")}
+				if n := len(tg.List.Rows); n+len(tg.List.Older) > 0 {
+					g.Tasks = append(g.Tasks, tg)
+					g.Count += n
+				}
 			}
 		}
-		if g.Count > 0 {
+		if len(g.Tasks) > 0 {
 			groups = append(groups, g)
 		}
 	}
@@ -656,47 +738,37 @@ func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 		add(prGroup{Name: t.Name, URL: t.URL(), Kind: "task"}, []unit{t})
 	}
 	if len(loose) > 0 {
-		groups = append(groups, prGroup{Name: "Not linked to a live task", Tasks: []prTaskGroup{{PRs: loose}}, Count: len(loose)})
+		l := list("loose", loose, "page")
+		groups = append(groups, prGroup{Name: "Not linked to a live task", Tasks: []prTaskGroup{{List: l}}, Count: len(l.Rows)})
 	}
-	all := r.URL.Query().Get("all") == "1"
-	older := 0
-	reviews := recentFirst(b.Reviews, all, &older, func(a prAttention) string { return a.CreatedAt })
-	attention := recentFirst(b.Attention, all, &older, func(a prAttention) string { return a.CreatedAt })
-	reviewed = recentFirst(reviewed, all, &older, func(p PullRequest) string { return p.CreatedAt })
-	var shown []prGroup
-	for _, g := range groups {
-		g.Count = 0
-		var tasks []prTaskGroup
-		for _, t := range g.Tasks {
-			if t.PRs = recentFirst(t.PRs, all, &older, func(p PullRequest) string { return p.CreatedAt }); len(t.PRs) > 0 {
-				tasks = append(tasks, t)
-				g.Count += len(t.PRs)
-			}
-		}
-		if g.Tasks = tasks; g.Count > 0 {
-			shown = append(shown, g)
-		}
-	}
-	s.render(w, r, "prs", pageData{"Title": "Pull requests", "Attention": attention, "Reviews": reviews, "Reviewed": reviewed, "Account": b.Account, "Groups": shown, "Open": len(open),
-		"All": all, "Older": older, "RecentDays": prRecentDays, "Sync": s.store.PRSyncStatus(), "board": b})
+	older := b.PROlder()
+	merged := s.recentlyMerged(ctx, rc, b.Set, all)
+	s.render(w, r, "prs", pageData{"Title": "Pull requests", "Reviews": attnList("reviews", b.Reviews, b.ReviewsOlder), "Attention": attnList("attention", b.Attention, b.AttentionOlder),
+		"Reviewed": list("reviewed", reviewed, "page"), "Account": b.Account, "Groups": groups, "Merged": merged.List, "MergedOlder": merged.Older, "Open": len(b.Open),
+		"All": all, "Older": older, "Window": b.Set.WindowLabel(), "Sync": s.store.PRSyncStatus(), "board": b})
 }
 
-// PRs opened longer ago than this are usually waiting on something else (a
-// discussion, another reviewer), so the PR page leaves them out until asked.
-const prRecentDays = 7
+type mergedPRs struct {
+	List  prList
+	Older int
+}
 
-// recentFirst is newest first by when the PR was opened; unless all, it drops
-// those opened more than prRecentDays ago and counts them in older.
-func recentFirst[T any](items []T, all bool, older *int, created func(T) string) []T {
-	cutoff := time.Now().AddDate(0, 0, -prRecentDays)
-	var out []T
-	for _, it := range items {
-		if t, err := time.Parse(time.RFC3339, created(it)); !all && err == nil && t.Before(cutoff) {
-			*older++
+// recentlyMerged are the PRs merged within the window (at most thirty days
+// back), newest first, and how many more the database holds.
+func (s *Server) recentlyMerged(ctx context.Context, rc *prRowCtx, set PRSettings, all bool) mergedPRs {
+	prs, _ := s.store.PRs(ctx, PRFilter{State: "merged"})
+	sort.SliceStable(prs, func(i, j int) bool { return prs[i].MergedAt > prs[j].MergedAt })
+	cutoff := time.Now().AddDate(0, 0, -mergedLookback(set)).UTC().Format(time.RFC3339)
+	limit := mergedShown
+	if all {
+		limit = mergedShownAll
+	}
+	var shown []PullRequest
+	for _, p := range prs {
+		if p.MergedAt == "" || (!all && p.MergedAt < cutoff) || len(shown) >= limit {
 			continue
 		}
-		out = append(out, it)
+		shown = append(shown, p)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return created(out[i]) > created(out[j]) })
-	return out
+	return mergedPRs{List: prList{Key: "merged", Rows: rc.rows(shown, "merged")}, Older: len(prs) - len(shown)}
 }

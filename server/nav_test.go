@@ -378,8 +378,11 @@ func TestReviewsWaitingShowOnNowThePRsPageAndThroughTheAPI(t *testing.T) {
 	if _, err := s.UpsertPRs(ctx, []PullRequest{pr(6, "someone", "success", 10*24*time.Hour, PRReviewer{Login: "me", Requested: true})}); err != nil {
 		t.Fatal(err)
 	}
-	if _, page = c.do("GET", "/prs", nil, nil); strings.Contains(page, "api#6") || !strings.Contains(page, "show 1 older") {
-		t.Errorf("a PR opened more than a week ago waits behind show older:\n%s", page)
+	if _, page = c.do("GET", "/prs", nil, nil); !inOrder(page, "id=\"reviews\"", "api#2", "api#1", "1 older · show", "api#6") || !strings.Contains(page, "show 1 older needing you") {
+		t.Errorf("a PR opened more than a week ago waits behind a line that shows it in place:\n%s", page)
+	}
+	if _, now3 := c.do("GET", "/", nil, nil); !strings.Contains(now3, "+1 older") || !strings.Contains(now3, "<b>3</b> PRs need attention") {
+		t.Errorf("Now's counter does not count it, and says one is left out")
 	}
 	if _, page = c.do("GET", "/prs?all=1", nil, nil); !inOrder(page, "Waiting for your review", "api#2", "api#1", "api#6") {
 		t.Errorf("all shows it, still newest first:\n%s", page)

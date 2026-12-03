@@ -285,7 +285,7 @@ func TestRepoCardsNestPRsUnderTheirBranch(t *testing.T) {
 		{Repo: "acme/api", Number: 1, HeadRef: "feat/x"}, {Repo: "acme/Api", Number: 2, HeadRef: "feat/old"},
 		{Repo: "acme/api", Number: 3, HeadRef: "someone-else"}, {Repo: "acme/other", Number: 4, HeadRef: "feat/x"},
 	}
-	cards, other := repoCards(task, branches, prs)
+	cards, other := repoCards(task, branches, plainRows(prs))
 	if len(cards) != 3 || cards[0].Repo != "API" || cards[2].Repo != "docs" {
 		t.Fatalf("cards: %+v", cards)
 	}

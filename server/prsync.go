@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -213,11 +215,12 @@ func (p *prSyncer) round(ctx context.Context) error {
 			extra = append(extra, r)
 		}
 	}
-	from := now.AddDate(0, 0, -p.cfg.Days).UTC().Format("2006-01-02")
-	prs, login, answered, err := p.fetch(ctx, []prSearch{
-		{"search PRs", "is:pr author:@me created:>=" + from},
-		{"search PRs asking for a review", "is:pr is:open user-review-requested:@me"},
-		{"search PRs reviewed", "is:pr reviewed-by:@me updated:>=" + from},
+	set := p.store.PRSettings(ctx)
+	from := now.AddDate(0, 0, -p.syncDays(set)).UTC().Format("2006-01-02")
+	prs, repos, login, answered, err := p.fetch(ctx, []prSearch{
+		{op: "search PRs", query: "is:pr author:@me created:>=" + from},
+		{op: "search PRs asking for a review", query: "is:pr is:open user-review-requested:@me"},
+		{op: "search PRs reviewed", query: "is:pr reviewed-by:@me updated:>=" + from},
 	}, extra)
 	if !answered {
 		return p.failed(err)
@@ -236,6 +239,10 @@ func (p *prSyncer) round(ctx context.Context) error {
 	if _, err := p.store.UpsertPRs(ctx, prs); err != nil {
 		return p.failed(err)
 	}
+	if err := p.store.UpsertPRRepos(ctx, repos); err != nil {
+		return p.failed(err)
+	}
+	mergedErr := p.fetchMerged(ctx, login, set)
 	if _, err := p.store.LinkPRsByBranch(ctx); err != nil {
 		return p.failed(err)
 	}
@@ -244,7 +251,7 @@ func (p *prSyncer) round(ctx context.Context) error {
 	}
 	deployErr := p.checkDeploys(ctx)
 	if err == nil {
-		err = deployErr
+		err = errors.Join(mergedErr, deployErr)
 	}
 	_ = p.store.SetToolAccount(ctx, "gh", login)
 	p.mu.Lock()
@@ -266,11 +273,15 @@ func (p *prSyncer) round(ctx context.Context) error {
 
 // The requests carry no time, so each one's is that of the newest request
 // event for its login among the last few; a team's request has no login.
-const ghPRFields = `number title url isDraft state createdAt updatedAt mergedAt headRefName baseRefName
-	author { login } repository { nameWithOwner } mergeCommit { oid } reviewDecision
-	commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+const ghPRFields = `number title url isDraft state createdAt updatedAt mergedAt headRefName baseRefName headRefOid
+	author { login } repository { nameWithOwner squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed autoMergeAllowed }
+	mergeCommit { oid } mergedBy { login } reviewDecision mergeable mergeStateStatus isInMergeQueue isMergeQueueEnabled
+	autoMergeRequest { enabledAt mergeMethod enabledBy { login } } mergeQueueEntry { position state enqueuedAt }
+	commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes {
+		__typename ... on CheckRun { name status conclusion detailsUrl databaseId } ... on StatusContext { context state targetUrl } } } } } } }
 	reviewRequests(first: 30) { nodes { requestedReviewer { ... on User { login } } } }
-	latestReviews(first: 30) { nodes { author { login } state submittedAt } }
+	assignees(first: 10) { nodes { login } }
+	latestReviews(first: 30) { nodes { author { login __typename } state submittedAt } }
 	timelineItems(last: 30, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }`
 
 // Aliased lookups per query: GitHub caps a query's cost, and a few dozen
@@ -307,6 +318,7 @@ func prQuery(search bool, extra []PRRef) string {
 
 type ghLogin struct {
 	Login string `json:"login"`
+	Type  string `json:"__typename"`
 }
 
 type ghPR struct {
@@ -324,17 +336,40 @@ type ghPR struct {
 		Login string `json:"login"`
 	} `json:"author"`
 	Repository struct {
-		NameWithOwner string `json:"nameWithOwner"`
+		NameWithOwner      string `json:"nameWithOwner"`
+		SquashMergeAllowed bool   `json:"squashMergeAllowed"`
+		MergeCommitAllowed bool   `json:"mergeCommitAllowed"`
+		RebaseMergeAllowed bool   `json:"rebaseMergeAllowed"`
+		AutoMergeAllowed   bool   `json:"autoMergeAllowed"`
 	} `json:"repository"`
 	MergeCommit *struct {
 		Oid string `json:"oid"`
 	} `json:"mergeCommit"`
+	HeadRefOid          string   `json:"headRefOid"`
+	MergedBy            *ghLogin `json:"mergedBy"`
+	Mergeable           string   `json:"mergeable"`
+	MergeStateStatus    string   `json:"mergeStateStatus"`
+	IsInMergeQueue      bool     `json:"isInMergeQueue"`
+	IsMergeQueueEnabled bool     `json:"isMergeQueueEnabled"`
+	AutoMergeRequest    *struct {
+		EnabledAt   string   `json:"enabledAt"`
+		MergeMethod string   `json:"mergeMethod"`
+		EnabledBy   *ghLogin `json:"enabledBy"`
+	} `json:"autoMergeRequest"`
+	MergeQueueEntry *struct {
+		Position   int    `json:"position"`
+		State      string `json:"state"`
+		EnqueuedAt string `json:"enqueuedAt"`
+	} `json:"mergeQueueEntry"`
 	ReviewDecision *string `json:"reviewDecision"`
 	ReviewRequests struct {
 		Nodes []struct {
 			RequestedReviewer *ghLogin `json:"requestedReviewer"`
 		} `json:"nodes"`
 	} `json:"reviewRequests"`
+	Assignees struct {
+		Nodes []ghLogin `json:"nodes"`
+	} `json:"assignees"`
 	LatestReviews struct {
 		Nodes []struct {
 			Author      *ghLogin `json:"author"`
@@ -352,11 +387,93 @@ type ghPR struct {
 		Nodes []struct {
 			Commit struct {
 				StatusCheckRollup *struct {
-					State string `json:"state"`
+					State    string `json:"state"`
+					Contexts struct {
+						Nodes []ghCheck `json:"nodes"`
+					} `json:"contexts"`
 				} `json:"statusCheckRollup"`
 			} `json:"commit"`
 		} `json:"nodes"`
 	} `json:"commits"`
+}
+
+// ghCheck is a check run or a commit status of the rollup.
+type ghCheck struct {
+	Type       string `json:"__typename"`
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	DetailsURL string `json:"detailsUrl"`
+	Context    string `json:"context"`
+	State      string `json:"state"`
+	TargetURL  string `json:"targetUrl"`
+}
+
+// maxFailingChecks keeps a PR with a broken pipeline from storing every job.
+const maxFailingChecks = 10
+
+// failing says whether the check failed or has not finished; ok is false for
+// one that passed, was skipped or is neutral.
+func (c ghCheck) failing() (PRCheck, bool) {
+	switch c.Type {
+	case "CheckRun":
+		out := PRCheck{Name: c.Name, URL: c.DetailsURL}
+		switch {
+		case c.Status != "COMPLETED":
+			out.State = "pending"
+		case slices.Contains([]string{"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "CANCELLED", "ACTION_REQUIRED"}, c.Conclusion):
+			out.State = "failure"
+		default:
+			return PRCheck{}, false
+		}
+		return out, out.Name != ""
+	case "StatusContext":
+		out := PRCheck{Name: c.Context, URL: c.TargetURL}
+		switch c.State {
+		case "FAILURE", "ERROR":
+			out.State = "failure"
+		case "PENDING", "EXPECTED":
+			out.State = "pending"
+		default:
+			return PRCheck{}, false
+		}
+		return out, out.Name != ""
+	}
+	return PRCheck{}, false
+}
+
+// failingChecks are the failing checks, then those still running, at most
+// maxFailingChecks.
+func failingChecks(cs []ghCheck) []PRCheck {
+	var fail, pending []PRCheck
+	for _, c := range cs {
+		if f, ok := c.failing(); ok {
+			if f.State == "failure" {
+				fail = append(fail, f)
+			} else {
+				pending = append(pending, f)
+			}
+		}
+	}
+	out := append(fail, pending...)
+	if len(out) > maxFailingChecks {
+		out = out[:maxFailingChecks]
+	}
+	return out
+}
+
+func lowerOneOf(v string, ok ...string) string {
+	v = strings.ToLower(v)
+	if slices.Contains(ok, v) {
+		return v
+	}
+	return "unknown"
+}
+
+// repoSettings are the merge methods the PR's repository allows.
+func (g ghPR) repoSettings() PRRepo {
+	r := g.Repository
+	return PRRepo{Repo: r.NameWithOwner, Squash: r.SquashMergeAllowed, Merge: r.MergeCommitAllowed, Rebase: r.RebaseMergeAllowed, AutoMerge: r.AutoMergeAllowed}
 }
 
 func (g ghPR) pullRequest() (PullRequest, bool) {
@@ -387,7 +504,39 @@ func (g ghPR) pullRequest() (PullRequest, bool) {
 		}
 	}
 	p.Reviewers = g.reviewers()
+	p.HeadOID, p.QueueRequired = g.HeadRefOid, g.IsMergeQueueEnabled
+	for _, a := range g.Assignees.Nodes {
+		if a.Login != "" {
+			p.Assignees = append(p.Assignees, a.Login)
+		}
+	}
+	if g.Mergeable != "" {
+		p.Mergeable = lowerOneOf(g.Mergeable, "mergeable", "conflicting", "unknown")
+	}
+	if g.MergeStateStatus != "" {
+		p.MergeState = lowerOneOf(g.MergeStateStatus, "clean", "blocked", "behind", "dirty", "unstable", "has_hooks", "draft", "unknown")
+	}
+	if g.MergedBy != nil {
+		p.MergedBy = g.MergedBy.Login
+	}
+	if a := g.AutoMergeRequest; a != nil {
+		p.AutoMerge = lowerOneOf(a.MergeMethod, "squash", "merge", "rebase")
+		if p.AutoMerge == "unknown" {
+			p.AutoMerge = "merge"
+		}
+		p.AutoMergeAt = a.EnabledAt
+		if a.EnabledBy != nil {
+			p.AutoMergeBy = a.EnabledBy.Login
+		}
+	}
+	if e := g.MergeQueueEntry; e != nil {
+		p.QueuePosition, p.QueueState, p.QueueAt = e.Position, strings.ToLower(e.State), e.EnqueuedAt
+	} else if g.IsInMergeQueue {
+		p.QueueState = "queued"
+	}
+	p.InQueue = p.QueueState != ""
 	if n := g.Commits.Nodes; len(n) > 0 && n[len(n)-1].Commit.StatusCheckRollup != nil {
+		p.FailingChecks = failingChecks(n[len(n)-1].Commit.StatusCheckRollup.Contexts.Nodes)
 		switch n[len(n)-1].Commit.StatusCheckRollup.State {
 		case "SUCCESS":
 			p.Checks = "success"
@@ -431,7 +580,7 @@ func (g ghPR) reviewers() []PRReviewer {
 		switch st := strings.ToLower(n.State); st {
 		case "approved", "changes_requested", "commented", "dismissed":
 			r := get(n.Author.Login)
-			r.State, r.ReviewedAt = st, n.SubmittedAt
+			r.State, r.ReviewedAt, r.Bot = st, n.SubmittedAt, n.Author.Type == "Bot"
 		}
 	}
 	out := make([]PRReviewer, 0, len(order))
@@ -500,12 +649,16 @@ func viewerLogin(data map[string]json.RawMessage) string {
 type prSearch struct {
 	// op names the call among the server's tool calls.
 	op, query string
+	// pages caps how many pages are read; 0 reads up to maxSearchPages.
+	pages int
 }
+
+const maxSearchPages = 20
 
 // fetch returns the PRs each search finds, one query per page, then those of
 // extra that no search found, by number; a PR several searches find is kept
 // once. answered is whether GitHub answered at all.
-func (p *prSyncer) fetch(ctx context.Context, searches []prSearch, extra []PRRef) (out []PullRequest, login string, answered bool, err error) {
+func (p *prSyncer) fetch(ctx context.Context, searches []prSearch, extra []PRRef) (out []PullRequest, repos []PRRepo, login string, answered bool, err error) {
 	var firstErr error
 	keep := func(err error) {
 		if firstErr == nil {
@@ -513,15 +666,24 @@ func (p *prSyncer) fetch(ctx context.Context, searches []prSearch, extra []PRRef
 		}
 	}
 	seen := map[string]bool{}
+	seenRepo := map[string]bool{}
 	add := func(g ghPR) {
 		if pr, ok := g.pullRequest(); ok && !seen[strings.ToLower(pr.Ref().String())] {
 			seen[strings.ToLower(pr.Ref().String())] = true
 			out = append(out, pr)
+			if k := strings.ToLower(pr.Repo); !seenRepo[k] {
+				seenRepo[k] = true
+				repos = append(repos, g.repoSettings())
+			}
 		}
 	}
 	for _, search := range searches {
 		cursor := ""
-		for page := 0; page < 20; page++ {
+		limit := search.pages
+		if limit == 0 {
+			limit = maxSearchPages
+		}
+		for page := 0; page < limit; page++ {
 			vars := []string{"q=" + search.query}
 			if cursor != "" {
 				vars = append(vars, "after="+cursor)
@@ -533,7 +695,7 @@ func (p *prSyncer) fetch(ctx context.Context, searches []prSearch, extra []PRRef
 			data, err := p.graphql(ctx, op, prQuery(true, nil), vars...)
 			if err != nil {
 				if data == nil {
-					return out, login, answered, err
+					return out, repos, login, answered, err
 				}
 				keep(err)
 			}
@@ -570,7 +732,7 @@ func (p *prSyncer) fetch(ctx context.Context, searches []prSearch, extra []PRRef
 		data, err := p.graphql(ctx, "look up "+plural(len(chunk), "linked or gated PR"), prQuery(false, chunk))
 		if err != nil {
 			if data == nil {
-				return out, login, answered, err
+				return out, repos, login, answered, err
 			}
 			keep(err)
 		}
@@ -583,16 +745,128 @@ func (p *prSyncer) fetch(ctx context.Context, searches []prSearch, extra []PRRef
 			}
 		}
 	}
-	return out, login, answered, firstErr
+	return out, repos, login, answered, firstErr
+}
+
+// maxSyncDays bounds how far back the account's own PRs are fetched when the
+// PR window is wider than IWORK_PR_SYNC_DAYS.
+const maxSyncDays = 90
+
+// syncDays is how many days of the account's own PRs a round fetches: the
+// window, when it is wider than the configured days.
+func (p *prSyncer) syncDays(set PRSettings) int {
+	return max(p.cfg.Days, min(set.WindowDays, maxSyncDays))
+}
+
+// mergedLookbackMax bounds the merged PRs searched for and listed, however
+// wide the window.
+const mergedLookbackMax = 30
+
+func mergedLookback(set PRSettings) int {
+	if set.WindowDays <= 0 || set.WindowDays > mergedLookbackMax {
+		return mergedLookbackMax
+	}
+	return set.WindowDays
+}
+
+// searchQueryMax is GitHub's limit on the length of a search query.
+const searchQueryMax = 256
+
+// mergedQueries are the searches for PRs merged since from in repos: as many
+// repo qualifiers to a query as its length allows.
+func mergedQueries(repos []string, from string) []string {
+	head := "is:pr is:merged merged:>=" + from
+	var out []string
+	cur := head
+	n := 0
+	for _, r := range repos {
+		if _, _, ok := splitRepo(r); !ok {
+			continue
+		}
+		part := " repo:" + r
+		if len(head)+len(part) > searchQueryMax {
+			continue
+		}
+		if len(cur)+len(part) > searchQueryMax {
+			out = append(out, cur)
+			cur, n = head, 0
+		}
+		cur += part
+		n++
+	}
+	if n > 0 {
+		out = append(out, cur)
+	}
+	return out
+}
+
+// mergedSearchPages caps what one merged search reads: a busy repo merges
+// more than the panel has any use for.
+const mergedSearchPages = 4
+
+// fetchMerged records the PRs merged in the window in the repos the operator
+// works in (where the account authored or reviewed a PR, or a task linked
+// one, in the last 30 days), so the PR page can say what is going in.
+func (p *prSyncer) fetchMerged(ctx context.Context, login string, set PRSettings) error {
+	now := p.store.now()
+	repos, err := p.store.operatorRepos(ctx, login, now.AddDate(0, 0, -30))
+	if err != nil || len(repos) == 0 {
+		return err
+	}
+	from := now.AddDate(0, 0, -mergedLookback(set)).UTC().Format("2006-01-02")
+	var searches []prSearch
+	for i, q := range mergedQueries(repos, from) {
+		searches = append(searches, prSearch{op: fmt.Sprintf("search merged PRs, group %d", i+1), query: q, pages: mergedSearchPages})
+	}
+	if len(searches) == 0 {
+		return nil
+	}
+	prs, found, _, answered, ferr := p.fetch(ctx, searches, nil)
+	if !answered {
+		return ferr
+	}
+	if _, err := p.store.UpsertPRs(ctx, prs); err != nil {
+		return err
+	}
+	if err := p.store.UpsertPRRepos(ctx, found); err != nil {
+		return err
+	}
+	return ferr
+}
+
+// refresh looks one PR up and records it: after an action on it, the page
+// shows what GitHub now says.
+func (p *prSyncer) refresh(ctx context.Context, r PRRef) (PullRequest, error) {
+	prs, repos, _, _, err := p.fetch(ctx, nil, []PRRef{r})
+	if len(prs) == 0 {
+		if err == nil {
+			err = fmt.Errorf("GitHub did not return %s", r)
+		}
+		return PullRequest{}, err
+	}
+	if _, uerr := p.store.UpsertPRs(ctx, prs); uerr != nil {
+		return PullRequest{}, uerr
+	}
+	if uerr := p.store.UpsertPRRepos(ctx, repos); uerr != nil {
+		return PullRequest{}, uerr
+	}
+	if prs[0].State == "merged" {
+		_, _ = p.store.OpenDueGates(ctx)
+	}
+	return p.store.PR(ctx, r)
 }
 
 const releasesPerRepo = 5
 
-// checkDeploys opens deploy gates whose PR has merged and whose merge commit
-// is in a published release: GitHub's compare of the commit with the release
-// tag says "ahead" or "identical" when the tag contains it.
+// checkDeploys finds the release that holds each merged PR a deploy gate waits
+// on and each one merged lately: GitHub's compare of the merge commit with a
+// release tag says "ahead" or "identical" when the tag contains it. The oldest
+// release published after the merge is asked first, since a release that holds
+// the commit is followed by newer ones that do. A gate opens when its PR is
+// released; the PR records which release (empty once a release newer than its
+// merge exists that does not hold it).
 func (p *prSyncer) checkDeploys(ctx context.Context) error {
-	waits, err := p.store.deployWaits(ctx)
+	waits, err := p.store.releaseWaits(ctx, p.store.now().AddDate(0, 0, -mergedLookbackMax))
 	if err != nil || len(waits) == 0 {
 		return err
 	}
@@ -631,15 +905,21 @@ func (p *prSyncer) checkDeploys(ctx context.Context) error {
 				Nodes []release `json:"nodes"`
 			} `json:"releases"`
 		}
-		if json.Unmarshal(data[alias[strings.ToLower(w.Repo)]], &rs) != nil {
+		if json.Unmarshal(data[alias[strings.ToLower(w.Repo)]], &rs) != nil || len(rs.Releases.Nodes) == 0 {
 			continue
 		}
+		var after []release
 		for _, rel := range rs.Releases.Nodes {
 			// Drafts and pre-releases are not what "deployed" means; a release
 			// published before the merge cannot hold it.
 			if rel.IsDraft || rel.IsPrerelease || rel.TagName == "" || rel.PublishedAt == "" || rel.PublishedAt < w.MergedAt {
 				continue
 			}
+			after = append(after, rel)
+		}
+		sort.SliceStable(after, func(i, j int) bool { return after[i].PublishedAt < after[j].PublishedAt })
+		found, asked := "", true
+		for _, rel := range after {
 			key := strings.ToLower(w.Repo) + " " + w.MergeCommit + " " + rel.TagName
 			if p.notReleased[key] {
 				continue
@@ -653,18 +933,30 @@ func (p *prSyncer) checkDeploys(ctx context.Context) error {
 				if qerr == nil {
 					qerr = err
 				}
+				asked = false
 				continue
 			}
 			switch strings.TrimSpace(string(out)) {
 			case "ahead", "identical":
-				if _, err := p.store.openDeployGates(ctx, w.Ref()); err != nil {
-					return err
-				}
+				found = rel.TagName
 			default:
 				p.notReleased[key] = true
 				continue
 			}
 			break
+		}
+		switch {
+		case found != "":
+			if err := p.store.SetReleasedIn(ctx, w.Ref(), found); err != nil {
+				return err
+			}
+			if _, err := p.store.openDeployGates(ctx, w.Ref()); err != nil {
+				return err
+			}
+		case asked:
+			if err := p.store.SetReleasedIn(ctx, w.Ref(), ""); err != nil {
+				return err
+			}
 		}
 	}
 	return qerr

@@ -441,6 +441,31 @@ it asked, checks and URL. Whose review is waiting is worked out against the `gh`
 account of the machine you ask on, so machines on different accounts each see
 their own.
 
+The panel lists every PR with one row wherever it appears: the PRs page, Now's
+inbox, a task's and a project's page. A row shows the state (draft, open,
+merged, closed), the checks (the failing ones by name on hover, the first
+linked), the review, "conflicts", "behind base", "in merge queue", "auto-merge
+on (squash)", the author, the task that links it and when it last moved. It
+says who is on it: the people asked to review, what people last said, the
+assignees, and a count of bot reviews with the list on hover. A PR whose base
+branch is the head of another open PR in its repo is "stacked on" it and sits
+under it; PRs in different repos of one task with the same branch name "pair"
+and sit together. The PRs page ends with Recently merged: what merged in the
+repos you work in, with who merged it and the release that holds it once the
+sync knows.
+
+Its buttons act as the `gh` account of the machine: merge (squash if the repo
+allows it, else a merge commit, else rebase), add to the merge queue,
+auto-merge on or off, update the branch, ready for review, re-run failed
+checks. Each asks first ("Squash and merge rent-api#4508?") and nothing is
+sent before the second click; only a PR GitHub calls clean is offered a merge,
+and `--admin` is never used. They are the operator's alone: the panel's, not an
+agent's. **Settings** (the last item of the sidebar) holds what every machine on
+the database shares: the PR window (PRs opened longer ago than this are left
+out of the PRs page, the sidebar badge, Now's counter and inbox, each behind an
+"older - show" line), how long an unreviewed PR waits before it needs attention,
+and which logins to treat as bots.
+
 ```bash
 iwork done t7dc4      # close a captured todo
 iwork drop t7dc4      # abandon one
@@ -1941,7 +1966,7 @@ overrides.
 | `IWORK_SERVER_TOKEN` | empty | Bearer token for the server; needed to serve anything beyond localhost. Not carried into the service `iwork server install` writes |
 | `IWORK_PR_SYNC` | `on` | The server syncs PRs from GitHub as whoever `gh` is logged in as on its machine (see [Pull requests](#pull-requests)). `off` stops it |
 | `IWORK_PR_SYNC_INTERVAL` | `90s` | How often it syncs: seconds, or a duration such as `5m`. At least 30s |
-| `IWORK_PR_SYNC_DAYS` | `10` | It syncs the PRs that account opened in this many recent days, plus every PR a live task links or a waiting todo names |
+| `IWORK_PR_SYNC_DAYS` | `10` | It syncs the PRs that account opened in this many recent days (more, up to 90, when the PR window in Settings is wider), plus every PR a live task links or a waiting todo names |
 | `IWORK_GH` | `gh` | The `gh` the server runs. These four reach the server when `iwork server start` starts it; one that runs as a service gets them from `iwork server install` |
 | `IWORK_CLAUDE` | `claude` on `PATH` | The Claude Code the assistant on the panel's Now page runs |
 | `IWORK_ASSISTANT_MODEL` | `claude-sonnet-5-5` | The model the assistant runs on by default (the picker in the assistant drawer chooses per turn) |
