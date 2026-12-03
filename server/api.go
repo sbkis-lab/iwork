@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -44,10 +45,13 @@ type Server struct {
 	EndStreams context.CancelFunc
 	assistant  *assistant
 	classifier *classifier
+
+	switchMu   sync.Mutex
+	switchSeen map[string]switchLast
 }
 
 func NewServer(store *Store, cfg ServeConfig) *Server {
-	s := &Server{store: store, config: cfg, mux: http.NewServeMux()}
+	s := &Server{store: store, config: cfg, mux: http.NewServeMux(), switchSeen: map[string]switchLast{}}
 	s.streams, s.EndStreams = context.WithCancel(context.Background())
 	if cfg.IworkBin != "" {
 		_ = store.RegisterTool(context.Background(), iworkTool(cfg))
@@ -1223,11 +1227,21 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			f.TaskID = sc.TaskID
 		}
 	}
+	started := time.Now()
 	hits, err := s.store.Search(r.Context(), q.Get("q"), f)
 	if err != nil {
 		fail(w, err, "search")
 		return
 	}
+	rec := s.searchRecord(r, "cli", strings.TrimSpace(q.Get("q")))
+	rec.Only, rec.ResultCount, rec.Top = f.Source, len(hits), logHits(hits)
+	switch {
+	case f.TaskID != "":
+		rec.Scope, rec.ScopeTaskID, rec.ScopeProjectID = "task", f.TaskID, f.ProjectID
+	case f.ProjectID != "":
+		rec.Scope, rec.ScopeProjectID = "project", f.ProjectID
+	}
+	s.logSearch(rec, time.Since(started))
 	if wantsJSON(r) {
 		writeJSON(w, map[string]any{"api_version": apiVersion, "hits": hits})
 		return

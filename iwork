@@ -6495,7 +6495,7 @@ server_request_once() {
   tmp="$(mktemp "${TMPDIR:-/tmp}/iwork-req.XXXXXX")" || { SERVER_BODY="could not create a temporary file"; return 1; }
 
   SERVER_STATUS="$(server_curl -sS -o "$tmp" -w '%{http_code}' --connect-timeout 2 --max-time "$SERVER_TIMEOUT" \
-    -D "$tmp.hdr" -X "$method" -H "X-Iwork-Api: $IWORK_API_VERSION" -H "X-Iwork-Session: ${HOOK_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}}" \
+    -D "$tmp.hdr" -X "$method" -H "X-Iwork-Api: $IWORK_API_VERSION" -H "X-Iwork-Session: ${HOOK_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}}" ${IWORK_ASSISTANT_THREAD:+-H "X-Iwork-Assistant-Thread: $IWORK_ASSISTANT_THREAD"} \
     "$@" "$IWORK_SERVER_URL$path" 2>"$tmp.err")" || rc=$?
   SERVER_CURL_RC="$rc"
   [[ "$SERVER_STATUS" =~ ^[0-9]{3}$ ]] || SERVER_STATUS="000"

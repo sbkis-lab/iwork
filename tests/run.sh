@@ -5967,6 +5967,21 @@ test_context_brief_report_docs_and_search() {
   assert_fails "a removed document is gone from view" iw_in "$SB_TASKS/feat-one" doc cat notes/plan.md
 }
 
+test_search_is_logged_and_the_assistant_is_told_apart() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" decided "trial starts at approval" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" search approval >/dev/null 2>&1
+  IWORK_ASSISTANT_THREAD=th1 iw_in "$SB_TASKS/feat-one" search approval --all >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" search zzznothing >/dev/null 2>&1 || true
+  local page
+  page="$(sbcurl -s "$SB_SERVER_URL/search/log")"
+  assert_contains "the log page lists the searches" "/search?q=approval" "$page"
+  assert_contains "and the one that found nothing" "/search?q=zzznothing" "$page"
+  assert_contains "the assistant's is told apart" "assistant, assistant" "$page"
+  assert_contains "and a terminal's is the operator's" 'operator <span class="muted small">cli' "$(sbcurl -s "$SB_SERVER_URL/search/log?actor=operator")"
+}
+
 test_a_task_outside_any_project_keeps_its_own_memory() {
   mk_repo backend
   iw feat/solo -r backend >/dev/null 2>&1

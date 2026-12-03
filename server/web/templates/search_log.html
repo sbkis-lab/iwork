@@ -1,0 +1,51 @@
+{{define "content"}}
+<div class="head page">
+  <h1>Search log <span class="count">{{.Total}}</span></h1>
+  <form method="get" class="filters">
+    <select name="range" aria-label="Range">{{range (list "24h" "7d" "30d")}}<option{{if eq2 . $.Filter.Range}} selected{{end}}>{{.}}</option>{{end}}</select>
+    <select name="source" aria-label="Source"><option value="">every source</option>{{range (list "cli" "assistant" "panel" "switch")}}<option{{if eq2 . $.Filter.Source}} selected{{end}}>{{.}}</option>{{end}}</select>
+    <select name="actor" aria-label="Who"><option value="">anyone</option>{{range (list "agent" "operator" "assistant")}}<option{{if eq2 . $.Filter.Actor}} selected{{end}}>{{.}}</option>{{end}}</select>
+    <select name="project" aria-label="Project"><option value="">every project</option>{{range .Projects}}<option value="{{.ID}}"{{if or (eq2 .ID $.ProjectRef) (eq2 .Name $.ProjectRef)}} selected{{end}}>{{.Name}}</option>{{end}}</select>
+    <input name="task" value="{{.TaskRef}}" placeholder="task" aria-label="Task">
+    <input name="q" value="{{.Filter.Text}}" placeholder="query contains" aria-label="Query contains">
+    <label class="small"><input type="checkbox" name="zero" value="1"{{if .Filter.Zero}} checked{{end}}> no results only</label>
+    <button class="mini">Filter</button>
+  </form>
+</div>
+<p class="muted small"><a href="/search">Search</a> · every search by an agent, the assistant or you, {{if .Days}}kept {{.Days}} days (Settings){{else}}<b>not recorded: the log is off in Settings</b>{{end}}. The summary follows the filters, not the page.</p>
+{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+
+{{with .Stats}}{{if .Total}}
+<section class="panel slog-stats">
+  <p class="slog-totals"><b>{{.Total}}</b> search{{if ne .Total 1}}es{{end}} · <b class="{{if .Zero}}err{{end}}">{{.Zero}}</b> with no results · <b>{{printf "%.1f" .AvgResults}}</b> results on average · <b>{{printf "%.0f" .AvgMS}}ms</b> on average</p>
+  <div class="slog-cols">
+    <div><h3>No results</h3>
+      {{if .ZeroQueries}}<ul>{{range .ZeroQueries}}<li><a href="?q={{query .Query}}&zero=1">{{.Query}}</a> <span class="muted">{{.Count}}x</span></li>{{end}}</ul>{{else}}<p class="muted small">none</p>{{end}}</div>
+    <div><h3>Repeated</h3>
+      {{if .Repeated}}<ul>{{range .Repeated}}<li><a href="?q={{query .Query}}">{{.Query}}</a> <span class="muted">{{.Count}}x, {{printf "%.1f" .AvgResults}} results</span></li>{{end}}</ul>{{else}}<p class="muted small">none</p>{{end}}</div>
+    <div><h3>Who searches</h3>
+      <ul>{{range .Who}}<li>{{if .TaskID}}<a href="/t/{{.TaskID}}">{{.Task}}</a>{{else if eq .Actor "operator"}}operator{{else if eq .Actor "assistant"}}assistant{{else}}{{with .Project}}{{.}} {{end}}{{.Role}}{{end}} <span class="muted">{{.Count}}{{if .Zero}}, <span class="err">{{.Zero}} empty</span>{{end}}</span></li>{{end}}</ul></div>
+    <div><h3>Refined within a minute</h3>
+      {{if .Refined}}<ul>{{range .Refined}}<li>{{.Query}}{{if not .FirstResults}} <span class="err">(0)</span>{{end}} &rarr; {{.Next}}{{if gt .Count 1}} <span class="muted">{{.Count}}x</span>{{end}}</li>{{end}}</ul>{{else}}<p class="muted small">none</p>{{end}}</div>
+  </div>
+</section>
+{{end}}{{end}}
+
+<section class="panel">
+{{if .Records}}
+<table class="grid slog">
+  <colgroup><col class="w-when"><col class="w-slog-who"><col><col class="w-n"><col class="w-slog-hits"><col class="w-n"></colgroup>
+  <thead><tr><th>When</th><th>Who</th><th>Query</th><th class="num">Results</th><th>Top hits</th><th class="num">Took</th></tr></thead>
+  <tbody>{{range .Records}}<tr>
+    <td class="muted" title="{{.At}}">{{ago .At}}</td>
+    <td class="wrap">{{if .TaskID}}<a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{else if .ProjectID}}<a href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{else}}{{.Actor}}{{end}} <span class="muted small">{{.Source}}{{with .Role}}, {{.}}{{end}}</span></td>
+    <td class="wrap"><a href="/search?q={{query .Query}}">{{.Query}}</a> <span class="muted small">{{if eq .Scope "task"}}in task {{if .ScopeTaskID}}<a href="/t/{{.ScopeTaskID}}">{{.ScopeTask}}</a>{{end}}{{else if eq .Scope "project"}}in project {{if .ScopeProjectID}}<a href="/p/{{.ScopeProjectID}}">{{.ScopeProject}}</a>{{end}}{{else}}everywhere{{end}}{{with .Only}}, {{.}} only{{end}}</span></td>
+    <td class="num{{if not .ResultCount}} err{{end}}">{{.ResultCount}}</td>
+    <td class="wrap small">{{range .Top}}<a class="slog-hit" href="{{.URL}}" title="{{.Kind}}: {{.Title}}">{{.Title}}</a>{{end}}</td>
+    <td class="num muted">{{millis .DurationMS}}</td>
+  </tr>{{end}}</tbody>
+</table>
+<p class="small slog-pager">{{if .Newer}}<a href="{{.Newer}}">&larr; newer</a>{{end}}{{if and .Newer .Older}} · {{end}}{{if .Older}}<a href="{{.Older}}">older &rarr;</a>{{end}}</p>
+{{else}}<p class="quiet-line">No searches in this range.</p>{{end}}
+</section>
+{{end}}

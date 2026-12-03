@@ -1,7 +1,7 @@
 {{define "content"}}
 <div class="head page">
   <h1>Tools <span class="count">{{len .AllTools}}</span></h1>
-  <span class="muted small">What {{if multi}}each machine's server{{else}}the server{{end}} runs behind the scenes, and how it went</span>
+  <span class="muted small">What {{if multi}}each machine's server{{else}}the server{{end}} runs behind the scenes, and how it went · <a href="/search/log">Search log</a></span>
 </div>
 <section class="panel">
 {{if .AllTools}}
