@@ -38,24 +38,24 @@
 {{define "prchip"}}<a class="prc pc-{{prTone .}}" href="{{prURL .}}" target="_blank" rel="noopener noreferrer" title="{{.Repo}}#{{.Number}}: {{.Summary}}{{with .Title}} · {{.}}{{end}}">{{repoShort .Repo}}#{{.Number}}{{if eq .State "merged"}} merged{{else if eq .State "closed"}} closed{{else if .Draft}} draft{{end}}{{if .WaitingForYou}} <span class="yr">your review</span>{{end}}</a>{{end}}
 
 {{define "prrow"}}<div class="prrow{{if .Under}} under{{end}}" data-row="prrow" id="prr-{{.DomID}}">
-  {{if .Under}}<span class="stk" aria-hidden="true">&#8627;</span>{{end}}{{template "prref" .PullRequest}}{{with .Why}} <span class="why w-{{$.Level}}"{{with $.Note}} title="{{.}}"{{end}}>{{.}}</span>{{end}} {{template "prstate" .PullRequest}}
-  <span class="prtitle" title="{{.Title}}">{{.Title}}</span>
-  {{if eq .State "merged"}}<span class="muted small prmerged">merged {{ago .MergedAt}}{{with .MergedBy}} by {{.}}{{end}}{{if .ReleaseKnown}}{{if .ReleasedIn}} · released in <b>{{.ReleasedIn}}</b>{{else}} · not released yet{{end}}{{end}}</span>{{end}}
-  {{with .Author}}<span class="muted small">by {{.}}</span>{{end}}{{if .HasTask}}<a class="chip" href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{end}}{{template "practive" .PullRequest}}
-  {{template "prpeople" .}}{{template "prrel" .}}{{template "practs" .}}
+  <div class="pr-head">{{if .Under}}<span class="stk" aria-hidden="true">&#8627;</span>{{end}}<a class="prtitle" href="{{.URL}}" target="_blank" rel="noopener noreferrer" title="{{.Title}}">{{.Title}}</a>{{template "practive" .PullRequest}}</div>
+  <div class="pr-meta small">{{template "prref" .PullRequest}}{{with .Why}} <span class="why w-{{$.Level}}"{{with $.Note}} title="{{.}}"{{end}}>{{.}}</span>{{end}} {{template "prstate" .PullRequest}}
+  {{if eq .State "merged"}}<span class="muted prmerged">merged {{ago .MergedAt}}{{with .MergedBy}} by {{.}}{{end}}{{if .ReleaseKnown}}{{if .ReleasedIn}} · released in <b>{{.ReleasedIn}}</b>{{else}} · not released yet{{end}}{{end}}</span>{{end}}
+  {{with .Author}}<span class="muted">by {{.}}</span>{{end}}{{if .HasTask}}<a class="chip" href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{end}}{{template "prpeople" .}}{{template "prrel" .}}</div>
+  {{template "practs" .}}
 </div>{{end}}
 
-{{define "prpeople"}}{{if or .Asked .Said .Bots .Assigned}}<div class="pr-line small muted">
+{{define "prpeople"}}{{if or .Asked .Said .Bots .Assigned}}<span class="pr-in muted">
   {{with .Asked}}<span title="Asked to review, not answered yet">waiting on {{$.AskedList}}</span>{{end}}
   {{range .Said}}<span class="rv rv-{{.State}}" title="{{.Login}}'s latest review, {{ago .When}}">{{.Login}} {{prVerdict .State}} {{ago .When}}</span>{{end}}
   {{with .Assigned}}<span title="Assigned">assigned to {{join . ", "}}</span>{{end}}
   {{if .Bots}}<span title="{{.BotTip}}">{{len .Bots}} bot review{{if ne (len .Bots) 1}}s{{end}}</span>{{end}}
-</div>{{end}}{{end}}
+</span>{{end}}{{end}}
 
-{{define "prrel"}}{{if or .Stacked .Pairs}}<div class="pr-line pr-rel small muted">
+{{define "prrel"}}{{if or .Stacked .Pairs}}<span class="pr-in pr-rel muted">
   {{with .Stacked}}<span>stacked on <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Label}}</a></span>{{end}}
   {{with .Pairs}}<span>pairs with {{range $i, $p := .}}{{if $i}}, {{end}}<a href="{{$p.URL}}" target="_blank" rel="noopener noreferrer">{{$p.Label}}</a>{{end}}</span>{{end}}
-</div>{{end}}{{end}}
+</span>{{end}}{{end}}
 
 {{/* Each action asks first: its button only opens the question, and the confirming button is the one that posts. */}}
 {{define "practs"}}{{if .Actions}}<div class="pr-acts">{{range .Actions}}<details class="pc" id="pc-{{$.DomID}}-{{.Key}}"{{if eq $.Open .Key}} open{{end}}><summary class="mini{{if .Quiet}} quiet{{end}}">{{.Label}}</summary><form method="post" action="/prs/{{$.Repo}}/{{$.Number}}/{{.Key}}" hx-post="/prs/{{$.Repo}}/{{$.Number}}/{{.Key}}" hx-target="closest .prrow" hx-swap="outerHTML"><input type="hidden" name="confirm" value="1"><input type="hidden" name="method" value="{{.Method}}"><input type="hidden" name="view" value="{{$.View}}"><span class="pc-q">{{.Ask}}</span> <button class="mini">{{.Confirm}}</button> <button type="button" class="mini quiet pc-cancel">cancel</button></form></details>{{end}}</div>{{end}}{{end}}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"net/url"
@@ -750,10 +751,10 @@ func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 		recent, older := windowSplit(newestFirst(prs, opened), days, opened)
 		return prList{Key: key, Rows: arrangeRows(rc.rows(recent, view)), Older: arrangeRows(rc.rows(older, view))}
 	}
-	attnList := func(key string, recent, older []prAttention) prList {
+	attnList := func(key string, recent, older []prAttention, by func(a prAttention) string) prList {
 		rows := func(as []prAttention) []prRow {
 			out := make([]prRow, len(as))
-			for i, a := range newestFirst(as, func(a prAttention) string { return a.CreatedAt }) {
+			for i, a := range newestFirst(as, by) {
 				out[i] = a.Row
 			}
 			return out
@@ -790,15 +791,25 @@ func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 	}
 	older := b.PROlder()
 	merged := s.recentlyMerged(ctx, rc, b.Set, all)
-	s.render(w, r, "prs", pageData{"Title": "Pull requests", "Reviews": attnList("reviews", b.Reviews, b.ReviewsOlder), "Attention": attnList("attention", b.Attention, b.AttentionOlder),
-		"Reviewed": list("reviewed", reviewed, "page"), "Account": b.Account, "Groups": groups, "Merged": merged.List, "MergedOlder": merged.Older, "Open": len(b.Open),
+	// A review request is read by what moved last: a new push or comment
+	// matters more than when it was opened.
+	active := func(a prAttention) string { return cmp.Or(a.UpdatedAt, a.CreatedAt) }
+	s.render(w, r, "prs", pageData{"Title": "Pull requests", "Reviews": attnList("reviews", b.Reviews, b.ReviewsOlder, active),
+		"Attention": attnList("attention", b.Attention, b.AttentionOlder, func(a prAttention) string { return a.CreatedAt }),
+		"Reviewed":  list("reviewed", reviewed, "page"), "Account": b.Account, "Groups": groups, "Merged": merged.List, "MergedOlder": merged.Older,
+		"Mine": merged.Mine, "Open": len(b.Open),
 		"All": all, "Older": older, "Window": b.Set.WindowLabel(), "Sync": s.store.PRSyncStatus(), "board": b})
 }
 
 type mergedPRs struct {
 	List  prList
 	Older int
+	// Mine are the last PRs the operator's gh account wrote that merged,
+	// whenever; List is everyone else's.
+	Mine []PullRequest
 }
+
+const mineShown = 10
 
 // recentlyMerged are the PRs merged within the window (at most thirty days
 // back), newest first, and how many more the database holds.
@@ -810,12 +821,23 @@ func (s *Server) recentlyMerged(ctx context.Context, rc *prRowCtx, set PRSetting
 	if all {
 		limit = mergedShownAll
 	}
-	var shown []PullRequest
+	var shown, mine []PullRequest
+	others := 0
 	for _, p := range prs {
-		if p.MergedAt == "" || (!all && p.MergedAt < cutoff) || len(shown) >= limit {
+		if p.MergedAt == "" {
+			continue
+		}
+		if rc.account != "" && strings.EqualFold(p.Author, rc.account) {
+			if len(mine) < mineShown {
+				mine = append(mine, p)
+			}
+			continue
+		}
+		others++
+		if (!all && p.MergedAt < cutoff) || len(shown) >= limit {
 			continue
 		}
 		shown = append(shown, p)
 	}
-	return mergedPRs{List: prList{Key: "merged", Rows: rc.rows(shown, "merged")}, Older: len(prs) - len(shown)}
+	return mergedPRs{List: prList{Key: "merged", Rows: rc.rows(shown, "merged")}, Older: others - len(shown), Mine: mine}
 }

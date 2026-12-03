@@ -21,14 +21,15 @@ type inboxItem struct {
 	Asked   askedRow
 	PR      prAttention
 	// Row is the PR as a row of the inbox.
-	Row    prRow
-	Todo   Todo
-	Tool   ToolStatus
-	Prop   proposalRow
-	Decide []Todo
-	Oldest string
-	Today  int
-	pinned bool
+	Row      prRow
+	Todo     Todo
+	Tool     ToolStatus
+	Prop     proposalRow
+	Decide   []Todo
+	Oldest   string
+	Today    int
+	pinned   bool
+	question bool
 }
 
 // askedRow is the open questions a session that is no longer running left.
@@ -139,10 +140,14 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 		if a.State != "waiting" && a.Attn != nil && len(a.Attn.Questions) > 0 {
 			since = a.Attn.Questions[0].CreatedAt
 		}
-		out = append(out, inboxItem{Kind: "agent", Chip: "waiting", Tone: "wait", Since: since, Agent: a, Summary: sum})
+		it := inboxItem{Kind: "agent", Chip: "waiting", Tone: "wait", Since: since, Agent: a, Summary: sum}
+		if a.Attn != nil && len(a.Attn.Questions) > 0 {
+			it.Chip, it.Tone, it.question = "question", "decide", true
+		}
+		out = append(out, it)
 	}
 	for _, g := range b.askedRows() {
-		out = append(out, inboxItem{Kind: "asked", Chip: "session ended", Tone: "wait", Since: g.Questions[0].CreatedAt, Asked: g})
+		out = append(out, inboxItem{Kind: "asked", Chip: "session ended", Tone: "wait", Since: g.Questions[0].CreatedAt, Asked: g, question: true})
 	}
 	for _, t := range b.Ready {
 		since := t.CreatedAt
@@ -169,6 +174,10 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].pinned != out[j].pinned {
 			return out[i].pinned
+		}
+		// An agent's question is what the operator can act on soonest.
+		if out[i].question != out[j].question {
+			return out[i].question
 		}
 		return out[i].Since < out[j].Since
 	})

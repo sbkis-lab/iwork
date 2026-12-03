@@ -161,7 +161,11 @@ func TestRecentlyMergedPRsAreSyncedFromTheReposWorkedInAndShowTheirRelease(t *te
 	}
 	_, page := c.do("GET", "/prs", nil, nil)
 	sec := page[strings.Index(page, `id="merged"`):]
-	if !inOrder(sec, "Recently merged", "api#51", "merged 20m ago by carol", "not released yet", "web#7", "merged 2h ago by bob", "api#50", "merged 3h ago by bob", "released in <b>v2.0.0</b>", "api#49") ||
+	minePart := page[strings.Index(page, `id="mine"`):strings.Index(page, `id="merged"`)]
+	if !strings.Contains(minePart, "web#7") || strings.Contains(sec, "web#7") {
+		t.Errorf("a PR the operator wrote is under Your merged PRs, not among the others':\n%s", minePart)
+	}
+	if !inOrder(sec, "Recently merged", "api#51", "merged 20m ago by carol", "not released yet", "api#50", "merged 3h ago by bob", "released in <b>v2.0.0</b>", "api#49") ||
 		strings.Count(sec, "by alice") != 2 || !strings.Contains(sec, "api#49") || !strings.Contains(sec, "merged 1d ago by erin") {
 		t.Fatalf("newest merged first, with who merged and what holds it:\n%s", sec)
 	}
