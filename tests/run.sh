@@ -988,6 +988,40 @@ test_assigned_todos_reach_the_task_and_come_back() {
     "$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
 }
 
+test_an_agent_takes_and_releases_todos() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  iw feat/two -r backend -p myproj >/dev/null 2>&1
+  local out id gated rc=0
+  id="$(iw_in "$SB_TASKS/feat-one" todo --fix "needs backoff" 2>&1 | sed -n 's/^Captured \(t[0-9a-f]*\) in .*/\1/p')"
+  gated="$(iw_in "$SB_TASKS/feat-one" todo --check --after 2999-01-01 "look again" 2>&1 | sed -n 's/^Captured \(t[0-9a-f]*\) in .*/\1/p')"
+  iw_in "$SB_TASKS/feat-one" queue "$id" >/dev/null 2>&1
+
+  out="$(iw_in "$SB_TASKS/feat-one" todo take "$id" "$gated" 2>&1)" || rc=$?
+  assert_eq "a refused todo fails the command" "1" "$rc"
+  assert_contains "the open one is taken" "Took $id for task 'feat-one'" "$out"
+  assert_contains "the gated one is refused" "Not taken: $gated is waiting on" "$out"
+  assert_contains "it leaves the queue, in progress" "($id) [fix] needs backoff — from myproj, feat-one — in progress (task feat-one)" \
+    "$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+  out="$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "the context lists it" "($id) needs backoff" "$(printf '%s\n' "$out" | sed -n '/Todos assigned to this task:/,/^$/p')"
+  assert_contains "with how to give it back" "'iwork todo release <id>'" "$out"
+
+  out="$(iw_in "$SB_TASKS/feat-two" todo take "$id" 2>&1)" || true
+  assert_contains "another live task's todo is refused" "Not taken: $id is in progress in task feat-one; --steal" "$out"
+  assert_contains "--steal takes it" "Took $id for task 'feat-two' (from task feat-one)" "$(iw_in "$SB_TASKS/feat-two" todo take --steal "$id" 2>&1)"
+  assert_fails "the task it left cannot release it" iw_in "$SB_TASKS/feat-one" todo release "$id"
+  assert_contains "release puts it back" "Released $id: it is back in the queue" "$(iw_in "$SB_TASKS/feat-two" todo release "$id" 2>&1)"
+  assert_contains "marked as back from the task" "($id) [fix] needs backoff — from myproj, feat-one — back from task feat-two" \
+    "$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+
+  out="$(iw_in "$SB" todo take "$id" 2>&1)" || true
+  assert_contains "outside a task it says where to run it" "works from inside a task folder" "$out"
+  assert_fails "--steal is take's" iw_in "$SB_TASKS/feat-two" todo release --steal "$id"
+  assert_fails "a todo id is checked" iw_in "$SB_TASKS/feat-two" todo take nope
+  assert_contains "its help" "back to the queue" "$(iw_in "$SB_TASKS/feat-two" todo take --help 2>&1)"
+}
+
 test_a_todo_needs_a_kind_and_can_be_sorted() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1

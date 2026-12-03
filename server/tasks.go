@@ -481,8 +481,8 @@ func (s *Store) requeueAssigned(ctx context.Context, tx *sql.Tx, taskID, now str
 	if len(scopes) == 0 {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE todos SET queued_at = ?, returned_from_task_id = assigned_task_id, assigned_task_id = NULL, assigned_at = NULL
-		WHERE assigned_task_id = ? AND status = 'open'`, now, taskID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE todos SET queued_at = ?, returned_from_task_id = assigned_task_id, assigned_task_id = NULL, assigned_at = NULL,
+		assigned_session = NULL WHERE assigned_task_id = ? AND status = 'open'`, now, taskID); err != nil {
 		return err
 	}
 	for _, sc := range scopes {

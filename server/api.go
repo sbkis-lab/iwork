@@ -179,6 +179,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/log/{id}/{action}", s.logAction)
 	m.HandleFunc("GET /api/todos", s.getTodos)
 	m.HandleFunc("POST /api/todos", s.postTodo)
+	m.HandleFunc("POST /api/todos/take", s.claimTodos(true))
+	m.HandleFunc("POST /api/todos/release", s.claimTodos(false))
 	m.HandleFunc("POST /api/todos/{handle}/{action}", s.todoAction)
 	m.HandleFunc("GET /api/queue", s.getQueue)
 	m.HandleFunc("GET /api/prs", s.listPRs)
@@ -925,6 +927,45 @@ func (s *Server) assignTodos(w http.ResponseWriter, r *http.Request) {
 		b.WriteString(d.Handle + "\n")
 	}
 	writeText(w, http.StatusOK, b.String())
+}
+
+// claimTodos takes todos for the task the request names, or releases them:
+// todo=<handle>, repeated; steal=1 takes one another live task holds. The text
+// answer is a line per todo: ok or refused, its handle, then a note or why.
+func (s *Server) claimTodos(take bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sc, _, _, ok := s.scope(w, r)
+		if !ok {
+			return
+		}
+		if sc.TaskID == "" {
+			writeText(w, http.StatusBadRequest, "a todo is taken or released by a task: name it with task=")
+			return
+		}
+		var res BulkResult
+		var err error
+		if take {
+			res, err = s.store.TakeTodos(r.Context(), sc.TaskID, sc.SessionID, r.Form["todo"], r.FormValue("steal") == "1")
+		} else {
+			res, err = s.store.ReleaseTodos(r.Context(), sc.TaskID, r.Form["todo"])
+		}
+		if err != nil {
+			fail(w, err, "task")
+			return
+		}
+		if wantsJSON(r) {
+			writeJSON(w, map[string]any{"api_version": apiVersion, "result": res})
+			return
+		}
+		var b strings.Builder
+		for _, d := range res.Done {
+			fmt.Fprintf(&b, "ok\t%s\t%s\n", d.Handle, d.Note)
+		}
+		for _, f := range res.Failed {
+			fmt.Fprintf(&b, "refused\t%s\t%s\n", f.Handle, f.Reason)
+		}
+		writeText(w, http.StatusOK, b.String())
+	}
 }
 
 // docScope reads a document address: within a project, tasks/<task>/<path>

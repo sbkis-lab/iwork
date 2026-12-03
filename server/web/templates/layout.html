@@ -109,7 +109,7 @@
   {{template "todoacts" .}}
 </li>{{end}}
 
-{{define "todobadges"}}{{if eq .Status "open"}}{{if .AssignedTaskID}}<a class="badge working" href="/t/{{.AssignedTaskID}}" title="Assigned {{.AssignedAt}}">in progress: {{.AssignedTaskName}}</a> {{else if .QueuedAt}}<span class="badge queued" title="Queued {{.QueuedAt}}">queued</span> {{end}}{{with .ReturnedFromTaskName}}<a class="badge back" href="/t/{{$.ReturnedFromTaskID}}" title="Its task closed with it still open">back from {{.}}</a> {{end}}{{end}}{{end}}
+{{define "todobadges"}}{{if eq .Status "open"}}{{if .AssignedTaskID}}<a class="badge working" href="/t/{{.AssignedTaskID}}" title="{{if .AssignedSession}}Taken by session {{short .AssignedSession}}{{else}}Assigned{{end}} {{.AssignedAt}}">in progress: {{.AssignedTaskName}} · {{if .AssignedSession}}taken{{else}}assigned{{end}} {{ago .AssignedAt}}</a> {{else if .QueuedAt}}<span class="badge queued" title="Queued {{.QueuedAt}}">queued</span> {{end}}{{with .ReturnedFromTaskName}}<a class="badge back" href="/t/{{$.ReturnedFromTaskID}}" title="Its task closed with it still open">back from {{.}}</a> {{end}}{{end}}{{end}}
 
 {{define "gatecls"}}{{if .Waiting}} gated{{else if .Ready}} ready{{end}}{{end}}
 

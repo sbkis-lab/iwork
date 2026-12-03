@@ -473,6 +473,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 	writePRsAndGates(t, s, sc)
 	writeTools(t, s)
 	writeBranches(t, s, tasks)
+	writeTaken(t, s, sc)
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -630,6 +631,20 @@ func writeBranches(t *testing.T, s *Store, tasks string) {
 	}
 	if _, err := s.LinkLoggedPRs(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// writeTaken fills what schema v7 added: a todo an agent's session took for
+// its task.
+func writeTaken(t *testing.T, s *Store, sc Scope) {
+	t.Helper()
+	ctx := context.Background()
+	d, err := s.AddTodo(ctx, sc, "taken by its agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.TakeTodos(ctx, sc.TaskID, sc.SessionID, []string{d.Handle}, false); err != nil || res.Applied != 1 {
+		t.Fatalf("take: %+v %v", res, err)
 	}
 }
 

@@ -102,8 +102,8 @@ func (d Todo) Waiting() bool { return d.Status == "open" && d.Gate != nil && d.G
 // Ready is an open todo whose gate has opened: a follow-up that can be done now.
 func (d Todo) Ready() bool { return d.Status == "open" && d.Gate != nil && d.Gate.OpenedAt != "" }
 
-func waitingError(d Todo) error {
-	return conflictf("%s is waiting on %s; it can be queued once that happens ('iwork gate open %s' opens it by hand)", d.Handle, d.Gate.Until(), d.Handle)
+func waitingError(d Todo, verb string) error {
+	return conflictf("%s is waiting on %s; it can be %s once that happens ('iwork gate open %s' opens it by hand)", d.Handle, d.Gate.Until(), verb, d.Handle)
 }
 
 var (

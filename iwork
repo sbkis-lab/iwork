@@ -159,6 +159,7 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
                   "<what needs doing>" [-p <project>]
        iwork todo kind <todo-id> <fix|improve|check|decide|unsorted>
        iwork todo gate <todo-id> "<condition>" | --clear
+       iwork todo take <todo-id>... [--steal] | release <todo-id>...
        iwork log [--decision|--shipped|--note] "<what>" [-p <project>]
        iwork decided [--replaces <d-id>] "<what and why>" [-p <project>]
        iwork revoke <d-id> [<reason>...] [-p <project>]
@@ -420,7 +421,8 @@ Subcommands:
   context        What this task and its project know, for an agent to start from
   search         Search the log, todos and documents (accent- and case-blind)
   doc            Documents kept with the project or the task
-  todo           Capture something that needs doing but not in this PR
+  todo           Capture something that needs doing but not in this PR; todo
+                 take / release: the todos this task is working on
   log            Append one entry to the log (--decision, --shipped, --note,
                  --checkpoint; default --note)
   decided        Shorthand for 'log --decision'; --replaces <d-id> records it in
@@ -2194,12 +2196,12 @@ _iwork() {
         elif [[ "$cmd" == "queue" ]]; then
           COMPREPLY=( $(compgen -W "-p --project -a --all" -- "$cur") )
         elif [[ "$cmd" == "todo" ]]; then
-          COMPREPLY=( $(compgen -W "-p --project --fix --improve --check --decide --after --clear" -- "$cur") )
+          COMPREPLY=( $(compgen -W "-p --project --fix --improve --check --decide --after --clear --steal" -- "$cur") )
         else
           COMPREPLY=( $(compgen -W "-p --project" -- "$cur") )
         fi
       elif [[ "$cmd" == "todo" ]] && (( COMP_CWORD == cmd_i + 1 )); then
-        COMPREPLY=( $(compgen -W "kind gate" -- "$cur") )
+        COMPREPLY=( $(compgen -W "kind gate take release" -- "$cur") )
       fi
       return 0
       ;;
@@ -2601,7 +2603,7 @@ _iwork() {
     todo)
       _values 'option' '-p[project to write to]' '--fix[something broken]' '--improve[works, could be better]' \
         '--check[look at or verify later]' '--decide[a question for the operator]' '--after[hold it back until a PR merges or deploys, or a date]' \
-        '--clear[with "todo gate <id>": remove its gate]'
+        '--clear[with "todo gate <id>": remove its gate]' '--steal[with "todo take": take it from the live task that has it]'
       return 0
       ;;
     done|drop|revoke|unqueue)
@@ -7654,6 +7656,10 @@ cmd_capture() {
     cmd_todo_gate "$@"
     return
   fi
+  if [[ "$verb" == "todo" && ( "${1:-}" == "take" || "${1:-}" == "release" ) ]]; then
+    cmd_todo_claim "$@"
+    return
+  fi
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -7915,6 +7921,72 @@ cmd_todo_gate() {
   else
     echo "$SERVER_BODY now waits on: $after (in $(scope_label))"
   fi
+}
+
+# The todos the task we stand in works on: taken, they leave the queue so no
+# other agent starts on them; released, they go back to it.
+cmd_todo_claim() {
+  local verb="$1"
+  local steal=""
+  local usage="usage: iwork todo take <todo-id>... [--steal] | iwork todo release <todo-id>..."
+  local ids=()
+  local form=()
+  local id=""
+  local state=""
+  local handle=""
+  local note=""
+  local refused=0
+
+  shift
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --steal)
+        [[ "$verb" == "take" ]] || die "--steal applies only to 'iwork todo take'"
+        steal=1
+        shift
+        ;;
+      -h|--help)
+        echo "$usage"
+        echo "  take: this task starts on them; they leave the queue, and one another live task has is refused unless --steal"
+        echo "  release: this task stops working on them; they go back to the queue. 'iwork done <id>' closes one instead"
+        return 0
+        ;;
+      -*) die "unknown option '$1'" ;;
+      *) ids+=("$1"); form+=("todo=$1"); shift ;;
+    esac
+  done
+  (( ${#ids[@]} > 0 )) || die "$usage"
+  for id in "${ids[@]}"; do
+    validate_todo_id "$id"
+  done
+  require_config
+  task_dir_from_cwd >/dev/null ||
+    die "iwork todo $verb works from inside a task folder: the todos are that task's to work on. Run it in the task's folder."
+  resolve_scope
+  scope_args
+  server_supports todo-take || die_server_predates "todo $verb"
+  server_post "/api/todos/$verb" ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "${form[@]}" ${steal:+"steal=1"} || die_server
+  while IFS=$'\t' read -r state handle note; do
+    case "$state" in
+      ok)
+        if [[ "$verb" == "take" ]]; then
+          echo "Took $handle for task '$RESOLVED_TASK'${note:+ ($note)}"
+        else
+          echo "Released $handle: it is back in the queue"
+        fi
+        ;;
+      refused)
+        refused=$((refused + 1))
+        [[ "$note" == "$handle "* ]] || note="$handle: $note"
+        if [[ "$verb" == "take" ]]; then
+          echo "Not taken: $note" >&2
+        else
+          echo "Not released: $note" >&2
+        fi
+        ;;
+    esac
+  done <<< "$SERVER_BODY"
+  (( refused == 0 ))
 }
 
 cmd_gate() {
@@ -8692,6 +8764,10 @@ Recording — each is one entry, safe while sibling tasks record too:
   iwork todo kind <todo-id> <kind>  sort or re-sort one (or unsorted)
   iwork todo gate <todo-id> "<condition>"
                                  give one a gate, or change it; --clear removes it
+  iwork todo take <todo-id>...   this task starts on them: they leave the queue
+                                 (--steal: from another live task that has one)
+  iwork todo release <todo-id>...
+                                 stop working on them; they go back to the queue
   iwork pr [<url>]               this task's PRs, or link one (iwork pr -h)
   iwork decided "<what you settled and why>"
   iwork decided --replaces <d-id> "<what you settle on instead>"

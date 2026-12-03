@@ -1255,7 +1255,15 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 	}
 	events, _ := s.store.TaskEvents(ctx, t.ID, "")
 	entries, _ := s.store.Log(ctx, LogFilter{TaskID: t.ID, Limit: 200, Status: "all"})
-	todos, _ := s.store.Todos(ctx, TodoFilter{TaskID: t.ID})
+	inProgress, _ := s.store.Todos(ctx, TodoFilter{AssignedTaskID: t.ID, Status: "open", Asc: true})
+	var todos []Todo
+	if raised, err := s.store.Todos(ctx, TodoFilter{TaskID: t.ID}); err == nil {
+		for _, d := range raised {
+			if d.Status != "open" || d.AssignedTaskID != t.ID {
+				todos = append(todos, d)
+			}
+		}
+	}
 	docs, _ := s.store.Docs(ctx, DocFilter{ProjectID: t.ProjectID, TaskID: t.ID})
 	sessions, _ := s.liveSessions(ctx, SessionFilter{TaskID: t.ID})
 	var tiles []tile
@@ -1294,7 +1302,7 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 	strip, more := siblingStrip(siblings, siblingsShown)
 	s.render(w, r, "task", pageData{
 		"Title": t.Name, "Project": t.ProjectID, "T": t, "Here": "/t/" + t.ID, "board": b, "Next": nextFrom(b, "/t/"+t.ID),
-		"Siblings": strip, "SibMore": more, "AllSiblings": siblings, "Events": events, "Repos": repos, "OtherPRs": otherPRs, "Log": entries, "Todos": todos, "Docs": docs,
+		"Siblings": strip, "SibMore": more, "AllSiblings": siblings, "Events": events, "Repos": repos, "OtherPRs": otherPRs, "Log": entries, "Todos": todos, "InProgress": inProgress, "TodoCount": len(todos) + len(inProgress), "Docs": docs,
 		"Sessions": sessions, "Tiles": tiles, "Agents": agents, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body),
 		"MemorySlug": slug, "MemoryFiles": files,
 	})

@@ -52,6 +52,7 @@ may be the start of one, and case and accents are ignored.
 | Something needs doing, but not in this change | `iwork todo --fix\|--improve\|--check\|--decide "..."`, then move on |
 | A follow-up that waits on a PR or a date | `iwork todo --check --after "<repo>#<N> deploys" "..."` |
 | You opened a PR some other way than `gh pr create` here | `iwork pr <url>` |
+| You start working on a todo | `iwork todo take <id>`, so no other agent starts on it; `iwork todo release <id>` if you stop. `iwork done <id>` closes it |
 | A todo is done, or no longer wanted | `iwork done <id>` / `iwork drop <id>` |
 | A decision no longer holds | `iwork decided --replaces d12 "..."`, or `iwork revoke d12 "why"` |
 | You shipped something a PR URL does not explain | `iwork log --shipped "..."` |
@@ -96,9 +97,9 @@ itself, as is one `gh pr create` opens here.
 Decisions carry an id in `iwork context` (`d12`). Replacing or revoking one
 keeps it, struck through, and stops agents being shown it; the context lists
 what was revised in the last week. Todos under **Todos assigned to this task**
-were given to you from the work queue: close each with `iwork done <id>` when it
-is finished, or `iwork drop <id>`. Any that are still open when the task closes
-go back to the queue.
+are the ones this task holds, from the work queue or taken: close each with `iwork done <id>` when it
+is finished, `iwork drop <id>`, or `iwork todo release <id>` if you stop working
+on it. Any that are still open when the task closes go back to the queue.
 
 A document is replaced whole and the server keeps the earlier version, so do
 not use one for something several agents add to; that is what the log is for.

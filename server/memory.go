@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -53,6 +55,7 @@ type Todo struct {
 	AssignedTaskID       string `json:"assigned_task_id"`
 	AssignedTaskName     string `json:"assigned_task"`
 	AssignedAt           string `json:"assigned_at"`
+	AssignedSession      string `json:"assigned_session"` // the session that took it; empty when the operator assigned it
 	ReturnedFromTaskID   string `json:"returned_from_task_id"`
 	ReturnedFromTaskName string `json:"returned_from_task"`
 	// fix, improve, check or decide; empty is unsorted.
@@ -361,7 +364,7 @@ func (s *Store) CreateTodo(ctx context.Context, sc Scope, n NewTodo) (Todo, erro
 const todoSelect = `SELECT d.id, d.handle, coalesce(d.project_id, ''), coalesce(p.name, ''), coalesce(d.task_id, ''), coalesce(t.name, ''),
 	coalesce(sv.name, ''), d.text, d.status, coalesce(old.handle, ''), d.created_at, coalesce(d.closed_at, ''), coalesce(ct.name, ''),
 	coalesce(d.queued_at, ''), coalesce(d.assigned_task_id, ''), coalesce(ast.name, ''), coalesce(d.assigned_at, ''),
-	coalesce(d.returned_from_task_id, ''), coalesce(rft.name, ''), coalesce(d.kind, ''), coalesce(d.gate_kind, ''), coalesce(d.gate_repo, ''),
+	coalesce(d.assigned_session, ''), coalesce(d.returned_from_task_id, ''), coalesce(rft.name, ''), coalesce(d.kind, ''), coalesce(d.gate_kind, ''), coalesce(d.gate_repo, ''),
 	coalesce(d.gate_number, 0), coalesce(d.gate_date, ''), coalesce(d.gate_text, ''), coalesce(d.gate_opened_at, ''), coalesce(d.gate_opened_by, '')
 	FROM todos d LEFT JOIN projects p ON p.id = d.project_id LEFT JOIN tasks t ON t.id = d.task_id
 	LEFT JOIN servers sv ON sv.id = d.server_id LEFT JOIN todos old ON old.id = d.supersedes
@@ -380,7 +383,7 @@ func (s *Store) queryTodos(ctx context.Context, where string, args ...any) ([]To
 		var g TodoGate
 		if err := rows.Scan(&d.ID, &d.Handle, &d.ProjectID, &d.ProjectName, &d.TaskID, &d.TaskName, &d.ServerName, &d.Text, &d.Status,
 			&d.Supersedes, &d.CreatedAt, &d.ClosedAt, &d.ClosedBy, &d.QueuedAt, &d.AssignedTaskID, &d.AssignedTaskName, &d.AssignedAt,
-			&d.ReturnedFromTaskID, &d.ReturnedFromTaskName, &d.Kind, &g.Kind, &g.Repo, &g.Number, &g.Date, &g.Text, &g.OpenedAt, &g.OpenedBy); err != nil {
+			&d.AssignedSession, &d.ReturnedFromTaskID, &d.ReturnedFromTaskName, &d.Kind, &g.Kind, &g.Repo, &g.Number, &g.Date, &g.Text, &g.OpenedAt, &g.OpenedBy); err != nil {
 			return nil, err
 		}
 		if g.Kind != "" {
@@ -543,8 +546,8 @@ func (s *Store) setStatusTx(ctx context.Context, tx *sql.Tx, target Todo, status
 	// would have had it been open when the task closed.
 	q, args := `UPDATE todos SET queued_at = NULL, returned_from_task_id = NULL WHERE id = ?`, []any{target.ID}
 	if status == "open" {
-		q, args = `UPDATE todos SET queued_at = ?, returned_from_task_id = assigned_task_id, assigned_task_id = NULL, assigned_at = NULL
-			WHERE id = ? AND assigned_task_id IN (SELECT id FROM tasks WHERE status = 'closed')`, []any{s.at(), target.ID}
+		q, args = `UPDATE todos SET queued_at = ?, returned_from_task_id = assigned_task_id, assigned_task_id = NULL, assigned_at = NULL,
+			assigned_session = NULL WHERE id = ? AND assigned_task_id IN (SELECT id FROM tasks WHERE status = 'closed')`, []any{s.at(), target.ID}
 	}
 	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 		return err
@@ -594,7 +597,7 @@ func queueCheck(t Todo, queued bool) (skip bool, err error) {
 	case t.Status != "open":
 		return true, nil
 	case queued && t.Waiting():
-		return false, waitingError(t)
+		return false, waitingError(t, "queued")
 	}
 	return false, nil
 }
@@ -604,11 +607,13 @@ func (s *Store) setQueuedTx(ctx context.Context, tx *sql.Tx, t Todo, queued bool
 	var args []any
 	switch {
 	case queued && t.AssignedTaskID != "":
-		q, args = `UPDATE todos SET queued_at = ?, returned_from_task_id = assigned_task_id, assigned_task_id = NULL, assigned_at = NULL WHERE id = ?`, []any{s.at(), t.ID}
+		q, args = `UPDATE todos SET queued_at = ?, returned_from_task_id = assigned_task_id, assigned_task_id = NULL, assigned_at = NULL,
+			assigned_session = NULL WHERE id = ?`, []any{s.at(), t.ID}
 	case queued:
 		q, args = `UPDATE todos SET queued_at = coalesce(queued_at, ?) WHERE id = ?`, []any{s.at(), t.ID}
 	default:
-		q, args = `UPDATE todos SET queued_at = NULL, assigned_task_id = NULL, assigned_at = NULL, returned_from_task_id = NULL WHERE id = ?`, []any{t.ID}
+		q, args = `UPDATE todos SET queued_at = NULL, assigned_task_id = NULL, assigned_at = NULL, assigned_session = NULL,
+			returned_from_task_id = NULL WHERE id = ?`, []any{t.ID}
 	}
 	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 		return err
@@ -646,7 +651,7 @@ func (s *Store) Queue(ctx context.Context, f QueueFilter) ([]Todo, error) {
 // AssignTodos gives open todos to a live task to work through. They leave the
 // queue, and go back to it if the task closes with them still open.
 func (s *Store) AssignTodos(ctx context.Context, taskID string, ids []int64) ([]Todo, error) {
-	if len(ids) == 0 {
+	if ids = uniqueIDs(ids); len(ids) == 0 {
 		return nil, invalidf("name the todos to assign")
 	}
 	task, err := s.openTask(ctx, taskID)
@@ -659,26 +664,15 @@ func (s *Store) AssignTodos(ctx context.Context, taskID string, ids []int64) ([]
 		if err != nil {
 			return nil, err
 		}
-		if d.Status != "open" {
-			return nil, invalidf("%s is %s; only open todos can be assigned", d.Handle, d.Status)
-		}
-		if d.Waiting() {
-			return nil, waitingError(d)
+		if err := assignCheck(d, "assigned"); err != nil {
+			return nil, err
 		}
 		todos = append(todos, d)
 	}
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		now := s.at()
 		for _, d := range todos {
-			res, err := tx.ExecContext(ctx, `UPDATE todos SET assigned_task_id = ?, assigned_at = ?, queued_at = NULL, returned_from_task_id = NULL
-				WHERE id = ? AND status = 'open'`, task.ID, now, d.ID)
-			if err != nil {
-				return err
-			}
-			if n, _ := res.RowsAffected(); n == 0 {
-				return conflictf("%s was closed meanwhile", d.Handle)
-			}
-			if err := s.change(ctx, tx, "todo", d.ProjectID, d.TaskID); err != nil {
+			if err := s.assignTx(ctx, tx, task, d, "", now); err != nil {
 				return err
 			}
 		}
@@ -696,4 +690,151 @@ func (s *Store) AssignTodos(ctx context.Context, taskID string, ids []int64) ([]
 		out = append(out, d)
 	}
 	return out, nil
+}
+
+func assignCheck(d Todo, verb string) error {
+	if d.Status != "open" {
+		return invalidf("%s is %s; only open todos can be %s", d.Handle, d.Status, verb)
+	}
+	if d.Waiting() {
+		return waitingError(d, verb)
+	}
+	return nil
+}
+
+// assignTx gives d to task. It matches only while d is open and held by
+// whoever held it when it was read, so a check made on that read still holds.
+func (s *Store) assignTx(ctx context.Context, tx *sql.Tx, task Task, d Todo, sessionID, now string) error {
+	res, err := tx.ExecContext(ctx, `UPDATE todos SET assigned_task_id = ?, assigned_at = ?, assigned_session = ?, queued_at = NULL, returned_from_task_id = NULL
+		WHERE id = ? AND status = 'open' AND coalesce(assigned_task_id, '') = ?`, task.ID, now, nullable(sessionID), d.ID, d.AssignedTaskID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return conflictf("%s was closed or taken meanwhile", d.Handle)
+	}
+	return s.change(ctx, tx, "todo", d.ProjectID, d.TaskID)
+}
+
+// TakeTodos is an agent taking todos for the task it works in, as if the
+// operator had assigned them, so no other agent starts on them. One another
+// live task holds is refused unless steal. Each todo is reported on its own;
+// one that is refused does not stop the others.
+func (s *Store) TakeTodos(ctx context.Context, taskID, sessionID string, refs []string, steal bool) (BulkResult, error) {
+	task, todos, res, err := s.claimTargets(ctx, taskID, refs)
+	if err != nil {
+		return BulkResult{}, err
+	}
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		now := s.at()
+		for _, d := range todos {
+			if err := assignCheck(d, "taken"); err != nil {
+				res.fail(d.ID, d.Handle, err)
+				continue
+			}
+			note := ""
+			switch d.AssignedTaskID {
+			case "":
+			case task.ID:
+				res.done(d, "already this task's")
+				continue
+			default:
+				var status string
+				if err := tx.QueryRowContext(ctx, `SELECT status FROM tasks WHERE id = ?`, d.AssignedTaskID).Scan(&status); err != nil {
+					return err
+				}
+				if status != "closed" {
+					if !steal {
+						res.fail(d.ID, d.Handle, conflictf("%s is in progress in task %s; --steal takes it from there", d.Handle, d.AssignedTaskName))
+						continue
+					}
+					note = "from task " + d.AssignedTaskName
+				}
+			}
+			if err := s.assignTx(ctx, tx, task, d, sessionID, now); errors.Is(err, ErrConflict) {
+				res.fail(d.ID, d.Handle, err)
+				continue
+			} else if err != nil {
+				return err
+			}
+			res.done(d, note)
+		}
+		if res.Applied == 0 {
+			return nil
+		}
+		return s.change(ctx, tx, "task", task.ProjectID, task.ID)
+	})
+	if err != nil {
+		return BulkResult{}, err
+	}
+	res.summarize("taken")
+	return res, nil
+}
+
+// ReleaseTodos hands todos a task holds back to the work queue, noting the
+// task they come back from, as closing the task would.
+func (s *Store) ReleaseTodos(ctx context.Context, taskID string, refs []string) (BulkResult, error) {
+	task, todos, res, err := s.claimTargets(ctx, taskID, refs)
+	if err != nil {
+		return BulkResult{}, err
+	}
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		for _, d := range todos {
+			switch {
+			case d.AssignedTaskID != task.ID:
+				res.fail(d.ID, d.Handle, invalidf("%s is not this task's to release", d.Handle))
+			case d.Status != "open":
+				res.fail(d.ID, d.Handle, invalidf("%s is %s", d.Handle, d.Status))
+			default:
+				if err := s.setQueuedTx(ctx, tx, d, true); err != nil {
+					return err
+				}
+				res.done(d, "")
+			}
+		}
+		if res.Applied == 0 {
+			return nil
+		}
+		return s.change(ctx, tx, "task", task.ProjectID, task.ID)
+	})
+	if err != nil {
+		return BulkResult{}, err
+	}
+	res.summarize("released")
+	return res, nil
+}
+
+// claimTargets finds the todos an agent names for its task, where its own
+// handles reach (see todoLookupWhere); a handle that finds none, or several,
+// is a failure of its own.
+func (s *Store) claimTargets(ctx context.Context, taskID string, refs []string) (Task, []Todo, BulkResult, error) {
+	res := BulkResult{Failed: []BulkFailure{}}
+	if len(refs) == 0 {
+		return Task{}, nil, res, invalidf("name the todos")
+	}
+	task, err := s.openTask(ctx, taskID)
+	if err != nil {
+		return Task{}, nil, res, err
+	}
+	sc := Scope{ProjectID: task.ProjectID, TaskID: task.ID}
+	seen := map[int64]bool{}
+	var todos []Todo
+	for _, ref := range refs {
+		d, err := s.ResolveTodo(ctx, sc, ref, 0)
+		var amb *AmbiguousError
+		switch {
+		case errors.As(err, &amb):
+			res.fail(0, ref, fmt.Errorf("it matches %d todos; give more of its id", len(amb.Todos)))
+		case errors.Is(err, ErrNotFound):
+			res.fail(0, ref, fmt.Errorf("no such todo in %s", task.Name))
+		case errors.Is(err, ErrInvalid):
+			res.fail(0, ref, err)
+		case err != nil:
+			return Task{}, nil, res, err
+		case !seen[d.ID]:
+			seen[d.ID] = true
+			todos = append(todos, d)
+		}
+	}
+	return task, todos, res, nil
 }

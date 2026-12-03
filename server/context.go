@@ -101,7 +101,8 @@ func (s *Store) TaskContext(ctx context.Context, taskID string, logLines int) (s
 		for _, d := range assigned {
 			fmt.Fprintf(&b, "  (%s) %s — from %s\n", d.Handle, d.Text, todoOrigin(d))
 		}
-		b.WriteString("  Close each with 'iwork done <id>' when it is finished, or 'iwork drop <id>' if it is not wanted.\n")
+		b.WriteString("  Close each with 'iwork done <id>' when it is finished, or 'iwork drop <id>' if it is not wanted;\n")
+		b.WriteString("  'iwork todo release <id>' puts one you stop working on back in the queue.\n")
 	}
 
 	prs, err := s.TaskPRs(ctx, t.ID)

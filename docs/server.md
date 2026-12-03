@@ -97,8 +97,10 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   revoked or replaced in the last 7 days, so an agent sees that the ground has
   shifted. Nothing is pushed into a live session.
 - **The queue.** Any open todo can be queued. Open todos can be assigned to a
-  live task, whose context lists them. When the task closes, those still open
-  go back to the queue, marked as back from that task.
+  live task, whose context lists them, or taken by its agent
+  (`iwork todo take`, which records the session; one another live task holds
+  only with `--steal`). `iwork todo release`, or the task closing, puts those
+  still open back in the queue, marked as back from that task.
 
 ## Pull requests and todo gates
 
@@ -349,6 +351,7 @@ writes.
 | `GET /api/prs/sync` | the PR sync: on or off and why, the `gh` account, last success, last error |
 | `GET /api/queue` | the work queue, oldest first: every project's, or the scope's; `assigned=1` adds the todos tasks are working on |
 | `POST /api/tasks/{ref}/todos` `todo=<id or handle>`... | assign open todos to a live task; they return to the queue if it closes with them open |
+| `POST /api/todos/{take\|release}` `task todo=<handle>... steal=1` | the task takes todos (the session in `X-Iwork-Session` is recorded), or puts them back in the queue. A shut gate, or another live task holding one without `steal`, refuses that todo; the rest go through. A line per todo: `ok` or `refused`, its handle, a note or the reason; JSON `result` has `done` and `failed`. Advertised as `todo-take` in `X-Iwork-Features` |
 | `GET /api/docs`, `GET`, `PUT`, `DELETE /api/doc?path=` | documents; `tasks/<task>/…` addresses a task's own within a project. `PUT` takes the document as the raw body, `kind=` optional; a form body gets 415 |
 | `GET /api/context` | what an agent starts from |
 | `GET /api/search?q=` | full text; `only_task`, `all`, `source` |

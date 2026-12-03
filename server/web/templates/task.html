@@ -26,7 +26,10 @@
       <ul class="rows">{{range .Log}}{{template "logline" .}}{{else}}<li class="quiet-line">Nothing recorded yet.</li>{{end}}</ul>
     </section>
     <section class="panel">
-      <div class="head"><h2>{{template "selall" "todo"}}Todos it raised <span class="count">{{len .Todos}}</span></h2></div>
+      <div class="head"><h2>{{template "selall" "todo"}}{{if .InProgress}}Todos{{else}}Todos it raised{{end}} <span class="count">{{.TodoCount}}</span></h2></div>
+      {{with .InProgress}}<h3>In progress</h3>
+      <ul class="rows">{{range .}}{{template "todo" .}}{{end}}</ul>
+      <h3>It raised</h3>{{end}}
       <ul class="rows">{{range .Todos}}{{template "todo-here" .}}{{else}}<li class="quiet-line">None.</li>{{end}}</ul>
     </section>
   </div>

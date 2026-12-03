@@ -16,14 +16,28 @@ type BulkFailure struct {
 	Reason string `json:"reason"`
 }
 
+// BulkDone is an item the action applied to, for the actions that report
+// each one.
+type BulkDone struct {
+	ID     int64  `json:"id"`
+	Handle string `json:"handle"`
+	Note   string `json:"note,omitempty"`
+}
+
 type BulkResult struct {
 	Applied int           `json:"applied"`
+	Done    []BulkDone    `json:"done,omitempty"`
 	Failed  []BulkFailure `json:"failed"`
 	Summary string        `json:"summary"`
 }
 
 func (r *BulkResult) fail(id int64, handle string, err error) {
 	r.Failed = append(r.Failed, BulkFailure{ID: id, Handle: handle, Reason: storeMessage(err)})
+}
+
+func (r *BulkResult) done(d Todo, note string) {
+	r.Applied++
+	r.Done = append(r.Done, BulkDone{ID: d.ID, Handle: d.Handle, Note: note})
 }
 
 // summarize words the outcome for the operator: what went through, then up to
