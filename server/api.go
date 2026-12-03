@@ -205,6 +205,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/search", s.search)
 
 	m.HandleFunc("GET /api/sessions", s.listSessions)
+	m.HandleFunc("GET /api/sessions/tail", s.getSessionTail)
 	m.HandleFunc("POST /api/sessions", s.startSession)
 	m.HandleFunc("POST /api/sessions/{id}/{action}", s.sessionAction)
 
