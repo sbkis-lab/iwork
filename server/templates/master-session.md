@@ -40,5 +40,7 @@ with 'iwork project agents --json' on the tmux pane, then SendMessage the
 name, then check it flipped to working. For a task with no session, start
 one: iwork --detach -m "<what to do>" claude <task>
 
-Write notes, plans and handoffs with iwork, never as files here: a file in
-this folder is not part of the project, and no task or other machine sees it.
+Everything you need is in iwork, by id: 'iwork context', 'iwork doc cat <path>',
+'iwork brief <task>', 'iwork session tail <task>'. Write notes, plans and
+handoffs with iwork, never as files here: a file in this folder is not part of
+the project, and no task, agent or other machine sees it.

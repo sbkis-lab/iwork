@@ -493,6 +493,7 @@ func (s *Server) startAction(ctx context.Context, a AssistantAction) error {
 			return invalidf("starting tasks is off on this server; run the command on the card")
 		}
 		req := a.Task.request()
+		req.By = "assistant"
 		if req.Project != "" {
 			if p, err := s.store.ResolveProject(ctx, req.Project); err == nil {
 				req.Project = p.Name
@@ -537,15 +538,10 @@ func (s *Server) proposeAction(w http.ResponseWriter, r *http.Request) {
 			From: strings.TrimSpace(r.FormValue("from")), Message: r.FormValue("message"), Brief: strings.ReplaceAll(r.FormValue("brief"), "\r\n", "\n"),
 			Agent: strings.TrimSpace(r.FormValue("agent")), Model: strings.TrimSpace(r.FormValue("model")), Effort: strings.TrimSpace(r.FormValue("effort")),
 			Why: r.FormValue("why")}
-		if a.Task.Project != "" {
-			if p, err := s.store.ResolveProject(ctx, a.Task.Project); err == nil {
-				a.Task.Project = p.Name
-			}
-		}
 	case "project":
 		a.Project = &ProposedProject{Name: strings.TrimSpace(r.FormValue("name")), Goal: r.FormValue("goal")}
 	}
-	a, err := s.store.AddAction(ctx, thread, a)
+	a, err := s.propose(ctx, thread, a)
 	if err != nil {
 		fail(w, err, "proposal")
 		return
@@ -554,11 +550,26 @@ func (s *Server) proposeAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, a)
 		return
 	}
+	writeText(w, http.StatusCreated, a.confirmation())
+}
+
+// propose stores the assistant's proposal for the operator to start or
+// discard; a project is named as it is spelled on this server.
+func (s *Server) propose(ctx context.Context, thread string, a AssistantAction) (AssistantAction, error) {
+	if a.Task != nil && a.Task.Project != "" {
+		if p, err := s.store.ResolveProject(ctx, a.Task.Project); err == nil {
+			a.Task.Project = p.Name
+		}
+	}
+	return s.store.AddAction(ctx, thread, a)
+}
+
+func (a AssistantAction) confirmation() string {
 	what := "task " + a.Task.title()
 	if a.Project != nil {
 		what = "project " + a.Project.Name
 	}
-	writeText(w, http.StatusCreated, fmt.Sprintf("Proposed %s (#%d). It is in the tray above the box on the panel; nothing starts until the operator presses Start.", what, a.ID))
+	return fmt.Sprintf("Proposed %s (#%d). It is in the tray above the box on the panel; nothing starts until the operator presses Start.", what, a.ID)
 }
 
 func (p *ProposedTask) title() string {

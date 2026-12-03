@@ -201,7 +201,7 @@ func TestAssistantTurnRunsClaudeHeadlessAndResumes(t *testing.T) {
 	}
 	first, second := runs[0], runs[1]
 	for flag, want := range map[string]string{"--output-format": "stream-json", "--model": "claude-sonnet-5-5", "--permission-mode": "dontAsk",
-		"--permission-prompts": "none", "--tools": "Bash,Read,Grep,Glob,Write,ToolSearch"} {
+		"--permission-prompts": "none", "--tools": "Bash,Read,Grep,Glob,ToolSearch"} {
 		if got := flagValue(first, flag); got != want {
 			t.Errorf("%s %q, want %q", flag, got, want)
 		}
@@ -212,7 +212,8 @@ func TestAssistantTurnRunsClaudeHeadlessAndResumes(t *testing.T) {
 		}
 	}
 	allow, deny := flagList(first, "--allowedTools"), flagList(first, "--disallowedTools")
-	for _, want := range []string{"Bash(iwork search:*)", "Bash(iwork propose:*)", "Bash(iwork todo --fix:*)", "Bash(iwork decided:*)", "Read", "mcp__sentry", "mcp__claude_ai_Linear"} {
+	for _, want := range []string{"Bash(iwork search:*)", "Bash(iwork propose:*)", "Bash(iwork todo --fix:*)", "Bash(iwork decided:*)", "Read", "mcp__sentry", "mcp__claude_ai_Linear",
+		"mcp__iwork__propose_task", "mcp__iwork__propose_project", "mcp__iwork__search", "mcp__iwork__context"} {
 		if !has(allow, want) {
 			t.Errorf("allowed: no %s in %q", want, allow)
 		}
@@ -220,12 +221,12 @@ func TestAssistantTurnRunsClaudeHeadlessAndResumes(t *testing.T) {
 	if !has(allow, "Bash(gh pr view:*)") {
 		t.Errorf("allowed: no gh pr view in %q", allow)
 	}
-	for _, bad := range []string{"Bash", "Bash(iwork rm:*)", "Edit", "mcp__sentry__get_*"} {
+	for _, bad := range []string{"Bash", "Bash(iwork rm:*)", "Edit", "Write", "mcp__sentry__get_*", "mcp__iwork"} {
 		if has(allow, bad) {
 			t.Errorf("allowed: %s should not be in %q", bad, allow)
 		}
 	}
-	for _, want := range []string{"Bash(iwork rm:*)", "Bash(iwork cull:*)", "Bash(iwork server:*)", "Bash(iwork config:*)", "Edit"} {
+	for _, want := range []string{"Bash(iwork rm:*)", "Bash(iwork cull:*)", "Bash(iwork server:*)", "Bash(iwork config:*)", "Edit", "Write"} {
 		if !has(deny, want) {
 			t.Errorf("denied: no %s in %q", want, deny)
 		}
@@ -234,7 +235,22 @@ func TestAssistantTurnRunsClaudeHeadlessAndResumes(t *testing.T) {
 	if !strings.Contains(settings, "PreToolUse") || !strings.Contains(settings, shellQuote(os.Args[0])+" assistant-guard || exit 2") || !strings.Contains(settings, `"disableAllHooks":false`) {
 		t.Errorf("the guard hook: %s", settings)
 	}
-	if system := flagValue(first, "--append-system-prompt"); !strings.Contains(system, "api, web") || !strings.Contains(system, "iwork propose task") {
+	var mcp struct {
+		Servers map[string]struct {
+			Type, URL string
+			Headers   map[string]string
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(flagValue(first, "--mcp-config")), &mcp); err != nil || len(mcp.Servers) != 1 {
+		t.Fatalf("--mcp-config adds the iwork server: %q %v", flagValue(first, "--mcp-config"), err)
+	}
+	if srv := mcp.Servers["iwork"]; srv.Type != "http" || srv.URL != r.c.base+"/mcp" || srv.Headers[mcpThreadHeader] != id || srv.Headers["Authorization"] != "" {
+		t.Errorf("the iwork server: %+v", srv)
+	}
+	if has(first, "--strict-mcp-config") {
+		t.Error("the operator's own MCP servers stay")
+	}
+	if system := flagValue(first, "--append-system-prompt"); !strings.Contains(system, "api, web") || !strings.Contains(system, "propose_task") || strings.Contains(system, "drafts") {
 		t.Errorf("the system prompt names the repos and the verbs: %s", system)
 	}
 	for _, a := range first {
@@ -558,8 +574,13 @@ func TestAssistantGuard(t *testing.T) {
 		{"Bash", "", false},
 		{"Read", "", true},
 		{"ToolSearch", "", true},
-		{"Write", "", true}, // where it may write is guardWrite's
+		{"Write", "", false},
 		{"Edit", "", false},
+		{"mcp__iwork__propose_task", "", true},
+		{"mcp__iwork__propose_project", "", true},
+		{"mcp__iwork__search", "", true},
+		{"mcp__iwork__context", "", true},
+		{"mcp__iwork__anything_else", "", false},
 		{"mcp__sentry__get_issue_details", "", true},
 		{"mcp__sentry__search_issues", "", true},
 		{"mcp__sentry__create_project", "", false},
@@ -1058,50 +1079,49 @@ func TestAssistantTrayHoldsWhatIsPendingAndTheConversationOnlyMarksIt(t *testing
 	}
 }
 
-// The assistant writes only the brief files it proposes with, in its drafts
-// folder, and iwork propose takes a brief file only from there.
-func TestAssistantWritesOnlyBriefsInItsDrafts(t *testing.T) {
-	dir := t.TempDir()
-	drafts := filepath.Join(dir, "drafts")
-	if err := os.MkdirAll(drafts, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("/etc", filepath.Join(drafts, "out")); err != nil {
-		t.Fatal(err)
-	}
-	for path, ok := range map[string]bool{
-		filepath.Join(drafts, "fix-x.md"):        true,
-		"drafts/fix-y.md":                        true,
-		filepath.Join(drafts, "..", "CLAUDE.md"): false,
-		filepath.Join(dir, "elsewhere.md"):       false,
-		filepath.Join(drafts, ".env"):            false,
-		filepath.Join(drafts, "out", "hosts"):    false,
-		drafts:                                   false,
-	} {
-		if got := guardWrite(path, dir, drafts) == ""; got != ok {
-			t.Errorf("write %s: allowed=%v, want %v", path, got, ok)
-		}
-	}
-	if guardWrite(filepath.Join(drafts, "x.md"), dir, "") == "" {
-		t.Error("without a drafts folder nothing is written")
-	}
-
-	t.Setenv("IWORK_ASSISTANT_DRAFTS", drafts)
+// Briefs go through the propose_task tool: the assistant has no Write, no
+// folder to write in, and no way to hand iwork a file or a brief id.
+func TestAssistantHasNoFilesystemRouteForBriefs(t *testing.T) {
 	allow, deny := assistantTools(""), AssistantConfig{}.deny()
 	for cmd, ok := range map[string]bool{
-		"iwork propose task --branch fix/x -r api -m 'look' --brief-file " + filepath.Join(drafts, "fix-x.md"):      true,
-		"iwork propose task --branch fix/x -r api -m 'look' --brief-file=" + filepath.Join(drafts, "fix-x.md"):      true,
-		"iwork propose task --branch fix/x -r api -m 'look' --brief-file /etc/passwd":                               false,
-		"iwork propose task --branch fix/x -r api -m 'look' --brief-file " + filepath.Join(drafts, "out", "passwd"): false,
-		"iwork brief feat-x --brief-file " + filepath.Join(drafts, "fix-x.md"):                                      false,
-		"gh search code 'refresh location' --owner acme":                                                            true,
-		"iwork propose task --branch fix/x -r api -m 'a\nb'":                                                        true,
+		"iwork propose task --branch fix/x -r api -m 'look' --brief-file drafts/fix-x.md": false,
+		"iwork propose task --branch fix/x -r api -m 'look' --brief-file=/etc/passwd":     false,
+		"iwork propose task --branch fix/x -r api -m 'look' --brief-from abc":             false,
+		"iwork propose task --branch fix/x -r api -m 'look' --brief-text 'one line'":      true,
+		"gh search code 'refresh location' --owner acme":                                  true,
 	} {
 		if got := guardDecision("Bash", cmd, allow, deny) == ""; got != ok {
 			t.Errorf("%s: allowed=%v, want %v (%s)", cmd, got, ok, guardDecision("Bash", cmd, allow, deny))
 		}
 	}
-	if why := guardDecision("Bash", "iwork propose task --branch fix/x -r api -m \"line one\nline two\"", allow, deny); !strings.Contains(why, "--brief-file") {
-		t.Errorf("a refused multi-line command says how to pass several lines: %s", why)
+	if why := guardDecision("Write", "", allow, deny); !strings.Contains(why, "never the assistant's") {
+		t.Errorf("Write is refused outright: %q", why)
+	}
+	if why := guardDecision("Bash", "iwork propose task --branch fix/x -r api -m \"line one\nline two\"", allow, deny); !strings.Contains(why, "propose_task") {
+		t.Errorf("a refused multi-line command says where several lines go: %s", why)
+	}
+}
+
+func TestAssistantMCPConfigCarriesTheTokenAndTheConversation(t *testing.T) {
+	cfg := AssistantConfig{ServerURL: "http://127.0.0.1:7420/", Token: "s3cret", Allow: assistantTools("")}
+	var parsed struct {
+		Servers map[string]struct {
+			Type, URL string
+			Headers   map[string]string
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(cfg.mcpConfig("thread-1")), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	srv := parsed.Servers["iwork"]
+	if srv.URL != "http://127.0.0.1:7420/mcp" || srv.Headers["Authorization"] != "Bearer s3cret" || srv.Headers[mcpThreadHeader] != "thread-1" {
+		t.Errorf("%+v", srv)
+	}
+	args := cfg.claudeArgs("system", "", "sess", "thread-1")
+	if got := flagValue(args, "--mcp-config"); got != cfg.mcpConfig("thread-1") {
+		t.Errorf("--mcp-config %q", got)
+	}
+	if has((AssistantConfig{}).claudeArgs("system", "", "sess", "t"), "--mcp-config") {
+		t.Error("with no server URL there is nothing to point Claude Code at")
 	}
 }

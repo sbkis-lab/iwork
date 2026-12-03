@@ -1088,6 +1088,7 @@ iwork report -f report.md                     # this task's findings
 iwork handoff -f handoff.md                   # a master's handoff; 'iwork context' names the newest
 iwork feat/x -r api --brief brief.md          # a task whose brief is waiting for its agent
 iwork brief                                   # ...which reads it here
+iwork feat/x -r api --brief-from <id>         # the same, from a brief the server holds (how the panel starts tasks)
 ```
 
 A document is replaced whole and the server keeps every earlier version.
@@ -2013,7 +2014,7 @@ overrides.
 | `IWORK_GH` | `gh` | The `gh` the server runs. These four reach the server when `iwork server start` starts it; one that runs as a service gets them from `iwork server install` |
 | `IWORK_CLAUDE` | `claude` on `PATH` | The Claude Code the assistant on the panel's Now page runs |
 | `IWORK_ASSISTANT_MODEL` | `claude-sonnet-5-5` | The model the assistant runs on by default (the picker in the assistant drawer chooses per turn) |
-| `IWORK_ASSISTANT_TOOLS` | iwork's read commands, `propose`, `todo`, `decided`, the file readers (repositories, task and project folders only), read-only `gh pr` / `gh search prs`, and read-only Sentry, Datadog, Linear and Slack tools | The assistant's allowlist, in Claude Code's permission syntax; `+` in front adds to the default (see docs/server.md, The assistant on Now) |
+| `IWORK_ASSISTANT_TOOLS` | iwork's own MCP tools (`propose_task`, `propose_project`, `search`, `context`), iwork's read commands, `propose`, `todo`, `decided`, the file readers (repositories, task and project folders only), read-only `gh pr` / `gh search prs`, and read-only Sentry, Datadog, Linear and Slack tools | The assistant's allowlist, in Claude Code's permission syntax; `+` in front adds to the default (see docs/server.md, The assistant on Now) |
 
 Leading flags `--no-tmux`, `--no-context`, `--detach` and `--big` apply
 per-invocation, e.g. `iwork --no-tmux claude feat-login-bug`.

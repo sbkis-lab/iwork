@@ -96,9 +96,8 @@ func TestPanelStartsATaskFromQueuedTodos(t *testing.T) {
 	dir := t.TempDir()
 	record := filepath.Join(dir, "args")
 	stub := filepath.Join(dir, "iwork")
-	// Records its arguments and the brief it was given, and creates nothing.
-	script := "#!/bin/sh\n[ \"$1\" = --complete-repos ] && exit 0\nprintf '%s\\n' \"$@\" > " + record + "\n" +
-		"while [ $# -gt 0 ]; do [ \"$1\" = --brief ] && cat \"$2\" > " + record + ".brief; shift; done\necho started\n"
+	// Records its arguments and creates nothing.
+	script := "#!/bin/sh\n[ \"$1\" = --complete-repos ] && exit 0\nprintf '%s\\n' \"$@\" > " + record + "\necho started\n"
 	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -126,13 +125,12 @@ func TestPanelStartsATaskFromQueuedTodos(t *testing.T) {
 		t.Fatalf("start: %d\n%s", code, out)
 	}
 	args, _ := os.ReadFile(record)
-	if got := strings.Fields(string(args)); len(got) < 4 || got[0] != "--detach" || got[1] != "--brief" || got[3] != "feat/queue" {
+	got := strings.Fields(string(args))
+	if len(got) < 4 || got[0] != "--detach" || got[1] != "--brief-from" || got[3] != "feat/queue" {
 		t.Fatalf("iwork was run with %q", got)
-	} else if _, err := os.Stat(got[2]); !os.IsNotExist(err) {
-		t.Error("the brief's temporary file was left behind")
 	}
-	if brief, _ := os.ReadFile(record + ".brief"); string(brief) != "# From the queue\n- rotate keys\n" {
-		t.Errorf("the brief iwork got: %q", brief)
+	if brief, err := s.PendingBrief(ctx, got[2]); err != nil || brief != "# From the queue\n- rotate keys\n" {
+		t.Errorf("the brief iwork fetches: %q, %v", brief, err)
 	}
 	for _, d := range []Todo{a, b} {
 		if d, _ := s.TodoByID(ctx, d.ID); d.AssignedTaskID != made.ID || d.QueuedAt != "" {

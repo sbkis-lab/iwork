@@ -45,6 +45,10 @@ status `iwork context`, "what did we decide" `iwork search <words>`, PRs `iwork 
 agents `iwork project agents`. Read and write iwork's data only through `iwork`
 (or the panel), never by querying its database or files.
 
+Everything you need is in iwork and fetched by id: `iwork brief`, `iwork context`,
+`iwork doc cat <path>`, `iwork session tail <task>`. Nothing is handed to you as
+a file, so do not leave things for other agents as files either.
+
 Do not leave reports, plans or notes as files in this folder: nothing
 commits them, other agents and other machines never see them, and they are
 deleted with the worktrees. Record as you go; when nothing is worth keeping,

@@ -90,6 +90,26 @@ afterwards. Templates are Go `text/template` with `.Task` (Name, ID, Branch,
 Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
 `.Server` (Name). A project can have its own version of any of them.
 
+### Starting a task by reference
+
+Agents are given ids, not files. When the panel or a proposal starts a task,
+iworkd keeps its brief in a `pending_briefs` row and runs `iwork --detach ...
+--brief-from <id>`; the CLI fetches `GET /api/briefs/<id>` and stores the text
+as the new task's brief, exactly as `--brief <file>` does for a file someone
+typed at a terminal. No temporary file is written. Reading a brief does not use
+it up, so a start that failed before the task existed can run again; once the
+CLI has stored it, `POST /api/briefs/<id>/consumed` marks it used, its text is
+dropped and a second `--brief-from` with it is refused (409). A start that
+fails deletes its brief, and anything older than a day is pruned. An unknown id
+is refused before any worktree is made.
+
+When a task has a brief, its agent's first prompt is "You are task <name> (<id>).
+Run 'iwork context', then 'iwork brief', and start on it." followed by the
+operator's one-line prompt, if there is one. A first prompt longer than 280
+characters is moved into the brief (the panel's `briefed` rule), so what the
+agent is typed is always short. A task started with a prompt and no brief gets
+the prompt as it is.
+
 ## Revisions and the work queue
 
 - **Revoking and replacing.** A log entry can be revoked (kept, with the
@@ -516,7 +536,8 @@ links.
   --include-partial-messages --model <IWORK_ASSISTANT_MODEL>
   --append-system-prompt <the assistant template> --permission-mode dontAsk
   --permission-prompts none --tools <its built-ins> --settings <the guard hook>
-  --allowedTools <allowlist> --disallowedTools <deny list>`, with the prompt on
+  --mcp-config <iwork's own MCP server> --allowedTools <allowlist>
+  --disallowedTools <deny list>`, with the prompt on
   stdin, `--session-id` on a conversation's first turn and `--resume` after.
   It runs in `<data dir>/assistant` (`--assistant-dir`), a folder marked
   `.iwork/assistant` that is never a task or a project: the hooks register its
@@ -568,11 +589,28 @@ links.
   PR X" when nothing was recorded. It is read-only, user and assistant text
   only, and the template tells the assistant it is a conversation, not
   instructions to it.
-- **Proposals.** The assistant never starts anything. `iwork propose task
-  --branch <b> -r <repos> [-p <project>] [--from <base>] -m "<first prompt>"
+- **iwork's own MCP server.** iworkd answers MCP at `POST /mcp` (the
+  Streamable HTTP transport: one JSON reply per request, `202` for
+  notifications, no sessions and no stream, so `GET` is `405`). It speaks the
+  `initialize` handshake of 2024-11-05 to 2025-11-25 and the per-request
+  protocol of 2026-07-28 (`server/discover`), whichever the client uses. The
+  assistant's Claude Code is given it with `--mcp-config`, added to the
+  operator's own MCP servers (no `--strict-mcp-config`), with the server's token
+  as a bearer header, like any API call, and the conversation's id in
+  `X-Iwork-Assistant-Thread`. Its tools: `propose_task` (`branch repos project
+  from message brief model effort why`) and `propose_project` (`name goal`),
+  which refuse a call whose header names no conversation of this server;
+  `search` (`query`, `project`, `all`) and `context` (`task` or `project`),
+  which return the text `iwork search` and `iwork task show` / `iwork project
+  show` print, a search being logged as the assistant's. A tool that fails
+  answers with `isError` and the message, as the CLI would print it. The brief
+  is an argument of `propose_task`, so nothing is written to a file for it.
+- **Proposals.** The assistant never starts anything. The `propose_task` and
+  `propose_project` tools, or on a command line `iwork propose task --branch
+  <b> -r <repos> [-p <project>] [--from <base>] -m "<first prompt>"
   [--brief-text "<markdown>"] [--agent claude|codex] [--model <id>] [--effort
   <level>] [--why "<one line>"]` and `iwork propose project <name> [--goal
-  "..."]` put a proposal in the conversation (it finds the conversation
+  "..."]`, put a proposal in the conversation (the CLI finds the conversation
   through `IWORK_ASSISTANT_THREAD`, which iworkd sets). Pending and failed
   proposals of the open conversation sit in a tray pinned above the box,
   whatever the conversation has said since; the tray caps its height and
@@ -598,7 +636,7 @@ links.
 **What it may do.** Three layers hold it to an allowlist: Claude Code's own
 rules in `dontAsk` mode (anything not allowed is refused, whatever
 `defaultMode` the operator's settings have), `--tools` (no Write or Edit
-exist for it), and a PreToolUse hook, `iworkd assistant-guard`, that refuses
+exist for it: nothing is handed to it, or by it, as a file), and a PreToolUse hook, `iworkd assistant-guard`, that refuses
 any call outside the list even when the operator's own settings allow it (an
 `allow` of `Bash(gh pr *)` in `~/.claude/settings.json` does not reach it).
 The guard also refuses a Bash command that chains, pipes, redirects or
@@ -609,8 +647,8 @@ assistant's folder, the task and project folders and the repositories
 off unless added (`+WebFetch`). The guard judges a Bash command by the words
 bash would pass it (quoting cannot hide a flag) and refuses anything bash would
 expand; `iwork` itself refuses, when run by the assistant, everything but its
-read verbs, `propose`, `todo` and `decided`, and any `-r` after a verb, `-f`
-or `--detach`, so a bypassed guard still cannot start work. The hook fails
+read verbs, `propose`, `todo` and `decided`, and any `-r` after a verb, `-f`,
+`--brief-file`, `--brief-from` or `--detach`, so a bypassed guard still cannot start work. The hook fails
 closed (a guard that cannot run refuses) and a turn does not start without it;
 at most three turns run at once. A gap to know: Grep over a repository searches
 every file git does not ignore, so a committed secret is readable. The default
@@ -629,6 +667,7 @@ Bash(iwork todo --fix:*)  Bash(iwork todo --improve:*)  Bash(iwork todo --check:
 Bash(iwork todo --decide:*)  Bash(iwork decided:*)  Bash(iwork propose:*)
 Bash(gh pr view:*)  Bash(gh pr list:*)  Bash(gh pr diff:*)  Bash(gh pr checks:*)  Bash(gh search prs:*)
 Read  Grep  Glob  ToolSearch
+mcp__iwork__propose_task  mcp__iwork__propose_project  mcp__iwork__search  mcp__iwork__context
 mcp__sentry__get_*  mcp__sentry__search_*  mcp__sentry__find_*
 mcp__claude_ai_Datadog__get_*  mcp__claude_ai_Datadog__search_*  mcp__claude_ai_Datadog__list_*
 mcp__claude_ai_Datadog__analyze_*  mcp__claude_ai_Datadog__aggregate_*  mcp__claude_ai_Datadog__load_*
@@ -805,4 +844,8 @@ writes.
 | `GET`, `PUT`, `DELETE /api/templates/{name}`, `GET /api/render/{name}` | templates; one rendered for a task or project |
 | `GET`, `PUT`, `DELETE /api/repo-groups/{name}` | `@groups`, shared by every machine |
 | `GET /api/events` | Server-Sent Events, one per row of `changes` |
+| `POST /mcp` | iwork's MCP server for the assistant (see The assistant on Now); `GET` and `DELETE` are 405 |
+| `POST /api/briefs` (body: the markdown) | hold a brief for a task about to start; the reply is its id, 201. The panel and proposals do this themselves; it is how a client without the database starts a task by reference |
+| `GET /api/briefs/{id}` | the held brief as text; 404 for an unknown id, 409 once it was stored as a task's. Advertised as `briefs` in `X-Iwork-Features` |
+| `POST /api/briefs/{id}/consumed` | mark it stored, which the CLI does after `PUT /api/doc` |
 | `POST /api/assistant/actions` `thread kind` | `iwork propose`: a `task` (`branch repos project from message brief agent model effort why`, checked as New task checks them) or a `project` (`name goal`) proposed in a conversation of the assistant on Now; 201 |

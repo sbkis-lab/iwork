@@ -37,8 +37,10 @@ type AssistantConfig struct {
 	TurnLimit time.Duration
 	// Guard is the iworkd binary Claude Code runs as its PreToolUse hook.
 	Guard string
-	// ServerURL is how the assistant's iwork commands reach this server.
+	// ServerURL is how the assistant's iwork commands and its iwork MCP
+	// server reach this server, and Token what they present to it.
 	ServerURL string
+	Token     string
 	// Roots are the folders Read, Grep and Glob may look in; RepoDir is the one
 	// of them that holds the repositories.
 	Roots   []string
@@ -83,9 +85,12 @@ var defaultAssistantAllow = []string{
 	"Read",
 	"Grep",
 	"Glob",
-	"Write",
 	"Bash(gh search code:*)",
 	"ToolSearch",
+	"mcp__iwork__propose_task",
+	"mcp__iwork__propose_project",
+	"mcp__iwork__search",
+	"mcp__iwork__context",
 	"mcp__sentry__get_*",
 	"mcp__sentry__search_*",
 	"mcp__sentry__find_*",
@@ -104,7 +109,7 @@ var defaultAssistantAllow = []string{
 // assistantDeny is refused whatever IWORK_ASSISTANT_TOOLS says. Storing a
 // brief or a report is a write; reading one is not.
 var assistantDeny = []string{
-	"Edit", "MultiEdit", "NotebookEdit",
+	"Write", "Edit", "MultiEdit", "NotebookEdit",
 	"Bash(iwork rm:*)", "Bash(iwork cull:*)", "Bash(iwork park:*)", "Bash(iwork server:*)",
 	"Bash(iwork migrate:*)", "Bash(iwork export:*)", "Bash(iwork install-hooks:*)", "Bash(iwork setup:*)",
 	"Bash(iwork config:*)", "Bash(iwork template:*)", "Bash(iwork project delete:*)",
@@ -199,15 +204,6 @@ func (c AssistantConfig) allow() []string {
 	return allow
 }
 
-// drafts is the one folder the assistant may write in: the briefs it hands
-// to iwork propose, which a command line cannot carry.
-func (c AssistantConfig) drafts() string {
-	if c.Dir == "" {
-		return ""
-	}
-	return filepath.Join(c.Dir, "drafts")
-}
-
 func (c AssistantConfig) deny() []string {
 	return append(append([]string{}, assistantDeny...), c.Deny...)
 }
@@ -243,9 +239,22 @@ func (c AssistantConfig) offers(model string) bool {
 	return false
 }
 
+// mcpConfig is the iwork MCP server as --mcp-config takes it: the thread's id
+// names the conversation its proposals land in.
+func (c AssistantConfig) mcpConfig(thread string) string {
+	headers := map[string]string{mcpThreadHeader: thread}
+	if c.Token != "" {
+		headers["Authorization"] = "Bearer " + c.Token
+	}
+	cfg, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"iwork": map[string]any{
+		"type": "http", "url": strings.TrimRight(c.ServerURL, "/") + "/mcp", "headers": headers}}})
+	return string(cfg)
+}
+
 // claudeArgs is one turn's command line; the prompt goes on stdin, so no
-// prompt can be read as a flag or swallowed by --allowedTools.
-func (c AssistantConfig) claudeArgs(system, resume, newSession string) []string {
+// prompt can be read as a flag or swallowed by --allowedTools. The operator's
+// own MCP servers stay: iwork's is added to them, not put in their place.
+func (c AssistantConfig) claudeArgs(system, resume, newSession, thread string) []string {
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--model", c.Model, "--permission-mode", "dontAsk", "--permission-prompts", "none",
 		"--tools", strings.Join(builtinTools(c.allow()), ","), "--append-system-prompt", system}
@@ -256,6 +265,9 @@ func (c AssistantConfig) claudeArgs(system, resume, newSession string) []string 
 	settings, _ := json.Marshal(map[string]any{"disableAllHooks": false, "hooks": map[string]any{
 		"PreToolUse": []any{map[string]any{"matcher": "*", "hooks": []any{hook}}}}})
 	args = append(args, "--settings", string(settings))
+	if c.ServerURL != "" {
+		args = append(args, "--mcp-config", c.mcpConfig(thread))
+	}
 	if resume != "" {
 		args = append(args, "--resume", resume)
 	} else {
@@ -311,9 +323,6 @@ func prepareAssistantDir(dir, serverID string, refuseUnder ...string) error {
 		if rel, err := filepath.Rel(top, abs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("the assistant's folder %s is inside %s, where it would be taken for a task or a project", abs, top)
 		}
-	}
-	if err := os.MkdirAll(filepath.Join(abs, "drafts"), 0o755); err != nil {
-		return err
 	}
 	if err := os.MkdirAll(filepath.Join(abs, ".iwork"), 0o755); err != nil {
 		return err
@@ -829,7 +838,6 @@ func (a *assistant) env(threadID string) []string {
 	env = append(env, "PATH="+path, "IWORK_ASSISTANT_THREAD="+threadID,
 		"IWORK_ASSISTANT_ALLOW="+strings.Join(a.cfg.allow(), "\n"), "IWORK_ASSISTANT_DENY="+strings.Join(a.cfg.deny(), "\n"),
 		"IWORK_ASSISTANT_ROOTS="+strings.Join(append([]string{a.cfg.Dir}, a.cfg.Roots...), "\n"),
-		"IWORK_ASSISTANT_DRAFTS="+a.cfg.drafts(),
 		"IWORK_NO_TMUX=1", "IWORK_SERVER_AUTOSTART=off")
 	if a.cfg.ServerURL != "" {
 		env = append(env, "IWORK_SERVER_URL="+a.cfg.ServerURL)
@@ -841,7 +849,7 @@ func (a *assistant) env(threadID string) []string {
 }
 
 func (a *assistant) start(reqCtx, runCtx context.Context, th AssistantThread, prompt string, t *turn) error {
-	system, err := a.s.store.RenderAssistant(reqCtx, a.s.repoChoices(reqCtx), a.cfg.RepoDir, a.cfg.drafts())
+	system, err := a.s.store.RenderAssistant(reqCtx, a.s.repoChoices(reqCtx), a.cfg.RepoDir)
 	if err != nil {
 		return err
 	}
@@ -852,7 +860,8 @@ func (a *assistant) start(reqCtx, runCtx context.Context, th AssistantThread, pr
 	}
 	cfg := a.cfg
 	cfg.Model = t.model
-	cmd := exec.CommandContext(runCtx, cfg.Claude, cfg.claudeArgs(system, session, fresh)...)
+	cfg.Token = a.s.config.Token
+	cmd := exec.CommandContext(runCtx, cfg.Claude, cfg.claudeArgs(system, session, fresh, th.ID)...)
 	cmd.Dir = a.cfg.Dir
 	cmd.Env = a.env(th.ID)
 	cmd.Stdin = strings.NewReader(prompt)

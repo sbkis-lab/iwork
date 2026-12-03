@@ -2052,7 +2052,7 @@ func (s *Server) uiSpawn(w http.ResponseWriter, r *http.Request) {
 	req := SpawnRequest{Project: r.FormValue("project"), Branch: strings.TrimSpace(r.FormValue("branch")),
 		Repos: repos, From: strings.TrimSpace(r.FormValue("from")), Message: strings.TrimSpace(r.FormValue("message")),
 		Brief: strings.ReplaceAll(r.FormValue("brief"), "\r\n", "\n"),
-		Agent: r.FormValue("agent"), Model: r.FormValue("model"), Effort: r.FormValue("effort")}
+		Agent: r.FormValue("agent"), Model: r.FormValue("model"), Effort: r.FormValue("effort"), By: "panel"}
 	if req.Project != "" {
 		if p, err := s.store.ResolveProject(ctx, req.Project); err == nil {
 			req.Project = p.Name

@@ -37,13 +37,6 @@ func cmdAssistantGuard(in io.Reader, stderr io.Writer) int {
 	}
 	ti := input.ToolInput
 	cwd, _ := os.Getwd()
-	if input.ToolName == "Write" {
-		if why := guardWrite(ti.FilePath, cwd, os.Getenv("IWORK_ASSISTANT_DRAFTS")); why != "" {
-			fmt.Fprintln(stderr, why)
-			return 2
-		}
-		return 0
-	}
 	if why := guardPaths(input.ToolName, ti.FilePath, ti.Path, ti.Pattern, ti.Glob, cwd, nonEmptyLines(os.Getenv("IWORK_ASSISTANT_ROOTS"))); why != "" {
 		fmt.Fprintln(stderr, why)
 		return 2
@@ -169,7 +162,7 @@ func guardDecision(tool, command string, allow, deny []string) string {
 	if tool == "Bash" {
 		words, ok := shellWords(strings.TrimSpace(command))
 		if !ok {
-			return "The iwork assistant runs one plain command per call, on one line: no ; & | < > ` $ ( ) { } * ? [ ] outside quotes (quote them to pass them as text), and no line breaks at all. Text of several lines, like a brief, goes in a file: write it to your drafts folder and pass --brief-file."
+			return "The iwork assistant runs one plain command per call, on one line: no ; & | < > ` $ ( ) { } * ? [ ] outside quotes (quote them to pass them as text), and no line breaks at all. Text of several lines, like a brief, goes in the brief argument of the propose_task tool."
 		}
 		command = strings.Join(words, " ")
 		if why := iworkArgsRefused(words); why != "" {
@@ -200,40 +193,9 @@ func guardDecision(tool, command string, allow, deny []string) string {
 	return tool + " is not on the assistant's tool list (IWORK_ASSISTANT_TOOLS)."
 }
 
-// guardWrite keeps the assistant's writing to its drafts folder, where the
-// briefs it proposes go, and away from anything that looks like a secret.
-func guardWrite(filePath, cwd, drafts string) string {
-	if drafts == "" || filePath == "" {
-		return "The iwork assistant has no drafts folder to write in."
-	}
-	if !filepath.IsAbs(filePath) {
-		filePath = filepath.Join(cwd, filePath)
-	}
-	target := realPath(filePath)
-	if secretName(filepath.Base(target)) || !within(realPath(drafts), target) || target == realPath(drafts) {
-		return "The iwork assistant writes only brief files in " + drafts + " (for iwork propose --brief-file)."
-	}
-	return ""
-}
-
-// briefFileOK is whether a --brief-file the assistant passes is one it wrote
-// in its drafts folder; any other file could carry what it must not read.
-func briefFileOK(path string) bool {
-	drafts := os.Getenv("IWORK_ASSISTANT_DRAFTS")
-	if drafts == "" || path == "" {
-		return false
-	}
-	if !filepath.IsAbs(path) {
-		cwd, _ := os.Getwd()
-		path = filepath.Join(cwd, path)
-	}
-	target := realPath(path)
-	return within(realPath(drafts), target) && target != realPath(drafts) && !secretName(filepath.Base(target))
-}
-
 // iworkArgsRefused covers what no prefix pattern can: iwork reads "iwork <verb>
-// -r ..." as a new task named <verb>, and -f, --brief-file and --detach read
-// files or start work whatever the verb.
+// -r ..." as a new task named <verb>, and -f, --brief-file, --brief-from and
+// --detach read files or start work whatever the verb.
 func iworkArgsRefused(words []string) string {
 	if words[0] != "iwork" {
 		return ""
@@ -241,19 +203,10 @@ func iworkArgsRefused(words []string) string {
 	if len(words) > 2 && (words[2] == "-r" || words[2] == "--repos") {
 		return "iwork reads '" + strings.Join(words[:3], " ") + "' as starting a task; the assistant proposes tasks with iwork propose task."
 	}
-	for i, w := range words[1:] {
-		flag, val, hasVal := strings.Cut(w, "=")
-		if flag == "--brief-file" && words[1] == "propose" {
-			if !hasVal && i+2 < len(words) {
-				val = words[i+2]
-			}
-			if briefFileOK(val) {
-				continue
-			}
-			return "iwork propose --brief-file takes only a brief you wrote in your drafts folder."
-		}
+	for _, w := range words[1:] {
+		flag, _, _ := strings.Cut(w, "=")
 		switch flag {
-		case "-f", "--file", "--brief-file", "--brief", "--detach":
+		case "-f", "--file", "--brief-file", "--brief", "--brief-from", "--detach":
 			return "The iwork assistant may not pass " + flag + " to iwork."
 		}
 	}

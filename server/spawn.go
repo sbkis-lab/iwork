@@ -23,8 +23,11 @@ type SpawnRequest struct {
 	Repos   []string
 	From    string
 	Message string
-	// Brief becomes the new task's BRIEF.md (iwork --brief).
+	// Brief becomes the new task's BRIEF.md: kept by the server, which the
+	// CLI fetches it from (iwork --brief-from).
 	Brief string
+	// By is who asked for it, for the brief's record: panel or assistant.
+	By string
 	// Agent, Model and Effort are what the task's agent starts on (iwork
 	// --agent, --model, --effort); empty leaves it to iwork's own config.
 	Agent  string
@@ -69,24 +72,18 @@ func (s *Server) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 		return "", err
 	}
 	req = req.briefed()
+	briefID := ""
 	args := append([]string{"--detach"}, req.agentFlags()...)
 	if req.Message != "" {
 		args = append(args, "-m", req.Message)
 	}
 	if strings.TrimSpace(req.Brief) != "" {
-		f, err := os.CreateTemp("", "iwork-brief-*.md")
+		id, err := s.store.CreateBrief(ctx, req.Brief, req.By)
 		if err != nil {
 			return "", err
 		}
-		defer os.Remove(f.Name())
-		_, err = f.WriteString(req.Brief)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			return "", err
-		}
-		args = append(args, "--brief", f.Name())
+		briefID = id
+		args = append(args, "--brief-from", id)
 	}
 	args = append(args, req.Branch)
 	if req.From != "" {
@@ -103,6 +100,13 @@ func (s *Server) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.config.IworkBin, args...)
 	cmd.Env = append(os.Environ(), "IWORK_ASSUME_YES=1")
+	// The CLI fetches the brief from this server, wherever it listens.
+	if url := s.assistant.cfg.ServerURL; url != "" {
+		cmd.Env = append(cmd.Env, "IWORK_SERVER_URL="+url)
+		if s.config.Token != "" {
+			cmd.Env = append(cmd.Env, "IWORK_SERVER_TOKEN="+s.config.Token)
+		}
+	}
 	cmd.Stdin = nil
 	// Anything iwork leaves running (a tmux server it starts) may hold the
 	// output pipe open; without a limit, reading it would wait for that to exit.
@@ -115,6 +119,9 @@ func (s *Server) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	run := ToolRun{Tool: "iwork", Op: "start task " + req.Branch, Started: start}
 	if err != nil {
 		run.Err = fmt.Errorf("%v: %s", err, lastLine(string(out)))
+		if briefID != "" {
+			s.store.DeleteBrief(ctx, briefID)
+		}
 	}
 	_ = s.store.RecordToolRun(ctx, run)
 	return string(out), err
@@ -124,11 +131,9 @@ func (s *Server) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 // longer one is the task's brief, which iwork keeps and shows the agent.
 const briefMessageMax = 280
 
-// briefPointer is the first prompt of a task whose brief carries the details.
-const briefPointer = "Your brief is in iwork: read it with 'iwork brief' and start on it."
-
 // briefed moves a long first prompt into the task's brief, so the details
-// live with the task (iwork brief, the panel) and the agent is pointed there.
+// live with the task (iwork brief, the panel). With no prompt left, iwork
+// starts the agent on its own pointer to the brief.
 func (r SpawnRequest) briefed() SpawnRequest {
 	msg := strings.TrimSpace(r.Message)
 	if len([]rune(msg)) <= briefMessageMax {
@@ -138,7 +143,7 @@ func (r SpawnRequest) briefed() SpawnRequest {
 	if extra := strings.TrimSpace(r.Brief); extra != "" {
 		brief += "\n\n" + extra
 	}
-	r.Brief, r.Message = brief+"\n", briefPointer
+	r.Brief, r.Message = brief+"\n", ""
 	return r
 }
 

@@ -2033,24 +2033,89 @@ test_the_assistant_may_only_read_and_propose() {
   assert_fails "and no worktree is made" test -d "$SB_TASKS/search"
   out="$(IWORK_ASSISTANT_THREAD=x iw brief some-task -f /etc/passwd 2>&1)"
   assert_contains "a brief is not stored from a file" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD=x iw feat/x -r backend --brief-from some-id 2>&1)"
+  assert_contains "nor a task started on a brief the server holds" "may only read and propose" "$out"
   out="$(IWORK_ASSISTANT_THREAD=x iw project delete myproj 2>&1)"
   assert_contains "nor anything outside the read verbs" "may only read and propose" "$out"
   out="$(IWORK_ASSISTANT_THREAD=x iw guide 2>&1)"
   assert_no_grep_str "reading still works" "may only read and propose" "$out"
 }
 
-test_propose_takes_a_brief_file_only_from_the_drafts_folder() {
+test_the_assistant_hands_iwork_no_brief_file() {
   mk_repo backend
   local thread out
   thread="$(assistant_thread "look into it")"
-  mkdir -p "$SB/drafts"
-  printf '# Brief\n\nThe exporter fails on the first request.\n' > "$SB/drafts/fix-x.md"
-  out="$(IWORK_ASSISTANT_THREAD="$thread" IWORK_ASSISTANT_DRAFTS="$SB/drafts" iw propose task --branch fix/x -r backend -m 'look' --brief-file "$SB/drafts/fix-x.md" 2>&1)"
-  assert_contains "a brief from the drafts folder is proposed" "Proposed task fix/x" "$out"
-  out="$(IWORK_ASSISTANT_THREAD="$thread" IWORK_ASSISTANT_DRAFTS="$SB/drafts" iw propose task --branch fix/y -r backend -m 'look' --brief-file /etc/hosts 2>&1)"
-  assert_contains "any other file is refused" "takes only a file in" "$out"
-  out="$(IWORK_ASSISTANT_THREAD="$thread" IWORK_ASSISTANT_DRAFTS="$SB/drafts" iw brief feat-x --brief-file "$SB/drafts/fix-x.md" 2>&1)"
-  assert_contains "and only propose takes one" "may only read and propose" "$out"
+  printf '# Brief\n\nThe exporter fails on the first request.\n' > "$SB/brief.md"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/x -r backend -m 'look' --brief-file "$SB/brief.md" 2>&1)"
+  assert_contains "propose takes no brief file" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/x -r backend -m 'look' --brief-file="$SB/brief.md" 2>&1)"
+  assert_contains "spelled with an equals sign either" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/x -r backend -m 'look' --brief-from some-id 2>&1)"
+  assert_contains "nor a brief held by the server" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/x -r backend -m 'look' --brief-text 'One line of brief.' 2>&1)"
+  assert_contains "a one-line brief is still proposed" "Proposed task fix/x" "$out"
+}
+
+hold_brief() { sbcurl -s -X POST --data-binary "$1" "$SB_SERVER_URL/api/briefs" | tr -d '[:space:]'; }
+
+test_brief_from_stores_the_brief_the_server_holds() {
+  mk_repo backend
+  local id out
+  id="$(hold_brief $'The exporter fails.\nSee Sentry ABC-1.')"
+  assert_ok "the server holds the brief" test -n "$id"
+  assert_eq "it can be read" $'The exporter fails.\nSee Sentry ABC-1.' "$(sbcurl -s "$SB_SERVER_URL/api/briefs/$id")"
+  out="$(iw feat/one -r backend --brief-from "$id" 2>&1)"
+  assert_contains "the brief is stored" "Stored the brief for 'feat-one'" "$out"
+  assert_eq "as the task's own" $'The exporter fails.\nSee Sentry ABC-1.' "$(iw_in "$SB_TASKS/feat-one" brief 2>&1)"
+  assert_eq "and used up" "409" "$(sbcurl -s -o /dev/null -w '%{http_code}' "$SB_SERVER_URL/api/briefs/$id")"
+  out="$(iw feat/two -r backend --brief-from "$id" 2>&1)"
+  assert_contains "a used brief starts no second task" "already stored" "$out"
+  assert_no_file "and nothing was created" "$SB_TASKS/feat-two"
+}
+
+test_brief_from_refuses_what_the_server_does_not_hold() {
+  mk_repo backend
+  local out
+  out="$(iw feat/one -r backend --brief-from no-such-brief 2>&1)"
+  assert_contains "an unknown id" "brief not found" "$out"
+  assert_no_file "creates nothing" "$SB_TASKS/feat-one"
+  assert_contains "an id that is not one" "not a brief id" "$(iw feat/one -r backend --brief-from 'a/b' 2>&1)"
+  assert_contains "no id at all" "--brief-from needs a brief id" "$(iw feat/one -r backend --brief-from 2>&1)"
+  printf 'x\n' > "$SB/brief.md"
+  assert_contains "a file and an id together" "do not go together" "$(iw feat/one -r backend --brief "$SB/brief.md" --brief-from abc 2>&1)"
+  assert_contains "either way round" "do not go together" "$(iw feat/one -r backend --brief-from abc --brief "$SB/brief.md" 2>&1)"
+  assert_no_file "still nothing" "$SB_TASKS/feat-one"
+}
+
+test_a_brief_starts_the_agent_on_a_pointer_to_iwork() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  printf '#!/bin/sh\nprintf "%%s" "$*" > "%s/codex-args"\n' "$SB" > "$SB/bin/codex"
+  chmod +x "$SB/bin/codex"
+
+  local id tid i
+  id="$(hold_brief $'Look into the export.\n')"
+  WANT_AGENT=codex WANT_TMUX=1 iw --detach --brief-from "$id" feat/one -r backend >/dev/null 2>&1
+  for i in $(seq 1 50); do [[ -s "$SB/codex-args" ]] && break; sleep 0.1; done
+  tid="$(iw task show feat-one 2>&1 | sed -n '1s/.*(id \([^)]*\)).*/\1/p')"
+  assert_ok "the task has an id" test -n "$tid"
+  assert_eq "the first prompt names the task and points at iwork" \
+    "You are task feat-one ($tid). Run 'iwork context', then 'iwork brief', and start on it." "$(cat "$SB/codex-args" 2>/dev/null)"
+
+  # A brief from a file starts the agent the same way, and a prompt of the
+  # operator's own follows the pointer.
+  : > "$SB/codex-args"
+  printf 'Check the logs.\n' > "$SB/brief.md"
+  WANT_AGENT=codex WANT_TMUX=1 iw --detach --brief "$SB/brief.md" -m 'Start with the nightly run.' feat/two -r backend >/dev/null 2>&1
+  for i in $(seq 1 50); do [[ -s "$SB/codex-args" ]] && break; sleep 0.1; done
+  tid="$(iw task show feat-two 2>&1 | sed -n '1s/.*(id \([^)]*\)).*/\1/p')"
+  assert_eq "with the operator's words after it" \
+    "You are task feat-two ($tid). Run 'iwork context', then 'iwork brief', and start on it. Start with the nightly run." "$(cat "$SB/codex-args" 2>/dev/null)"
+
+  : > "$SB/codex-args"
+  WANT_AGENT=codex WANT_TMUX=1 iw --detach -m 'Just this.' feat/three -r backend >/dev/null 2>&1
+  for i in $(seq 1 50); do [[ -s "$SB/codex-args" ]] && break; sleep 0.1; done
+  assert_eq "a prompt with no brief is typed as it is" "Just this." "$(cat "$SB/codex-args" 2>/dev/null)"
 }
 
 test_propose_stores_a_card_for_the_operator() {

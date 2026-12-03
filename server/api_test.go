@@ -508,33 +508,47 @@ func TestAPIRevisesEntriesAndRunsTheQueue(t *testing.T) {
 	}
 }
 
-// A long first prompt becomes the task's brief and the agent is pointed at it:
-// typed into a starting shell, the whole of it would not survive.
+// A long first prompt becomes the task's brief, which iwork fetches from the
+// server by id: no file is written, and the CLI makes the pointer the agent is
+// started on.
 func TestALongFirstPromptBecomesTheBrief(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
 	stub := filepath.Join(dir, "iwork")
-	args, brief := filepath.Join(dir, "args"), filepath.Join(dir, "brief")
-	script := "#!/bin/sh\nif [ \"$1\" = --complete-repos ]; then exit 0; fi\nprintf '%s\\n' \"$@\" > " + args + "\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --brief ]; then cat \"$2\" > " + brief + "; fi; shift; done\n"
+	args := filepath.Join(dir, "args")
+	script := "#!/bin/sh\nif [ \"$1\" = --complete-repos ]; then exit 0; fi\nprintf '%s\\n' \"$@\" > " + args + "\n"
 	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, c := newTestServer(t, ServeConfig{IworkBin: stub, AllowSpawn: true})
+	s, c := newTestServer(t, ServeConfig{IworkBin: stub, AllowSpawn: true})
 	long := "Look into the scraper: " + strings.Repeat("the API answered with an empty body; ", 12)
 	if code, page := c.do("POST", "/new", url.Values{"branch": {"fix/x"}, "repo": {"api"}, "message": {long}, "brief": {"Linear IGLOO-9277"}}, nil); code != 200 {
 		t.Fatalf("start: %d %s", code, page)
 	}
-	got, _ := os.ReadFile(args)
-	b, _ := os.ReadFile(brief)
-	if !strings.Contains(string(got), "-m\n"+briefPointer+"\n--brief\n") || strings.Contains(string(got), "empty body") {
-		t.Errorf("the agent is told to read its brief, not handed the whole prompt:\n%s", got)
+	got := strings.Split(strings.TrimSpace(readFile(t, args)), "\n")
+	if len(got) != 6 || got[0] != "--detach" || got[1] != "--brief-from" || got[3] != "fix/x" || strings.Contains(strings.Join(got, " "), "-m") {
+		t.Fatalf("the agent is started on a brief reference, with no prompt of its own:\n%q", got)
 	}
-	if !strings.HasPrefix(string(b), strings.TrimSpace(long)) || !strings.Contains(string(b), "Linear IGLOO-9277") {
-		t.Errorf("the brief holds the prompt and the brief it came with:\n%s", b)
+	brief, err := s.PendingBrief(context.Background(), got[2])
+	if err != nil || !strings.HasPrefix(brief, strings.TrimSpace(long)) || !strings.Contains(brief, "Linear IGLOO-9277") {
+		t.Errorf("the server holds the prompt and the brief it came with: %q, %v", brief, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "iwork-brief-*")); len(left) != 0 {
+		t.Errorf("no file is written for the brief: %v", left)
 	}
 
 	short := "Fix the typo in the README."
 	c.do("POST", "/new", url.Values{"branch": {"fix/y"}, "repo": {"api"}, "message": {short}}, nil)
-	if got, _ = os.ReadFile(args); !strings.Contains(string(got), "-m\n"+short+"\n") {
-		t.Errorf("a short prompt is typed as it is:\n%s", got)
+	if got := readFile(t, args); !strings.Contains(got, "-m\n"+short+"\n") || strings.Contains(got, "--brief-from") {
+		t.Errorf("a short prompt with no brief is typed as it is:\n%s", got)
 	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

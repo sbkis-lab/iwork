@@ -284,6 +284,7 @@ func (s *Store) Background(ctx context.Context) error {
 		case <-prune.C:
 			_, _ = s.db.ExecContext(ctx, `DELETE FROM changes WHERE at < ?`, s.now().Add(-24*time.Hour).UTC().Format(time.RFC3339))
 			s.PruneSearchLog(ctx)
+			s.PruneBriefs(ctx)
 		case <-poll.C:
 			last = s.pollChanges(ctx, last)
 		}

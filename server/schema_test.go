@@ -481,6 +481,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 	writeAttention(t, s)
 	writeMessages(t, s)
 	writeSearchLog(t, s)
+	writePendingBriefs(t, s)
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -802,6 +803,21 @@ func writeMessages(t *testing.T, s *Store) {
 	add("> Which plan should the export use?\nAgreed: plan A", 1)
 }
 
+// writePendingBriefs fills what schema v15 added: a brief waiting for its task
+// to start and one already stored as a task's, whose text is gone. Fixed ids,
+// so the fixture does not change from one run to the next.
+func writePendingBriefs(t *testing.T, s *Store) {
+	t.Helper()
+	for _, row := range [][]any{
+		{"brief-waiting", "# Waiting\n\nFor its task to start.\n", "2026-12-02T09:00:00Z", nil, "assistant"},
+		{"brief-used", "", "2026-12-02T08:00:00Z", "2026-12-02T08:00:05Z", "panel"},
+	} {
+		if _, err := s.db.Exec(`INSERT INTO pending_briefs(id, text, created_at, consumed_at, created_by) VALUES(?,?,?,?,?)`, row...); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // writeSearchLog fills what schema v14 added: a search by an agent that found
 // something and one the same session refined, and the retention setting.
 func writeSearchLog(t *testing.T, s *Store) {
@@ -823,6 +839,40 @@ func writeSearchLog(t *testing.T, s *Store) {
 	}
 	if err := s.SetSettings(ctx, map[string]string{settingSearchLogDays: "30"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// 0015 adds the briefs the server holds for tasks about to start: a v14
+// database opens with none, and keeps one until it is used.
+func TestAV14DatabaseGainsPendingBriefs(t *testing.T) {
+	body, err := os.ReadFile("testdata/db/v14.db")
+	if err != nil {
+		t.Skip("no v14 fixture")
+	}
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "iwork.db")
+	_ = os.WriteFile(path, body, 0o600)
+	s, err := OpenStore(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM pending_briefs`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d rows, %v", n, err)
+	}
+	id, err := s.CreateBrief(ctx, "# Brief\n", "panel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, err := s.PendingBrief(ctx, id); err != nil || text != "# Brief\n" {
+		t.Fatalf("%q %v", text, err)
+	}
+	if err := s.ConsumeBrief(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PendingBrief(ctx, id); !errors.Is(err, ErrConflict) {
+		t.Fatalf("used: %v", err)
 	}
 }
 

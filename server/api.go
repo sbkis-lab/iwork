@@ -141,7 +141,7 @@ func (s *Server) authorized(w http.ResponseWriter, r *http.Request) bool {
 	if c, err := r.Cookie("iwork_token"); err == nil && s.tokenOK(c.Value) {
 		return true
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/") {
+	if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/mcp" {
 		http.Error(w, "unauthorized: set IWORK_SERVER_TOKEN", http.StatusUnauthorized)
 	} else {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -242,6 +242,10 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/events", s.eventStream)
 
 	m.HandleFunc("POST /api/assistant/actions", s.proposeAction)
+	m.HandleFunc("POST /api/briefs", s.postBrief)
+	m.HandleFunc("GET /api/briefs/{id}", s.getBrief)
+	m.HandleFunc("POST /api/briefs/{id}/consumed", s.consumeBrief)
+	m.HandleFunc("/mcp", s.mcp)
 	s.uiRoutes()
 }
 
@@ -277,17 +281,26 @@ func fail(w http.ResponseWriter, err error, what string) {
 		}
 		w.Header().Set("X-Iwork-Error", "ambiguous")
 		writeText(w, http.StatusConflict, strings.Join(lines, "\n"))
-	case errors.Is(err, ErrNotFound):
-		writeText(w, http.StatusNotFound, what+" not found")
-	case errors.Is(err, ErrExists):
-		writeText(w, http.StatusConflict, what+" already exists")
-	case errors.Is(err, ErrConflict):
-		writeText(w, http.StatusConflict, strings.TrimPrefix(err.Error(), ErrConflict.Error()+": "))
-	case errors.Is(err, ErrInvalid):
-		writeText(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": "))
 	default:
-		writeText(w, http.StatusInternalServerError, "iworkd: "+err.Error())
+		status, text := failText(err, what)
+		writeText(w, status, text)
 	}
+}
+
+// failText is the status and message a store error becomes, for the API and
+// for the MCP tools alike.
+func failText(err error, what string) (int, string) {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return http.StatusNotFound, what + " not found"
+	case errors.Is(err, ErrExists):
+		return http.StatusConflict, what + " already exists"
+	case errors.Is(err, ErrConflict):
+		return http.StatusConflict, strings.TrimPrefix(err.Error(), ErrConflict.Error()+": ")
+	case errors.Is(err, ErrInvalid):
+		return http.StatusBadRequest, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")
+	}
+	return http.StatusInternalServerError, "iworkd: " + err.Error()
 }
 
 // scope resolves the project and task a request names (by id, name or id
@@ -1253,6 +1266,11 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"api_version": apiVersion, "hits": hits})
 		return
 	}
+	writeText(w, http.StatusOK, hitLines(hits))
+}
+
+// hitLines is the text 'iwork search' prints.
+func hitLines(hits []SearchHit) string {
 	var b strings.Builder
 	for _, h := range hits {
 		where := h.ProjectName
@@ -1261,7 +1279,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		}
 		fmt.Fprintf(&b, "[%s %s] %s: %s\n", h.Source, h.Title, where, h.Snippet)
 	}
-	writeText(w, http.StatusOK, b.String())
+	return b.String()
 }
 
 func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {

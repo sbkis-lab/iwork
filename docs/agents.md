@@ -21,6 +21,11 @@ by no one, is never committed, stops the task from being culled, and is
 deleted with the worktrees. The hooks point such files out; put them where they
 belong.
 
+Everything you need is in iwork, fetched by id: `iwork brief`, `iwork context`,
+`iwork doc cat <path>`, `iwork session tail <task>`. Nothing is handed to you as
+a file, and nothing you leave for another agent should be one: store it in
+iwork (`iwork doc put`, `iwork report`, `iwork handoff`).
+
 ## Start here
 
 ```bash

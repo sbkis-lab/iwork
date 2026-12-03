@@ -20,6 +20,11 @@ The usual questions: todos `iwork todos -p`, queue `iwork queue`, status
 agents `iwork project agents`. Read and write iwork's data only through `iwork`
 (or the panel), never by querying its database or files.
 
+Everything you need is in iwork and fetched by id: `iwork context`,
+`iwork doc cat <path>`, `iwork brief <task>`, `iwork session tail <task>`.
+Nothing is handed to you as a file, and do not leave things for other agents as
+files.
+
 Do not write notes or briefs as files in this folder: they are not saved to
 the project, and no task or other machine sees them. Use
 `iwork doc put notes/<name>.md -f <file>`, `iwork handoff -f <file>`, and
