@@ -19,13 +19,15 @@ type inboxItem struct {
 	Summary string
 	Agent   agentRow
 	PR      prAttention
-	Todo    Todo
-	Tool    ToolStatus
-	Prop    proposalRow
-	Decide  []Todo
-	Oldest  string
-	Today   int
-	pinned  bool
+	// Row is the PR as a row of the inbox.
+	Row    prRow
+	Todo   Todo
+	Tool   ToolStatus
+	Prop   proposalRow
+	Decide []Todo
+	Oldest string
+	Today  int
+	pinned bool
 }
 
 // proposalRow is a proposal of the assistant waiting for Start or Discard.
@@ -64,7 +66,7 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 		out = append(out, inboxItem{Kind: "tool", Chip: "tool", Tone: "bad", Since: t.FailingSince, Tool: t, pinned: true})
 	}
 	for _, p := range b.Attention {
-		it := inboxItem{Kind: "pr", PR: p, Since: p.UpdatedAt}
+		it := inboxItem{Kind: "pr", PR: p, Row: b.Rows.row(p.PullRequest, "inbox"), Since: p.Since}
 		switch p.Level {
 		case "fail":
 			it.Chip, it.Tone, it.pinned = "checks failing", "bad", true
@@ -72,13 +74,17 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 			it.Chip, it.Tone = "changes requested", "bad"
 		case "approved":
 			it.Chip, it.Tone = "approved", "ready"
+		case "comment":
+			it.Chip, it.Tone = "commented", "wait"
+		case "waiting":
+			it.Chip, it.Tone = "waiting", "wait"
 		default:
-			it.Chip, it.Tone, it.Since = "no review", "wait", p.CreatedAt
+			it.Chip, it.Tone = "no reviewer", "wait"
 		}
 		out = append(out, it)
 	}
 	for _, p := range b.Reviews {
-		out = append(out, inboxItem{Kind: "pr", Chip: "review requested", Tone: "wait", Since: p.Since, PR: p})
+		out = append(out, inboxItem{Kind: "pr", Chip: "review requested", Tone: "wait", Since: p.Since, PR: p, Row: b.Rows.row(p.PullRequest, "inbox")})
 	}
 	for _, a := range b.Proposals {
 		out = append(out, inboxItem{Kind: "proposal", Chip: "proposal", Tone: "decide", Since: a.CreatedAt, Prop: proposalOf(a)})
@@ -118,6 +124,19 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 		}
 		return out[i].Since < out[j].Since
 	})
+	return out
+}
+
+// olderPRRows are the PRs of the inbox that the window leaves out, as rows
+// for the line that shows them.
+func (b *board) olderPRRows() []prRow {
+	var out []prRow
+	for _, as := range [][]prAttention{b.AttentionOlder, b.ReviewsOlder} {
+		for _, a := range as {
+			out = append(out, b.Rows.row(a.PullRequest, "inbox"))
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
 	return out
 }
 

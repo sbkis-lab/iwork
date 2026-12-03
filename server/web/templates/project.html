@@ -58,7 +58,7 @@
   {{if .PRs}}
   <section class="panel" id="prs">
     <div class="head"><h2>Pull requests <span class="count">{{len .PRs}}</span></h2>{{with .PRsMore}}<span class="muted small">{{.}} older not shown</span>{{end}}</div>
-    <ul class="prs">{{range .PRs}}<li>{{template "prref" .}} {{template "prstate" .}} <span class="prtitle" title="{{.Title}}">{{.Title}}</span><a class="chip" href="/t/{{.TaskID}}" title="{{.TaskName}}, linked by {{.LinkedBy}}">{{.TaskName}}</a></li>{{end}}</ul>
+    <ul class="prs">{{range .PRs}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul>
   </section>
   {{end}}
 

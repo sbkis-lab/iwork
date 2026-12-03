@@ -10,7 +10,7 @@
   <button type="button" class="ctr{{if .Waiting}} hot{{end}}" data-f="agent" aria-pressed="false"><b>{{len .Waiting}}</b> agent{{if ne (len .Waiting) 1}}s{{end}} waiting</button>
   <button type="button" class="ctr" data-f="decide" aria-pressed="false"><b>{{len .Decide}}</b> decision{{if ne (len .Decide) 1}}s{{end}} for you</button>
   <button type="button" class="ctr" data-f="ready" aria-pressed="false"><b>{{len .Ready}}</b> ready follow-up{{if ne (len .Ready) 1}}s{{end}}</button>
-  <button type="button" class="ctr" data-f="pr" aria-pressed="false"><b>{{.PRNeeds}}</b> PR{{if ne .PRNeeds 1}}s{{end}} need{{if eq .PRNeeds 1}}s{{end}} attention</button>
+  <button type="button" class="ctr" data-f="pr" aria-pressed="false" title="{{.PRTip}}"><b>{{.PRNeeds}}</b> PR{{if ne .PRNeeds 1}}s{{end}} need{{if eq .PRNeeds 1}}s{{end}} attention{{with .PROlder}} <span class="ctr-more">+{{.}} older</span>{{end}}</button>
   <a class="ctr" href="#queue"><b>{{.QueueCount}}</b> queued</a>
   {{with .Proposals}}<button type="button" class="ctr hot" data-f="proposal" aria-pressed="false"><b>{{len .}}</b> proposal{{if ne (len .) 1}}s{{end}} to start</button>{{end}}
   {{with .NeedTools}}<button type="button" class="ctr bad" data-f="tool" aria-pressed="false"><b>{{len .}}</b> failing tool{{if ne (len .) 1}}s{{end}}</button>{{end}}
@@ -20,6 +20,7 @@
 <section class="panel inbox{{if .Inbox}} on{{end}}" id="inbox">
   <div class="head"><h2>Inbox{{with .Inbox}} <span class="count">{{len .}}</span>{{end}}</h2><span class="muted small">waited longest first</span></div>
   <ul class="ib">{{range .Inbox}}{{template "inboxrow" .}}{{else}}<li class="quiet-line">Nothing is waiting on you.</li>{{end}}
+  {{if .InboxOlder.Older}}<li class="ib-row k-older" data-f="pr">{{template "prolder" $.InboxOlder}}</li>{{end}}
   <li class="quiet-line ib-none" hidden>Nothing of that kind is waiting.</li></ul>
 </section>
 <section class="panel active-work" id="active">
@@ -84,9 +85,8 @@
   {{if eq .Kind "agent"}}{{with .Agent}}<div class="ib-main clamp" data-key="ia-{{.ID}}"><a class="subj" href="{{if eq .Role "master"}}/p/{{.ProjectID}}{{else}}/t/{{.TaskID}}{{end}}">{{if eq .Role "master"}}master{{else}}{{.TaskName}}{{end}}</a>{{if .ProjectName}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{with $.Summary}}<span class="sum">{{.}}</span>{{end}}</div>
   <time title="waiting since {{.StateAt}}">{{dur .StateAt}}</time>
   <span class="acts"><a class="minibtn" href="/s/{{.ID}}" title="The whole conversation">open</a></span>{{end}}
-  {{else if eq .Kind "pr"}}{{with .PR}}<div class="ib-main clamp" data-key="ip-{{.Repo}}-{{.Number}}">{{template "prref" .PullRequest}}<span class="sum" title="{{.Title}}">{{.Title}}</span>{{if .TaskName}} <a class="chip" href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{end}}</div>
-  <time title="{{.Why}}">{{dur $.Since}}</time>
-  <span class="acts"><a class="minibtn" href="{{prURL .PullRequest}}" target="_blank" rel="noopener noreferrer">GitHub</a></span>{{end}}
+  {{else if eq .Kind "pr"}}<div class="ib-main">{{template "prrow" .Row}}</div>
+  <time title="{{.PR.Why}}">{{dur .Since}}</time>
   {{else if eq .Kind "ready"}}{{with .Todo}}<div class="ib-main clamp" data-key="d{{.ID}}" title="{{.Handle}}">{{template "todosel" .}}{{template "todokind" .}}{{with .Gate}}<span class="gate ready">{{gateDone .}}</span>{{end}}{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{template "todobadges" .}}{{.Text}}</div>
   <time title="ready since {{$.Since}}">{{dur $.Since}}</time>
   {{template "todoacts" .}}{{end}}

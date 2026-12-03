@@ -355,6 +355,36 @@ func (s *Store) deployWaits(ctx context.Context) ([]PullRequest, error) {
 	return out, rows.Err()
 }
 
+// releaseWaits are the merged PRs whose release is looked for: those deploy
+// gates wait on, and those merged since the given time that no release is
+// known to hold.
+func (s *Store) releaseWaits(ctx context.Context, since time.Time) ([]PullRequest, error) {
+	out, err := s.deployWaits(ctx)
+	if err != nil {
+		return nil, err
+	}
+	have := map[string]bool{}
+	for _, p := range out {
+		have[strings.ToLower(p.Ref().String())] = true
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+prCols+` FROM pull_requests pr WHERE pr.state = 'merged' AND pr.merge_commit IS NOT NULL
+		AND pr.merged_at >= ? AND (pr.released_in IS NULL OR pr.released_in = '') ORDER BY pr.merged_at DESC LIMIT 60`, since.UTC().Format(time.RFC3339))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		p, err := scanPR(rows)
+		if err != nil {
+			return nil, err
+		}
+		if !have[strings.ToLower(p.Ref().String())] {
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
+}
+
 // openDeployGates opens the deploy gates waiting on a PR that has been released.
 func (s *Store) openDeployGates(ctx context.Context, r PRRef) (int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM todos WHERE status = 'open' AND gate_kind = 'deploy' AND gate_opened_at IS NULL

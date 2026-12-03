@@ -1,0 +1,241 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Settings are kept in the database, so every machine that uses it shares them
+// and every value is checked here, by whichever server writes it. A key with
+// no row has its default. A new setting is one entry in settingDefs.
+
+type SettingDef struct {
+	Key   string
+	Label string
+	// Kind is number (the default) or list, comma-separated logins.
+	Kind string
+	Help string
+	// Unit follows the number in the form: "days".
+	Unit    string
+	Default string
+	// Min and Max bound a whole number; ZeroMeans says what 0 stands for when
+	// it is allowed.
+	Min, Max  int
+	ZeroMeans string
+}
+
+const (
+	settingPRWindow      = "pr_window_days"
+	settingPRStaleReview = "pr_stale_review_days"
+	settingBotLogins     = "bot_logins"
+)
+
+var settingDefs = []SettingDef{
+	{Key: settingPRWindow, Label: "PR window", Unit: "days", Default: "7", Min: 0, Max: 365, ZeroMeans: "no limit",
+		Help: "Pull requests opened longer ago than this are left out of the PR page, the sidebar badge, Now's counter and its inbox, each with a line that shows the older ones. Merged ones are listed for this long, at most 30 days."},
+	{Key: settingPRStaleReview, Label: "Open without review needs attention after", Unit: "days", Default: "2", Min: 1, Max: 365,
+		Help: "An open pull request nobody has been asked to review, or whose reviewers have not answered, is listed as needing attention once it has waited this long."},
+	{Key: settingBotLogins, Label: "Treat these logins as bots", Kind: "list", Default: "",
+		Help: "Comma-separated GitHub logins. Accounts GitHub types as bots, and logins ending in [bot], are always treated so; list GitHub Apps that show up as users here. Bots' reviews are counted apart from people's."},
+}
+
+func settingDef(key string) (SettingDef, bool) {
+	for _, d := range settingDefs {
+		if d.Key == key {
+			return d, true
+		}
+	}
+	return SettingDef{}, false
+}
+
+// normalize is the value as it is stored, or why it is refused.
+func (d SettingDef) normalize(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if d.Kind == "list" {
+		return normalizeLogins(d.Label, v)
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return "", invalidf("%s must be a whole number of %s", d.Label, d.Unit)
+	}
+	if n < d.Min || n > d.Max {
+		if d.Min == 0 && d.ZeroMeans != "" {
+			return "", invalidf("%s must be between %d and %d %s (0 is %s)", d.Label, d.Min, d.Max, d.Unit, d.ZeroMeans)
+		}
+		return "", invalidf("%s must be between %d and %d %s", d.Label, d.Min, d.Max, d.Unit)
+	}
+	return strconv.Itoa(n), nil
+}
+
+var loginRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*([bot])?$`)
+
+// normalizeLogins is a comma-separated list of GitHub logins, lower case and
+// each once.
+func normalizeLogins(label, v string) (string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, l := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\n' }) {
+		if !loginRe.MatchString(l) || len(l) > 60 {
+			return "", invalidf("%s: '%s' is not a GitHub login", label, l)
+		}
+		l = strings.ToLower(l)
+		if !seen[l] {
+			seen[l] = true
+			out = append(out, l)
+		}
+	}
+	if len(out) > 100 {
+		return "", invalidf("%s: at most 100 logins", label)
+	}
+	return strings.Join(out, ", "), nil
+}
+
+// Setting is a setting as the form shows it.
+type Setting struct {
+	SettingDef
+	Value     string
+	IsDefault bool
+}
+
+func (s *Store) settingValues(ctx context.Context) map[string]string {
+	out := map[string]string{}
+	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM settings`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k, v string
+		if rows.Scan(&k, &v) == nil {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// Settings lists every setting with its value, in the order the form shows.
+func (s *Store) Settings(ctx context.Context) []Setting {
+	stored := s.settingValues(ctx)
+	out := make([]Setting, 0, len(settingDefs))
+	for _, d := range settingDefs {
+		v, ok := stored[d.Key]
+		if !ok {
+			v = d.Default
+		}
+		out = append(out, Setting{SettingDef: d, Value: v, IsDefault: v == d.Default})
+	}
+	return out
+}
+
+// SetSettings validates every value before writing any, so a form with one
+// bad number changes nothing. Values equal to the default are stored as no row.
+func (s *Store) SetSettings(ctx context.Context, values map[string]string) error {
+	clean := map[string]string{}
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		d, ok := settingDef(k)
+		if !ok {
+			return invalidf("no setting '%s'", k)
+		}
+		v, err := d.normalize(values[k])
+		if err != nil {
+			return err
+		}
+		clean[k] = v
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		changed := false
+		for _, k := range keys {
+			d, _ := settingDef(k)
+			var old string
+			err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, k).Scan(&old)
+			switch {
+			case err == sql.ErrNoRows:
+				old = d.Default
+			case err != nil:
+				return err
+			}
+			if old == clean[k] {
+				continue
+			}
+			changed = true
+			if clean[k] == d.Default {
+				_, err = tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, k)
+			} else {
+				_, err = tx.ExecContext(ctx, `INSERT INTO settings(key, value, updated_at, updated_on) VALUES(?,?,?,?)
+					ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_on = excluded.updated_on`,
+					k, clean[k], s.at(), nullable(s.Self))
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if !changed {
+			return nil
+		}
+		return s.change(ctx, tx, "settings", "", "")
+	})
+}
+
+// PRSettings are the settings the pull request views read.
+type PRSettings struct {
+	// WindowDays is how recently a PR was opened to be listed; 0 lists all.
+	WindowDays int
+	// StaleReviewDays is how long an open PR with no review waits before it
+	// needs attention.
+	StaleReviewDays int
+	// Bots are logins to treat as bots, in lower case, besides those GitHub
+	// types as bots.
+	Bots []string
+}
+
+func (p PRSettings) botSet() map[string]bool {
+	out := map[string]bool{}
+	for _, b := range p.Bots {
+		out[b] = true
+	}
+	return out
+}
+
+func (s *Store) PRSettings(ctx context.Context) PRSettings {
+	stored := s.settingValues(ctx)
+	get := func(key string) int {
+		d, _ := settingDef(key)
+		v, ok := stored[key]
+		if !ok {
+			v = d.Default
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			n, _ = strconv.Atoi(d.Default)
+		}
+		return n
+	}
+	set := PRSettings{WindowDays: get(settingPRWindow), StaleReviewDays: get(settingPRStaleReview)}
+	for _, l := range strings.Split(stored[settingBotLogins], ",") {
+		if l = strings.TrimSpace(l); l != "" {
+			set.Bots = append(set.Bots, l)
+		}
+	}
+	return set
+}
+
+// WindowLabel is how the window reads in a sentence: "the last 7 days", or "any time".
+func (p PRSettings) WindowLabel() string {
+	switch p.WindowDays {
+	case 0:
+		return "any time"
+	case 1:
+		return "the last day"
+	}
+	return fmt.Sprintf("the last %d days", p.WindowDays)
+}

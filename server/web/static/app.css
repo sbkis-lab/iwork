@@ -650,3 +650,37 @@ button.as-mark.s-failed { border-left-color: var(--danger); }
 .as-brief, .as-result { margin-top: 6px; font-size: 12px; }
 .as-brief pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .sw-ask .l { font-weight: 600; color: var(--accent); }
+
+/* The PR row, one component wherever a PR is listed. */
+.prs li.r { display: block; white-space: normal; }
+.prrow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; min-width: 0; font-size: 12.5px; }
+.prrow.under { margin-left: 20px; }
+.prrow .stk { color: var(--muted); margin-right: -2px; }
+.prrow .prtitle { flex: 1 1 200px; }
+.prrow .chip { margin: 0; }
+.prrow .pr-line { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 0 12px; line-height: 1.5; }
+.prrow .pr-acts { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: flex-start; padding: 1px 0; }
+.prrow .pc > summary { list-style: none; cursor: pointer; display: inline-block; font-size: 11.5px; line-height: 18px; padding: 0 8px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); border: 1px solid transparent; user-select: none; }
+.prrow .pc > summary.quiet { background: transparent; color: var(--muted); border-color: var(--line); }
+.prrow .pc > summary::before, .prrow .pc > summary::marker { content: ""; display: none; }
+.prrow .pc[open] > summary { border-color: var(--accent); }
+.prrow .pc > form { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; margin-top: 3px; padding: 4px 8px; background: var(--row); border: 1px solid var(--line); border-radius: 6px; }
+.prrow .pc-q { font-weight: 600; }
+.mg { font-size: 11px; white-space: nowrap; padding: 0 5px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); }
+.mg-bad { color: var(--danger); border-color: var(--danger); }
+.mg-queue, .mg-auto { color: var(--work); border-color: color-mix(in srgb, var(--work) 50%, var(--line)); }
+.ckf { font: 11px var(--mono); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
+.w-comment, .w-waiting { color: var(--wait); }
+.prmerged b { font-weight: 600; color: var(--check); }
+details.older { margin-top: 2px; }
+details.older > summary { cursor: pointer; list-style: none; }
+.ib-row.k-older { display: block; }
+.ctr-more { color: var(--muted); font-size: 11px; font-weight: 400; }
+.col-side .prrow .pr-line { flex-direction: column; }
+.settings { max-width: 780px; }
+.set-row { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.set-row:last-of-type { border-bottom: 0; }
+.set-row label { font-weight: 600; display: block; margin-bottom: 3px; }
+.set-in input[type=number] { width: 6em; }
+.set-help { margin: 3px 0 0; max-width: 60ch; }
+.set-go { padding-top: 8px; }

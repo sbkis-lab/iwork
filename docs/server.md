@@ -111,14 +111,32 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   `IWORK_PR_SYNC_DAYS` days, the open ones with `user-review-requested:@me`, and
   those `reviewed-by:@me` updated in the window), then the PRs a live task
   links or a waiting todo names that no search found, by alias, forty to a
-  query. A PR several searches find is kept once. It records
-  each PR's state, draft, branches, checks (the status rollup of its last
-  commit), review decision and merge commit in `pull_requests`, and in
+  query, and one more search for the PRs merged lately (below). The own-PR
+  search reaches back `IWORK_PR_SYNC_DAYS` days, or the PR window of Settings
+  when that is wider (at most 90). A PR several searches find is kept once. One
+  GraphQL fragment records each PR's state, draft, branches, checks (the status
+  rollup of its last commit, with the names and details URLs of the checks that
+  fail or still run, at most ten), review decision, merge commit, head commit,
+  assignees, whether it can merge (`mergeable`, `mergeStateStatus`), its
+  auto-merge request (method, who, when), its merge-queue entry (position,
+  state) and whether its base branch merges through a queue, and who merged it,
+  in `pull_requests`; the merge methods its repository allows in `pr_repos`;
+  and in
   `pr_reviewers` each user login it asks for review (with the time of the
   newest request event among the last thirty; a team's request has no login and
   is left out) and each reviewer's latest review (approved, changes requested,
-  commented or dismissed, with its time; a pending one is left out). The rows of
-  a PR are replaced whole with it. No names are in
+  commented or dismissed, with its time; a pending one is left out), with
+  whether GitHub types the reviewer as a Bot. The rows of a PR are replaced whole
+  with it.
+- **Recently merged.** After the searches, one more finds the PRs merged in the
+  window (at most the last 30 days) in the repos the operator works in: those
+  where the account authored or reviewed a PR, or a task linked one, in the last
+  30 days, as `is:pr is:merged merged:>=<date> repo:a repo:b ...`, split into
+  queries of at most 256 characters and at most four pages each. The release
+  that holds a merged PR is looked for the way deploy gates look for it
+  (below), for those merged in the last 30 days: `released_in` stays empty until
+  a sync has looked, then is the tag, or empty again when releases exist that do
+  not hold it, which the page shows as "not released yet". No names are in
   the code: the account is `gh`'s. Without `gh`, or logged out, the sync is off
   and `/api/health` and `iwork pr sync` say why. With several machines on one
   database each syncs its own account; a PR is one row, written whole.
@@ -136,16 +154,68 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   attention" (checks, stale), which is for those opened by a `gh` account of the
   database or linked to a live task. `iwork pr --review` (`GET /api/prs?review=1`,
   advertised as `pr-review`) lists them.
+- **Who is on a PR.** Bots and people are kept apart. A reviewer is a bot when
+  GitHub types the account as a Bot, its login ends in `[bot]`, or it is in the
+  "Treat these logins as bots" setting. Only a person's review answers a
+  request, and a PR only bots reviewed counts as unreviewed ("bots only" on
+  hover). The author's own comments count for nothing.
 - **In the panel.** A task's PRs head its sidebar and a project's are listed
-  in its own, each with its state, checks and review. Now's inbox has the PRs
-  needing attention: checks failing, changes requested, approved but not
-  merged, or open two days without a review. The PRs page lists those, then
-  every open PR under the live task that links it and that task's project. Todos carry their kind, which
+  in its own. Now's inbox has the PRs needing attention, with the reason: checks
+  failing; changes requested ("alice requested changes"); a person's comment
+  with nothing approved ("alice commented 15m ago", with "approval needed" when
+  the decision is still REVIEW_REQUIRED); a reviewer who has not answered since
+  being asked ("waiting on alice, bob 3d"); nobody asked and no person has
+  reviewed ("open 3d, no reviewer"); or approved but not merged. The last two
+  need the PR to have waited the "open without review" days of Settings
+  (default 2). The PRs page lists those, then
+  every open PR under the live task that links it and that task's project, and
+  ends with Recently merged. Todos carry their kind, which
   one click sets, and a gated todo shows what it waits for first: dimmed
   while waiting, highlighted once ready, with "it happened" for a manual
   gate. Ready follow-ups are in Now's inbox; a project keeps its waiting
   todos in "Waiting on something", grouped by gate. Open `decide` todos are
   one line of the inbox that opens in place.
+- **The PR window.** Settings has "PR window" (days, default 7, 1 to 365, 0 for
+  no limit). PRs opened longer ago than that are left out of the PRs page, the
+  sidebar badge, Now's "PRs need attention" counter and the PR rows of the inbox,
+  and the badge and counter say how many they leave out ("+2 older"). Every list
+  it trims ends with "N older · show", which opens them in place; the page's
+  `?all=1` shows every list whole, and Recently merged lists merges within the
+  window up to 30 days, its older ones behind `?all=1`.
+- **One PR row, and its actions.** Every PR is listed by one template, the row:
+  state, checks (failing ones named on hover, the first linked), review,
+  "conflicts", "behind base", "in merge queue · #N", "auto-merge on (squash)",
+  title, author, the task that links it, when it last moved, who is on it
+  (people asked, people's latest reviews, assignees, a count of bot reviews) and
+  how it relates: "stacked on #N" when its base branch is the head of another open
+  PR in its repo, "pairs with repo#N" when an open PR in another repo of the same
+  task has the same head branch name. The PRs page keeps a stacked PR right under
+  its base and pairs together. Buttons act through the server's `gh` as its
+  account, and each call is on the Tools page:
+
+  | Button | When | Runs |
+  |---|---|---|
+  | Squash and merge, Merge, Rebase and merge | open, not a draft, mergeable, GitHub calls it clean (approved, or no review required), checks pass; the repo's preferred method: squash if allowed, else merge, else rebase | `gh pr merge N --squash\|--merge\|--rebase --match-head-commit SHA -R repo` |
+  | Add to merge queue | the same, when the base branch requires a queue | `gh pr merge N --match-head-commit SHA -R repo` |
+  | Auto-merge | approved, checks still running, the repo allows it | `gh pr merge N --auto --<method> --match-head-commit SHA -R repo` (in a queue repo, as above) |
+  | Cancel auto-merge | auto-merge is on | `gh pr merge N --disable-auto -R repo` |
+  | Update branch | behind its base | `gh pr update-branch N -R repo` |
+  | Ready for review | a draft | `gh pr ready N -R repo` |
+  | Re-run failed checks | checks failed and a failing check has a workflow run in its details URL | `gh run rerun RUN --failed -R repo`, once per run, at most five |
+
+  A queued PR has no button: gh has no command that takes one out of the queue
+  (`--disable-auto` is documented to turn auto-merge off only), so its row says
+  where it is in the queue and the PR's link goes to GitHub. `--admin` is never
+  passed and no protection is bypassed. A button's first click only opens its
+  question; the confirming button posts to `POST /prs/{owner}/{repo}/{number}/{action}`
+  with `confirm=1`. A post without it answers with the row asking and sends
+  nothing. A confirmed one reads the PR again, refuses (409) if the action is
+  no longer on offer or its method changed, runs gh, reads the PR again and
+  answers with the row; GitHub's refusal comes back (502) in gh's words beside
+  the row. These are the panel's alone: a request carrying `X-Iwork-Session` is
+  refused (403), they are same-origin POSTs like every panel write, and they are
+  not on the assistant's allowlist. `--match-head-commit` makes GitHub refuse a
+  merge if the branch moved since the page was read.
 - **Branches.** `task_branches` keeps every branch a task has had, per repo
   (named without its owner, in lower case): the CLI reports each repo's branch
   when it creates a task or adds a repo, and every sync interval (whether or
@@ -256,6 +326,12 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   tools. The top bar has a chip per tool with the time since it last worked;
   `/tools` has the details and the recent calls. A failing tool, or one not
   set up that something would fix, is in Now's inbox.
+- **Settings.** The last item of the sidebar. Values live in the `settings`
+  table, so every machine on the database shares them, and are checked by the
+  server that saves them (all or nothing): the PR window (default 7 days, 0 is
+  no limit), how many days an open PR nobody reviewed waits before it needs
+  attention (default 2) and a comma-separated list of logins to treat as bots
+  (default none). A value at its default is stored as no row.
 - **Also:** todos across projects, search (full text, ignoring accents), Claude
   memories (read-only), templates, and a form that starts a task on this
   machine (`--allow-spawn`, which `iwork server start` sets).
@@ -495,7 +571,7 @@ Rules for changing either:
 | `IWORK_SERVER_TOKEN` | empty | Bearer token; required to serve anything beyond localhost |
 | `IWORK_PR_SYNC` | `on` | `--pr-sync`: sync PRs from GitHub as this machine's `gh` account |
 | `IWORK_PR_SYNC_INTERVAL` | `90s` | `--pr-sync-interval`: how often; at least 30s |
-| `IWORK_PR_SYNC_DAYS` | `10` | `--pr-sync-days`: the account's PRs opened in this many days |
+| `IWORK_PR_SYNC_DAYS` | `10` | `--pr-sync-days`: the account's PRs opened in this many days (more, up to 90, when the PR window of Settings is wider) |
 | `IWORK_GH` | `gh` | `--gh`: the `gh` it runs |
 | `IWORK_CLAUDE` | `claude` on PATH, else where its installers put it | `--claude`: the Claude Code the assistant on Now runs |
 | `IWORK_ASSISTANT_MODEL` | `claude-sonnet-5-5` | `--assistant-model`: the model it runs on by default; the picker in the assistant drawer also offers Opus 5.5 and Haiku 5.5 for a turn |
@@ -544,7 +620,7 @@ writes.
 | `GET`, `POST /api/todos`, `POST /api/todos/{handle}/{done\|drop\|reopen\|queue\|unqueue}` | todos; `GET` lists open ones of a scope (`project=`, or `task=` and `only_task=1` for the task's own and those assigned to it, or `all=1`), narrowed by `kind=` and `state=` (`in-progress`, `queued`, `waiting`, `ready`, `open`, or `all` for those closed in the last week too), each with its `state`; `format=text` groups them for `iwork todos` (advertised as `todo-list`). Exact handle, then prefix, also among those assigned to the task; 409 lists candidates for `nth`. `POST` takes `kind` (`fix`, `improve`, `check`, `decide`; none is unsorted, which stays valid) and `after` (a gate as written; `gate_repo=<owner/name>` names the owner of a `repo#N` in it) |
 | `POST /api/todos/{handle}/kind` `kind`, `POST /api/todos/{handle}/open-gate` | sort a todo (`unsorted` or empty clears it); open its gate by hand. Queuing or assigning a todo whose gate is shut is a 409 |
 | `POST /api/todos/{handle}/gate` `after` | give an open todo a gate, replace it, or clear it (empty `after`); same parsing as `after` on create, and `gate_repo`. A new gate starts shut, or open at once if its PR has merged or its date passed; it takes the todo out of the queue. 409 for a todo a task is working on. Advertised as `todo-set-gate` in `X-Iwork-Features` |
-| `GET /api/prs` | pull requests: every one synced, or with `task=` and `only_task=1` a task's links, or with `project=` its tasks'; `state=` narrows. Links not synced yet are included. Each carries its `reviewers`, and `waiting_for_you` and `you` for this server's `gh` account. `review=1` lists only those waiting for that account's review, the oldest request first (`format=text` gives `iwork pr --review`'s lines; 409 until a sync has learned the account) |
+| `GET /api/prs` | pull requests (each with its `mergeable`, `merge_state`, `auto_merge`, `in_queue`, `failing_checks`, `assignees`, `merged_by` and `released_in` once synced): every one synced, or with `task=` and `only_task=1` a task's links, or with `project=` its tasks'; `state=` narrows. Links not synced yet are included. Each carries its `reviewers`, and `waiting_for_you` and `you` for this server's `gh` account. `review=1` lists only those waiting for that account's review, the oldest request first (`format=text` gives `iwork pr --review`'s lines; 409 until a sync has learned the account) |
 | `POST /api/prs/{link\|unlink}` `task pr` | `pr` is a URL, `owner/repo#N` or `repo#N` (`repo=<owner/name>` is the caller's guess at its owner); `by=agent\|operator`, else who sent it. 201 for a new link |
 | `GET /api/prs/sync` | the PR sync: on or off and why, the `gh` account, last success, last error |
 | `GET /api/queue` | the work queue, oldest first: every project's, or the scope's; `assigned=1` adds the todos tasks are working on |

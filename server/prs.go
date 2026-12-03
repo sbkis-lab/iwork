@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // A pull request as the last sync saw it. One a task links before any sync
@@ -32,6 +34,30 @@ type PullRequest struct {
 	MergedAt    string `json:"merged_at"`
 	MergeCommit string `json:"merge_commit"`
 	SyncedAt    string `json:"synced_at"`
+	// Whether it can merge and what is in the way (mergeable, conflicting or
+	// unknown; clean, blocked, behind, dirty, unstable, has_hooks, draft or
+	// unknown), empty until a sync has asked.
+	Mergeable  string `json:"mergeable,omitempty"`
+	MergeState string `json:"merge_state,omitempty"`
+	// AutoMerge is the method auto-merge will use, empty when it is off.
+	AutoMerge     string `json:"auto_merge,omitempty"`
+	AutoMergeBy   string `json:"auto_merge_by,omitempty"`
+	AutoMergeAt   string `json:"auto_merge_at,omitempty"`
+	InQueue       bool   `json:"in_queue,omitempty"`
+	QueuePosition int    `json:"queue_position,omitempty"`
+	QueueState    string `json:"queue_state,omitempty"`
+	QueueAt       string `json:"queue_enqueued_at,omitempty"`
+	// QueueRequired is whether its base branch merges through a queue.
+	QueueRequired bool   `json:"queue_required,omitempty"`
+	MergedBy      string `json:"merged_by,omitempty"`
+	HeadOID       string `json:"head_oid,omitempty"`
+	// The checks of its last commit that fail or still run.
+	FailingChecks []PRCheck `json:"failing_checks,omitempty"`
+	// ReleasedIn is the release holding a merged PR; ReleaseKnown says a sync
+	// has looked, so an empty ReleasedIn then means not released yet.
+	ReleasedIn   string   `json:"released_in,omitempty"`
+	ReleaseKnown bool     `json:"release_known,omitempty"`
+	Assignees    []string `json:"assignees,omitempty"`
 	// Who is asked for review and what each reviewer last did, by login.
 	Reviewers []PRReviewer `json:"reviewers,omitempty"`
 	// Worked out when read, against the gh account of the machine reading: the
@@ -45,12 +71,31 @@ type PullRequest struct {
 	LinkedAt string `json:"linked_at,omitempty"`
 }
 
+// PRCheck is a check run or status that fails (State failure) or has not
+// finished (pending), with where its details are.
+type PRCheck struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+	URL   string `json:"url,omitempty"`
+}
+
+// PRRepo is the merge methods a repository allows.
+type PRRepo struct {
+	Repo      string `json:"repo"`
+	Squash    bool   `json:"squash"`
+	Merge     bool   `json:"merge"`
+	Rebase    bool   `json:"rebase"`
+	AutoMerge bool   `json:"auto_merge"`
+}
+
 // PRReviewer is a login a PR asks for review, or that has reviewed it, or
 // both: GitHub drops a request once its reviewer reviews and adds it again on
 // a re-request. State is the reviewer's latest verdict (approved,
 // changes_requested, commented or dismissed), empty before any.
 type PRReviewer struct {
-	Login       string `json:"login"`
+	Login string `json:"login"`
+	// Bot is GitHub's own word for the account: a Bot, not a User.
+	Bot         bool   `json:"bot,omitempty"`
 	Requested   bool   `json:"requested,omitempty"`
 	RequestedAt string `json:"requested_at,omitempty"`
 	State       string `json:"state,omitempty"`
@@ -218,12 +263,35 @@ func (s *Store) resolveRepo(ctx context.Context, repo, hint string) (string, err
 }
 
 const prCols = `pr.repo, pr.number, pr.title, pr.url, pr.author, pr.state, pr.draft, pr.head_ref, pr.base_ref, pr.checks, pr.review,
-	coalesce(pr.created_at, ''), coalesce(pr.updated_at, ''), coalesce(pr.merged_at, ''), coalesce(pr.merge_commit, ''), pr.synced_at`
+	coalesce(pr.created_at, ''), coalesce(pr.updated_at, ''), coalesce(pr.merged_at, ''), coalesce(pr.merge_commit, ''), pr.synced_at,
+	pr.mergeable, pr.merge_state, pr.auto_merge, pr.auto_merge_by, coalesce(pr.auto_merge_at, ''), pr.queue_state, pr.queue_position,
+	coalesce(pr.queue_enqueued_at, ''), pr.queue_required, pr.merged_by, pr.head_oid, pr.failing_checks, pr.released_in, pr.assignees`
+
+// prColsLinked is prCols for a PR that may not be synced yet, joined to its link.
+const prColsLinked = `coalesce(pr.repo, l.repo), coalesce(pr.number, l.number), coalesce(pr.title, ''), coalesce(pr.url, ''), coalesce(pr.author, ''),
+	coalesce(pr.state, ''), coalesce(pr.draft, 0), coalesce(pr.head_ref, ''), coalesce(pr.base_ref, ''), coalesce(pr.checks, 'none'),
+	coalesce(pr.review, 'none'), coalesce(pr.created_at, ''), coalesce(pr.updated_at, ''), coalesce(pr.merged_at, ''),
+	coalesce(pr.merge_commit, ''), coalesce(pr.synced_at, ''),
+	coalesce(pr.mergeable, ''), coalesce(pr.merge_state, ''), coalesce(pr.auto_merge, ''), coalesce(pr.auto_merge_by, ''),
+	coalesce(pr.auto_merge_at, ''), coalesce(pr.queue_state, ''), coalesce(pr.queue_position, 0), coalesce(pr.queue_enqueued_at, ''),
+	coalesce(pr.queue_required, 0), coalesce(pr.merged_by, ''), coalesce(pr.head_oid, ''), coalesce(pr.failing_checks, '[]'), pr.released_in, coalesce(pr.assignees, '[]')`
 
 func scanPR(row interface{ Scan(...any) error }, extra ...any) (PullRequest, error) {
 	var p PullRequest
+	var failing, assigned string
+	var released sql.NullString
 	err := row.Scan(append([]any{&p.Repo, &p.Number, &p.Title, &p.URL, &p.Author, &p.State, &p.Draft, &p.HeadRef, &p.BaseRef,
-		&p.Checks, &p.Review, &p.CreatedAt, &p.UpdatedAt, &p.MergedAt, &p.MergeCommit, &p.SyncedAt}, extra...)...)
+		&p.Checks, &p.Review, &p.CreatedAt, &p.UpdatedAt, &p.MergedAt, &p.MergeCommit, &p.SyncedAt,
+		&p.Mergeable, &p.MergeState, &p.AutoMerge, &p.AutoMergeBy, &p.AutoMergeAt, &p.QueueState, &p.QueuePosition,
+		&p.QueueAt, &p.QueueRequired, &p.MergedBy, &p.HeadOID, &failing, &released, &assigned}, extra...)...)
+	p.InQueue = p.QueueState != ""
+	if failing != "" && failing != "[]" {
+		_ = json.Unmarshal([]byte(failing), &p.FailingChecks)
+	}
+	if assigned != "" && assigned != "[]" {
+		_ = json.Unmarshal([]byte(assigned), &p.Assignees)
+	}
+	p.ReleasedIn, p.ReleaseKnown = released.String, released.Valid
 	return p, err
 }
 
@@ -282,7 +350,7 @@ func loadReviewers(ctx context.Context, q prQueryer, refs []PRRef) (map[string][
 		for _, r := range chunk {
 			args = append(args, r.Repo, r.Number)
 		}
-		rows, err := q.QueryContext(ctx, `SELECT repo, number, login, requested, coalesce(requested_at, ''), coalesce(state, ''), coalesce(reviewed_at, '')
+		rows, err := q.QueryContext(ctx, `SELECT repo, number, login, requested, coalesce(requested_at, ''), coalesce(state, ''), coalesce(reviewed_at, ''), bot
 			FROM pr_reviewers WHERE (repo, number) IN (VALUES `+strings.TrimSuffix(strings.Repeat("(?, ?), ", len(chunk)), ", ")+`)`, args...)
 		if err != nil {
 			return nil, err
@@ -290,7 +358,7 @@ func loadReviewers(ctx context.Context, q prQueryer, refs []PRRef) (map[string][
 		for rows.Next() {
 			var r PRRef
 			var x PRReviewer
-			if err := rows.Scan(&r.Repo, &r.Number, &x.Login, &x.Requested, &x.RequestedAt, &x.State, &x.ReviewedAt); err != nil {
+			if err := rows.Scan(&r.Repo, &r.Number, &x.Login, &x.Requested, &x.RequestedAt, &x.State, &x.ReviewedAt, &x.Bot); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -380,10 +448,7 @@ func (s *Store) PRs(ctx context.Context, f PRFilter) ([]PullRequest, error) {
 	linked := f.TaskID != "" || f.ProjectID != ""
 	q := `SELECT ` + prCols + ` FROM pull_requests pr`
 	if linked {
-		q = `SELECT coalesce(pr.repo, l.repo), coalesce(pr.number, l.number), coalesce(pr.title, ''), coalesce(pr.url, ''), coalesce(pr.author, ''),
-			coalesce(pr.state, ''), coalesce(pr.draft, 0), coalesce(pr.head_ref, ''), coalesce(pr.base_ref, ''), coalesce(pr.checks, 'none'),
-			coalesce(pr.review, 'none'), coalesce(pr.created_at, ''), coalesce(pr.updated_at, ''), coalesce(pr.merged_at, ''),
-			coalesce(pr.merge_commit, ''), coalesce(pr.synced_at, ''), l.task_id, t.name, l.linked_by, l.linked_at
+		q = `SELECT ` + prColsLinked + `, l.task_id, t.name, l.linked_by, l.linked_at
 			FROM task_prs l JOIN tasks t ON t.id = l.task_id LEFT JOIN pull_requests pr ON pr.repo = l.repo AND pr.number = l.number`
 		where = append(where, "l.unlinked_at IS NULL")
 		if f.TaskID != "" {
@@ -465,6 +530,8 @@ func (s *Store) UpsertPRs(ctx context.Context, prs []PullRequest) (int, error) {
 				return err
 			}
 			p.SyncedAt, old.SyncedAt = "", ""
+			// The release a merged PR is in is learned apart from the PR.
+			p.ReleasedIn, p.ReleaseKnown = old.ReleasedIn, old.ReleaseKnown
 			if err == nil {
 				by, rerr := loadReviewers(ctx, tx, []PRRef{p.Ref()})
 				if rerr != nil {
@@ -478,14 +545,32 @@ func (s *Store) UpsertPRs(ctx context.Context, prs []PullRequest) (int, error) {
 				}
 				continue
 			}
+			failing, assigned := "[]", "[]"
+			if len(p.FailingChecks) > 0 {
+				b, _ := json.Marshal(p.FailingChecks)
+				failing = string(b)
+			}
+			if len(p.Assignees) > 0 {
+				b, _ := json.Marshal(p.Assignees)
+				assigned = string(b)
+			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO pull_requests(repo, number, title, url, author, state, draft, head_ref, base_ref, checks, review,
-				created_at, updated_at, merged_at, merge_commit, synced_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+				created_at, updated_at, merged_at, merge_commit, synced_at, mergeable, merge_state, auto_merge, auto_merge_by, auto_merge_at,
+				queue_state, queue_position, queue_enqueued_at, queue_required, merged_by, head_oid, failing_checks, assignees)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 				ON CONFLICT(repo, number) DO UPDATE SET repo = excluded.repo, title = excluded.title, url = excluded.url, author = excluded.author,
 					state = excluded.state, draft = excluded.draft, head_ref = excluded.head_ref, base_ref = excluded.base_ref,
 					checks = excluded.checks, review = excluded.review, created_at = excluded.created_at, updated_at = excluded.updated_at,
-					merged_at = excluded.merged_at, merge_commit = excluded.merge_commit, synced_at = excluded.synced_at`,
+					merged_at = excluded.merged_at, merge_commit = excluded.merge_commit, synced_at = excluded.synced_at,
+					mergeable = excluded.mergeable, merge_state = excluded.merge_state, auto_merge = excluded.auto_merge,
+					auto_merge_by = excluded.auto_merge_by, auto_merge_at = excluded.auto_merge_at, queue_state = excluded.queue_state,
+					queue_position = excluded.queue_position, queue_enqueued_at = excluded.queue_enqueued_at,
+					queue_required = excluded.queue_required, merged_by = excluded.merged_by, head_oid = excluded.head_oid,
+					failing_checks = excluded.failing_checks, assignees = excluded.assignees`,
 				p.Repo, p.Number, p.Title, p.URL, p.Author, p.State, p.Draft, p.HeadRef, p.BaseRef, p.Checks, p.Review,
-				nullable(p.CreatedAt), nullable(p.UpdatedAt), nullable(p.MergedAt), nullable(p.MergeCommit), now)
+				nullable(p.CreatedAt), nullable(p.UpdatedAt), nullable(p.MergedAt), nullable(p.MergeCommit), now,
+				p.Mergeable, p.MergeState, p.AutoMerge, p.AutoMergeBy, nullable(p.AutoMergeAt), p.QueueState, p.QueuePosition,
+				nullable(p.QueueAt), p.QueueRequired, p.MergedBy, p.HeadOID, failing, assigned)
 			if err != nil {
 				return fmt.Errorf("%s: %w", p.Ref(), err)
 			}
@@ -502,13 +587,59 @@ func (s *Store) UpsertPRs(ctx context.Context, prs []PullRequest) (int, error) {
 	return changed, err
 }
 
+// SetReleasedIn records that a sync looked for the release holding a merged
+// PR: its tag, or empty when there is none yet.
+func (s *Store) SetReleasedIn(ctx context.Context, r PRRef, tag string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE pull_requests SET released_in = ? WHERE repo = ? AND number = ? AND released_in IS NOT ?`, tag, r.Repo, r.Number, tag)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return s.tx(ctx, func(tx *sql.Tx) error { return s.change(ctx, tx, "pr", "", "") })
+	}
+	return nil
+}
+
+// UpsertPRRepos records the merge methods the synced repositories allow.
+func (s *Store) UpsertPRRepos(ctx context.Context, repos []PRRepo) error {
+	now := s.at()
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		for _, r := range repos {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO pr_repos(repo, squash_allowed, merge_allowed, rebase_allowed, auto_merge_allowed, synced_at) VALUES(?,?,?,?,?,?)
+				ON CONFLICT(repo) DO UPDATE SET squash_allowed = excluded.squash_allowed, merge_allowed = excluded.merge_allowed,
+					rebase_allowed = excluded.rebase_allowed, auto_merge_allowed = excluded.auto_merge_allowed, synced_at = excluded.synced_at`,
+				r.Repo, r.Squash, r.Merge, r.Rebase, r.AutoMerge, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// PRRepos are the merge methods each repo allows, by lower-case name.
+func (s *Store) PRRepos(ctx context.Context) map[string]PRRepo {
+	out := map[string]PRRepo{}
+	rows, err := s.db.QueryContext(ctx, `SELECT repo, squash_allowed, merge_allowed, rebase_allowed, auto_merge_allowed FROM pr_repos`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r PRRepo
+		if rows.Scan(&r.Repo, &r.Squash, &r.Merge, &r.Rebase, &r.AutoMerge) == nil {
+			out[strings.ToLower(r.Repo)] = r
+		}
+	}
+	return out
+}
+
 func replaceReviewers(ctx context.Context, tx *sql.Tx, p PullRequest) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM pr_reviewers WHERE repo = ? AND number = ?`, p.Repo, p.Number); err != nil {
 		return err
 	}
 	for _, r := range p.Reviewers {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO pr_reviewers(repo, number, login, requested, requested_at, state, reviewed_at) VALUES(?,?,?,?,?,?,?)`,
-			p.Repo, p.Number, r.Login, r.Requested, nullable(r.RequestedAt), nullable(r.State), nullable(r.ReviewedAt)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO pr_reviewers(repo, number, login, requested, requested_at, state, reviewed_at, bot) VALUES(?,?,?,?,?,?,?,?)`,
+			p.Repo, p.Number, r.Login, r.Requested, nullable(r.RequestedAt), nullable(r.State), nullable(r.ReviewedAt), r.Bot); err != nil {
 			return err
 		}
 	}
@@ -745,6 +876,30 @@ func (s *Store) livePRTasks(ctx context.Context) map[string]Task {
 		}
 	}
 	return out
+}
+
+// operatorRepos are the repos the operator works in: where login authored or
+// reviewed a PR, or a task linked one, since the given time.
+func (s *Store) operatorRepos(ctx context.Context, login string, since time.Time) ([]string, error) {
+	at := since.UTC().Format(time.RFC3339)
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT repo FROM (
+			SELECT pr.repo FROM pull_requests pr WHERE ? != '' AND coalesce(pr.updated_at, pr.created_at, '') >= ?
+				AND (lower(pr.author) = lower(?) OR EXISTS (SELECT 1 FROM pr_reviewers r WHERE r.repo = pr.repo AND r.number = pr.number
+					AND lower(r.login) = lower(?) AND r.state IS NOT NULL))
+			UNION SELECT repo FROM task_prs WHERE unlinked_at IS NULL AND linked_at >= ?) ORDER BY lower(repo)`, login, at, login, login, at)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // prsToRefresh are the PRs a sync looks up by number because its search may
