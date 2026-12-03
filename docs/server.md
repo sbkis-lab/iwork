@@ -327,8 +327,9 @@ one away. One closes when:
   names); new questions it finds are added, one already open is not added again;
 - the agent runs `iwork answered <id> [--note "..."]` (its own questions only;
   `iwork ask` prints the id and `iwork context` lists the open ones);
-- the operator presses answered or dismiss in the inbox or on the task page,
-  in the background;
+- the operator answers it from the panel (below) and the answer is typed into
+  the agent, or presses answered or dismiss in the inbox or on the task page,
+  in the background (those two tell the agent nothing);
 - with classification off (or no `claude` here), the next prompt of the session
   closes all its open questions as probably answered; the task page lists those
   in a quiet fold for a day;
@@ -338,7 +339,49 @@ When a session ends its questions stay open, marked "session ended", in the
 inbox (counted apart, not as agents waiting) and on the task page, until the
 operator closes them.
 
-**Storage.** Migration 0012 adds `session_questions`, `session_attention` (up to
+**Answering from the panel.** Every open question has an answer box in its
+inbox row and on the task page: a line that grows, Enter sends, Shift+Enter
+breaks the line. A question with a recommendation also has "Use the
+recommendation", which sends `Agreed: <recommendation>`. A session with several
+open questions has "Send answers", one message for every box filled in; Send
+beside a box sends just that one. The message is plain text, a block for each
+question, the question quoted on one line and then the answer:
+
+```
+> Should I commit and open the two PRs?
+Yes, commit and open them.
+```
+
+Only the operator's click on the panel sends anything (a request from an agent
+session is refused), and the server types it only into the tmux pane registered
+for that session (`sessions.pane`, a `%N` id), on the machine the session runs
+on, while the session is live and `tmux display -p -t <pane>
+'#{pane_current_command}'` says the pane still runs something other than a
+shell; else the answer is refused with "the agent is not running in its window;
+open it with iwork claude <task>" and nothing is recorded. The text goes through
+a named buffer loaded from stdin (`load-buffer -b iwork-answer-<id> -`), is
+pasted as one bracketed paste (`paste-buffer -p -d -b ... -t <pane>`, so its
+newlines do not submit early; control characters are removed first, since an
+escape would end the paste), and submitted with `send-keys -t <pane> Enter` after
+150 ms. The text is never an argument of `send-keys`, and tmux is run
+directly, never through a shell. Each delivery is a call of tool `tmux` (`deliver
+answer <task>`) on the Tools page.
+
+If the session's turn ended (waiting, or idle at its prompt) it is typed at once
+and the questions it answers are closed (resolution panel). If the agent is
+working, the message is queued, its questions stay open marked "queued:
+delivered when the agent's turn ends" with a cancel, and it is typed when the
+session turns waiting, before anything else is read of that turn; a turn that
+began by delivering an answer is not classified. One queued message is typed per
+turn end. A delivery that fails leaves the questions open and shows
+"Not delivered: <error>" with the message to copy and a dismiss; so does a queued
+message whose session ended first. A session with no pane, or running on another
+machine, shows a copy button (the same message) instead of Send. The task page
+lists what was sent in the last day, "sent to the agent <time>".
+
+**Storage.** Migration 0013 adds `session_messages` (id, session, text, the
+question ids it answers, queued, delivered, failed or dismissed, the error, when
+created and delivered); a v12 server ignores it. Migration 0012 adds `session_questions`, `session_attention` (up to
 two rows a session, cleared when its next turn starts: what the agent said it
 waits on, and what the turn was found to be) and widens the `templates` check
 with `turn-classifier`. A v11 server ignores the tables and shows every stopped

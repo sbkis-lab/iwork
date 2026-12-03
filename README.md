@@ -497,7 +497,12 @@ agent's recommendation, listed in the inbox (the first inline, the rest folded)
 with any commands it asks you to run, to copy, never run. It stays until it is
 answered: the classifier closes the ones your messages answered or the agent's
 work settled (two of three, if that is what you answered), the agent runs
-`iwork answered`, or you press answered or dismiss. With classification off, your
+`iwork answered`, or you press answered or dismiss. Every open question also has an
+answer box in the inbox and on the task page (Enter sends, Shift+Enter breaks the
+line; "Use the recommendation" sends "Agreed: ..."): the panel types the answer
+into the agent's tmux window as your next message and closes the question once it
+is typed, or waits for the end of the agent's turn if it is working. A session
+with no tmux window gets a copy button instead. With classification off, your
 next prompt closes them as probably answered, listed on the task page for a day.
 A session that ended leaves them open, marked, until you close them; `iwork rm`
 dismisses them. [docs/server.md](docs/server.md) has the details.

@@ -64,7 +64,24 @@
 
 {{define "qtext"}}<span class="q" title="{{.Ref}}">{{.Text}}</span>{{with .Recommendation}}<span class="rec" title="What the agent recommends">recommends: {{.}}</span>{{end}}{{end}}
 
-{{define "qacts"}}<span class="qacts"><form method="post" action="/questions/{{.ID}}/answered" hx-post="/questions/{{.ID}}/answered" hx-swap="none"><button class="mini quiet" title="You answered it yourself">answered</button></form><form method="post" action="/questions/{{.ID}}/dismiss" hx-post="/questions/{{.ID}}/dismiss" hx-swap="none"><button class="mini quiet" title="It needs no answer">dismiss</button></form></span>{{end}}
+{{define "qacts"}}<span class="qacts"><button type="button" class="mini quiet" hx-post="/questions/{{.ID}}/answered" hx-swap="none" title="You answered it yourself">answered</button><button type="button" class="mini quiet" hx-post="/questions/{{.ID}}/dismiss" hx-swap="none" title="It needs no answer">dismiss</button></span>{{end}}
+
+{{/* The answers to one session's open questions, sent as one message typed into its agent. Enter in a box sends that question (app.js); buttons in the form say which. */}}
+{{define "qform"}}{{$f := .}}<form class="qans" id="qf-{{.SessionID}}" method="post" action="/s/{{.SessionID}}/answers" hx-post="/s/{{.SessionID}}/answers" hx-swap="none">
+  {{range .Failed}}<div class="qfail" role="alert"><span>Not delivered: {{.Error}}</span> <details class="qmore" id="qfm-{{.ID}}"><summary>the message</summary><pre class="sentmsg">{{.Text}}</pre></details><span class="qacts"><button type="button" class="mini quiet" data-copy="{{.Text}}" title="Copy it to paste into the session">copy</button><button type="button" class="mini quiet" hx-post="/messages/{{.ID}}/dismiss" hx-swap="none">dismiss</button></span></div>{{end}}
+  {{with .Rows}}{{template "qrow" index . 0}}{{with slice . 1}}{{if $f.Lead}}<details class="qmore" id="qm-{{$f.SessionID}}"><summary>{{len .}} more question{{if ne (len .) 1}}s{{end}}</summary>{{range .}}{{template "qrow" .}}{{end}}</details>{{else}}{{range .}}{{template "qrow" .}}{{end}}{{end}}{{end}}
+  {{if gt (len .) 1}}<div class="qsend">{{if eq $f.Mode "send"}}<button name="all" value="1" class="mini" title="Send every answer you typed, as one message">Send answers</button>{{else if eq $f.Mode "copy"}}<button type="button" class="mini" data-copy-answers title="Copy every answer you typed, as one message">Copy answers</button>{{end}}</div>{{end}}{{end}}
+  {{if eq .Mode "copy"}}<p class="small muted qnote">{{.Note}}</p>{{end}}
+</form>{{end}}
+
+{{define "qrow"}}<div class="qa" data-q="{{.Q.Text}}">
+  {{if .ShowText}}<div class="qa-t">{{template "qtext" .Q}}{{if .Q.Ended}} <span class="muted small" title="The session it was asked in ended">session ended</span>{{end}}</div>{{end}}
+  {{if .Queued}}<div class="qa-wait"><span class="badge queued" title="{{.Queued.First}}">queued</span> <span class="muted small">delivered when the agent's turn ends</span> <button type="button" class="mini quiet" hx-post="/messages/{{.Queued.ID}}/dismiss" hx-swap="none" title="Never send it">cancel</button></div>
+  {{else if .Mode}}<div class="qa-in"><textarea name="a{{.Q.ID}}" rows="1" data-qid="{{.Q.ID}}" data-mode="{{.Mode}}" placeholder="Answer the agent (Enter sends, Shift+Enter for a new line)" aria-label="Your answer to {{.Q.Ref}}"></textarea>
+    {{if eq .Mode "send"}}<button name="only" value="{{.Q.ID}}" class="mini" title="Send this answer to the agent">Send</button>{{with .Q.Recommendation}}<button name="use" value="{{$.Q.ID}}" class="mini quiet" title="Sends: Agreed: {{.}}">Use the recommendation</button>{{end}}{{else}}<button type="button" class="mini" data-copy-answers="{{.Q.ID}}" title="Copy the question and your answer, to paste into the session">Copy</button>{{end}}
+    {{if .Acts}}{{template "qacts" .Q}}{{end}}</div>
+  {{else if .Acts}}{{template "qacts" .Q}}{{end}}
+</div>{{end}}
 
 {{define "agenthead"}}<colgroup><col class="w-state"><col class="w-task"><col class="w-proj"><col>{{if multi}}<col class="w-mach">{{end}}<col class="w-dur"></colgroup>{{end}}
 

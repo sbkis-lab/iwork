@@ -18,8 +18,10 @@ type inboxItem struct {
 	Since   string
 	Summary string
 	Agent   agentRow
-	Asked   askedRow
-	PR      prAttention
+	// Answer is the form that answers the agent's open questions, if it has any.
+	Answer *QForm
+	Asked  askedRow
+	PR     prAttention
 	// Row is the PR as a row of the inbox.
 	Row      prRow
 	Todo     Todo
@@ -68,6 +70,29 @@ func (b *board) askedRows() []askedRow {
 			out = append(out, askedRow{SessionID: q.SessionID, TaskID: q.TaskID, TaskName: q.TaskName, ProjectID: q.ProjectID, ProjectName: q.ProjectName})
 		}
 		out[i].Questions = append(out[i].Questions, q)
+	}
+	return out
+}
+
+// agentForms are the forms that answer the questions of the agents in the
+// inbox, by session.
+func (s *Server) agentForms(ctx context.Context, agents []agentRow) map[string]*QForm {
+	var qs []QuestionItem
+	var ids []string
+	for _, a := range agents {
+		if a.Attn != nil && len(a.Attn.Questions) > 0 {
+			qs = append(qs, a.Attn.Questions...)
+			ids = append(ids, a.ID)
+		}
+	}
+	out := map[string]*QForm{}
+	if len(qs) == 0 {
+		return out
+	}
+	msgs, _ := s.store.Messages(ctx, MessageFilter{SessionIDs: ids, States: []string{msgQueued, msgFailed}})
+	forms := s.answerForms(ctx, qs, msgs, true)
+	for i := range forms {
+		out[forms[i].SessionID] = &forms[i]
 	}
 	return out
 }
@@ -131,6 +156,7 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 	for _, a := range b.Proposals {
 		out = append(out, inboxItem{Kind: "proposal", Chip: "proposal", Tone: "decide", Since: a.CreatedAt, Prop: proposalOf(a)})
 	}
+	forms := s.agentForms(ctx, waiting)
 	for _, a := range waiting {
 		sum := s.lastSaid(ctx, a.ID)
 		if sum == "" {
@@ -140,7 +166,7 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 		if a.State != "waiting" && a.Attn != nil && len(a.Attn.Questions) > 0 {
 			since = a.Attn.Questions[0].CreatedAt
 		}
-		it := inboxItem{Kind: "agent", Chip: "waiting", Tone: "wait", Since: since, Agent: a, Summary: sum}
+		it := inboxItem{Kind: "agent", Chip: "waiting", Tone: "wait", Since: since, Agent: a, Summary: sum, Answer: forms[a.ID]}
 		if a.Attn != nil && len(a.Attn.Questions) > 0 {
 			it.Chip, it.Tone, it.question = "question", "decide", true
 		}

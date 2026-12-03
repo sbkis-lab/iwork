@@ -90,6 +90,18 @@ section { margin-bottom: 12px; }
 .qlist li, .qmore li { margin: 2px 0; }
 .qacts { display: inline-flex; gap: 4px; margin-left: 6px; vertical-align: middle; }
 .qacts form { margin: 0; }
+form.qans { margin: 4px 0 0; }
+.qa { margin: 4px 0; }
+.qa-t { margin-bottom: 2px; }
+.qa-in { display: flex; gap: 4px; align-items: flex-start; }
+.qa-in textarea { flex: 1; min-width: 0; width: auto; height: 26px; min-height: 26px; max-height: 160px; resize: none; line-height: 18px; }
+.qa-in button.mini { flex: none; line-height: 20px; white-space: nowrap; }
+.qa-in .qacts { margin-left: 2px; flex: none; }
+.qa-wait { display: flex; gap: 6px; align-items: center; }
+.qsend { margin-top: 4px; }
+.qnote { margin: 4px 0 0; }
+.qfail { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; margin: 4px 0; padding: 3px 8px; font-size: 12px; background: var(--wait-soft); color: var(--wait); border: 1px solid var(--wait); border-radius: 6px; }
+pre.sentmsg { margin: 0 0 2px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .cmds { margin-top: 3px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .cmd { display: inline-flex; gap: 4px; align-items: center; }
 .cmd code { font-size: 12px; background: var(--idle-soft); padding: 0 5px; border-radius: 4px; }

@@ -479,6 +479,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 	writeProposalModels(t, s)
 	writePRState(t, s)
 	writeAttention(t, s)
+	writeMessages(t, s)
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -775,6 +776,29 @@ func writeAttention(t *testing.T, s *Store) {
 	if err := s.SetTemplate(ctx, "turn-classifier", "", "classify {{.Message}}\n", ""); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// writeMessages fills what schema v13 added: one message in each state.
+func writeMessages(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	add := func(text string, ids ...int64) OutMessage {
+		m, err := s.AddMessage(ctx, "sess-9", text, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if err := s.MessageFailed(ctx, add("> Which plan should the export use?\nplan A", 1).ID, "the agent is not running in its window"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MessageDelivered(ctx, add("> Keep the legacy columns?\nNo.", 2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DismissMessage(ctx, add("> Which plan should the export use?\nplan B", 1).ID); err != nil {
+		t.Fatal(err)
+	}
+	add("> Which plan should the export use?\nAgreed: plan A", 1)
 }
 
 // 0012 adds the questions and the attention of finished turns, and a template

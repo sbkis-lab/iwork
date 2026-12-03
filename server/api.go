@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -30,9 +31,11 @@ type ServeConfig struct {
 	// "model=tokens,model=tokens".
 	ContextWindows string
 	IworkBin       string
-	AllowSpawn     bool
-	Assistant      AssistantConfig
-	Classifier     ClassifierConfig
+	// Tmux is the tmux binary answers are typed with; empty is tmux on PATH.
+	Tmux       string
+	AllowSpawn bool
+	Assistant  AssistantConfig
+	Classifier ClassifierConfig
 }
 
 type Server struct {
@@ -44,10 +47,15 @@ type Server struct {
 	EndStreams context.CancelFunc
 	assistant  *assistant
 	classifier *classifier
+	// tmux types the operator's answers into agents' panes; answerMu keeps one
+	// send or one delivery of queued answers at a time.
+	tmux     tmuxRunner
+	answerMu sync.Mutex
 }
 
 func NewServer(store *Store, cfg ServeConfig) *Server {
-	s := &Server{store: store, config: cfg, mux: http.NewServeMux()}
+	s := &Server{store: store, config: cfg, mux: http.NewServeMux(), tmux: execTmux(cmp.Or(cfg.Tmux, "tmux"))}
+	_ = store.RegisterTool(context.Background(), tmuxTool())
 	s.streams, s.EndStreams = context.WithCancel(context.Background())
 	if cfg.IworkBin != "" {
 		_ = store.RegisterTool(context.Background(), iworkTool(cfg))
