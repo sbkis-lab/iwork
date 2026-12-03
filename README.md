@@ -340,6 +340,9 @@ to start with `iwork context`. The read commands:
 iwork context [-n N]          # this task's brief, decisions and todos; then the project's goal,
                               # open todos, recent decisions, sibling tasks, newest handoff
 iwork search <words>          # the log, todos and every document; --task, --all
+iwork session tail <task|project> [-n N]
+                              # what a live session last said (user and assistant text only);
+                              # a project means its master
 iwork doc ls                  # the project's documents, and each task's
 iwork doc cat notes/x.md      # read one
 iwork project show [-n N]     # the project alone, without a task's view
@@ -587,6 +590,13 @@ why the tmux pane is recorded too. That is the field a coordinating agent can
 match against its list of live sessions to turn a row into something it can
 message. Storing the session id alone would produce a registry naming agents
 that nothing could reach.
+
+To read what one of them has been saying, `iwork session tail <task|project>`
+prints the last 20 messages (`-n` up to 100) of a task's current or latest
+session, or of a project's master: user and assistant text only, each clipped to
+2000 characters, never tool calls or their output. The header names the session
+and its machine, and says which master it picked when a project has several; a
+session on another machine is named, not read.
 
 ### Joining the listing to something you can message
 

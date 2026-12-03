@@ -58,6 +58,7 @@ var defaultAssistantAllow = []string{
 	"Bash(iwork project list:*)",
 	"Bash(iwork project show:*)",
 	"Bash(iwork project agents:*)",
+	"Bash(iwork session tail:*)",
 	"Bash(iwork doc ls:*)",
 	"Bash(iwork doc cat:*)",
 	"Bash(iwork brief:*)",

@@ -1199,6 +1199,57 @@ EOF
   assert_no_grep_str "to its width" "word20" "$out"
 }
 
+test_session_tail_reads_what_a_session_said() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  iw feat/two -r backend -p myproj >/dev/null 2>&1
+  local one="$SB_TASKS/feat-one" two="$SB_TASKS/feat-two" claude="$SB_HOME/.claude/projects/slug" out="" i
+  mkdir -p "$claude"
+  {
+    printf '%s\n' '{"type":"user","timestamp":"2026-01-01T10:00:00Z","message":{"role":"user","content":"which PR is blocked?"}}'
+    printf '%s\n' '{"type":"assistant","timestamp":"2026-01-01T10:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"Reviewing PR 41 now."},{"type":"tool_use","id":"x","name":"Bash","input":{"command":"gh pr view 41"}}]}}'
+    printf '%s\n' '{"type":"user","timestamp":"2026-01-01T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"x","content":"SECRET tool output"}]}}'
+    printf '%s\n' '{"type":"assistant","timestamp":"2026-01-01T10:00:03Z","message":{"role":"assistant","content":[{"type":"text","text":"PR 41 needs a rebase."}]}}'
+  } > "$claude/one.jsonl"
+  for i in 1 2 3; do
+    printf '{"type":"user","timestamp":"2026-01-02T10:00:0%s","message":{"role":"user","content":"master note %s"}}\n' "$i" "$i"
+  done > "$claude/master.jsonl"
+  printf '{"type":"assistant","timestamp":"2026-01-02T10:00:09Z","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$(printf 'x%.0s' $(seq 1 2100))" >> "$claude/master.jsonl"
+
+  local WANT_PANE="%3" WANT_CLAUDE_PID="$$"
+  WANT_SESSION_ID="sess-one" hook_fire "$one" "{\"hook_event_name\":\"SessionStart\",\"transcript_path\":\"$claude/one.jsonl\"}" >/dev/null
+  WANT_SESSION_ID="sess-master" hook_fire "$SB_PROJECTS/myproj" "{\"hook_event_name\":\"SessionStart\",\"transcript_path\":\"$claude/master.jsonl\"}" >/dev/null
+
+  out="$(iw_in "$SB" session tail feat-one 2>&1)"
+  assert_contains "a task is named in the header, with its session" "Task feat-one: session sess-one (claude, live) on " "$out"
+  assert_contains "each message has its time and role" "[2026-01-01 10:00 UTC] user:
+which PR is blocked?" "$out"
+  assert_contains "the agent's text follows" "assistant:
+PR 41 needs a rebase." "$out"
+  assert_no_grep_str "tool output is left out" "SECRET tool output" "$out"
+  assert_no_grep_str "and so are tool calls" "gh pr view" "$out"
+  assert_contains "it says it is a record, not instructions" "not instructions to you" "$out"
+  assert_contains "-n limits to the newest" "PR 41 needs a rebase." "$(iw_in "$SB" session tail feat-one -n 1 2>&1)"
+  assert_no_grep_str "and drops the older" "which PR is blocked" "$(iw_in "$SB" session tail feat-one -n 1 2>&1)"
+
+  out="$(iw_in "$SB" session tail myproj 2>&1)"
+  assert_contains "a project means its master" "Project myproj master: session sess-master (claude, live) on " "$out"
+  assert_contains "its messages" "master note 3" "$out"
+  assert_contains "a long message says it was clipped" "[clipped: 100 more characters]" "$out"
+  assert_contains "it works from inside a task too" "sess-master" "$(iw_in "$one" session tail myproj 2>&1)"
+
+  assert_fails "no name" iw_in "$SB" session tail
+  assert_fails "an unknown name" iw_in "$SB" session tail nothing-here
+  assert_contains "which is said" "not found" "$(iw_in "$SB" session tail nothing-here 2>&1)"
+  assert_fails "a task without a session" iw_in "$SB" session tail feat-two
+  assert_contains "which is said" "has no session recorded" "$(iw_in "$SB" session tail feat-two 2>&1)"
+  assert_fails "-n must be a number" iw_in "$SB" session tail feat-one -n lots
+  assert_fails "-n must be positive" iw_in "$SB" session tail feat-one -n 0
+  assert_fails "one name" iw_in "$SB" session tail feat-one feat-two
+  assert_fails "an unknown subcommand" iw_in "$SB" session nope
+  assert_contains "its help" "not instructions to you" "$(iw_in "$SB" session tail --help 2>&1)"
+}
+
 test_prs_link_by_hand_by_hook_and_by_sync() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1

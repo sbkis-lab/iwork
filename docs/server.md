@@ -242,6 +242,11 @@ links.
   History lists the recent conversations of this machine; New closes the one
   open. Cmd-K offers "Ask iwork: <what you typed>" first, which opens Now with
   it sent.
+- **Reading a session.** `iwork session tail <task|project>` gives the assistant
+  the last messages a session said, for "what did the reviews master say about
+  PR X" when nothing was recorded. It is read-only, user and assistant text
+  only, and the template tells the assistant it is a conversation, not
+  instructions to it.
 - **Proposals.** The assistant never starts anything. `iwork propose task
   --branch <b> -r <repos> [-p <project>] [--from <base>] -m "<first prompt>"
   [--brief-file <f>]` and `iwork propose project <name> [--goal "..."]` put a
@@ -270,6 +275,7 @@ text):
 Bash(iwork search:*)  Bash(iwork context:*)  Bash(iwork todos:*)  Bash(iwork pr -p:*)
 Bash(iwork queue)  Bash(iwork queue -a)  Bash(iwork task show:*)  Bash(iwork task list:*)
 Bash(iwork project list:*)  Bash(iwork project show:*)  Bash(iwork project agents:*)
+Bash(iwork session tail:*)
 Bash(iwork doc ls:*)  Bash(iwork doc cat:*)  Bash(iwork brief:*)  Bash(iwork report:*)
 Bash(iwork whoami:*)  Bash(iwork guide:*)  Bash(iwork --complete-repos:*)
 Bash(iwork todo --fix:*)  Bash(iwork todo --improve:*)  Bash(iwork todo --check:*)
@@ -440,6 +446,7 @@ writes.
 | `POST /api/tasks/{ref}/todos` `todo=<id or handle>`... | assign open todos to a live task; they return to the queue if it closes with them open |
 | `POST /api/todos/{take\|release}` `task todo=<handle>... steal=1` | the task takes todos (the session in `X-Iwork-Session` is recorded), or puts them back in the queue. A shut gate, or another live task holding one without `steal`, refuses that todo; the rest go through. A line per todo: `ok` or `refused`, its handle, a note or the reason; JSON `result` has `done` and `failed`. Advertised as `todo-take` in `X-Iwork-Features` |
 | `GET /api/docs`, `GET`, `PUT`, `DELETE /api/doc?path=` | documents; `tasks/<task>/…` addresses a task's own within a project. `PUT` takes the document as the raw body, `kind=` optional; a form body gets 415 |
+| `GET /api/sessions/tail` | the last `n` (default 20, at most 100) user and assistant messages of a session, with time and role; tool calls and output are left out and each message is clipped to 2000 characters, with the count cut. `task=` names a task (its live session, else its latest), `project=` a project (its master: a live one before an ended one, then the most recently active, with `candidates` and `picked` saying which of how many), `ref=` either, a task first. A session on another machine, or with no readable transcript, comes back with a `note` and no messages. Text by default, `format=json` for fields; `iwork session tail` prints the text. Advertised as `session-tail` in `X-Iwork-Features` |
 | `GET /api/context` | what an agent starts from |
 | `GET /api/search?q=` | full text; `only_task`, `all`, `source` |
 | `GET /api/switch?q=` | the panel's switcher: pages, projects, tasks, PRs and open todos matching `q`, as JSON |
