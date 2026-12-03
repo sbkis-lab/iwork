@@ -274,6 +274,7 @@ Bash(iwork doc ls:*)  Bash(iwork doc cat:*)  Bash(iwork brief:*)  Bash(iwork rep
 Bash(iwork whoami:*)  Bash(iwork guide:*)  Bash(iwork --complete-repos:*)
 Bash(iwork todo --fix:*)  Bash(iwork todo --improve:*)  Bash(iwork todo --check:*)
 Bash(iwork todo --decide:*)  Bash(iwork decided:*)  Bash(iwork propose:*)
+Bash(gh pr view:*)  Bash(gh pr list:*)  Bash(gh pr diff:*)  Bash(gh pr checks:*)  Bash(gh search prs:*)
 Read  Grep  Glob  ToolSearch
 mcp__sentry__get_*  mcp__sentry__search_*  mcp__sentry__find_*
 mcp__claude_ai_Datadog__get_*  mcp__claude_ai_Datadog__search_*  mcp__claude_ai_Datadog__list_*

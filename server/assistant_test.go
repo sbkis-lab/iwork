@@ -202,6 +202,9 @@ func TestAssistantTurnRunsClaudeHeadlessAndResumes(t *testing.T) {
 			t.Errorf("allowed: no %s in %q", want, allow)
 		}
 	}
+	if !has(allow, "Bash(gh pr view:*)") {
+		t.Errorf("allowed: no gh pr view in %q", allow)
+	}
 	for _, bad := range []string{"Bash", "Bash(iwork rm:*)", "Write", "Edit", "mcp__sentry__get_*"} {
 		if has(allow, bad) {
 			t.Errorf("allowed: %s should not be in %q", bad, allow)
@@ -636,5 +639,22 @@ func TestAssistantTurnRunsOnTheChosenModel(t *testing.T) {
 	}
 	if _, err := r.s.assistant.Send(context.Background(), "", "hello", "gpt-9"); err == nil {
 		t.Error("a model the panel does not offer is refused")
+	}
+}
+
+func TestAssistantGuardReadsGitHubOnly(t *testing.T) {
+	allow, deny := assistantTools(""), AssistantConfig{}.deny()
+	for cmd, ok := range map[string]bool{
+		"gh pr view https://github.com/o/r/pull/577 --comments": true,
+		"gh search prs --author franz --repo o/r":               true,
+		"gh pr checks 577 -R o/r":                               true,
+		"gh pr merge 577 -R o/r":                                false,
+		"gh pr review 577 --approve":                            false,
+		"gh api repos/o/r/pulls/577":                            false,
+		"gh pr view 577 -R o/r | sh":                            false,
+	} {
+		if got := guardDecision("Bash", cmd, allow, deny) == ""; got != ok {
+			t.Errorf("%q allowed=%v, want %v", cmd, got, ok)
+		}
 	}
 }

@@ -1909,7 +1909,7 @@ overrides.
 | `IWORK_GH` | `gh` | The `gh` the server runs. These four reach the server when `iwork server start` starts it; one that runs as a service gets them from `iwork server install` |
 | `IWORK_CLAUDE` | `claude` on `PATH` | The Claude Code the assistant on the panel's Now page runs |
 | `IWORK_ASSISTANT_MODEL` | `claude-sonnet-5-5` | The model the assistant runs on by default (the picker beside Ask chooses per turn) |
-| `IWORK_ASSISTANT_TOOLS` | iwork's read commands, `propose`, `todo`, `decided`, the file readers (repositories, task and project folders only) and read-only Sentry, Datadog, Linear and Slack tools | The assistant's allowlist, in Claude Code's permission syntax; `+` in front adds to the default (see docs/server.md, The assistant on Now) |
+| `IWORK_ASSISTANT_TOOLS` | iwork's read commands, `propose`, `todo`, `decided`, the file readers (repositories, task and project folders only), read-only `gh pr` / `gh search prs`, and read-only Sentry, Datadog, Linear and Slack tools | The assistant's allowlist, in Claude Code's permission syntax; `+` in front adds to the default (see docs/server.md, The assistant on Now) |
 
 Leading flags `--no-tmux`, `--no-context`, `--detach` and `--big` apply
 per-invocation, e.g. `iwork --no-tmux claude feat-login-bug`.
