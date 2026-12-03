@@ -233,23 +233,23 @@ func (s *Server) uiTaskTemplate(w http.ResponseWriter, r *http.Request) {
 	s.renderTaskTemplate(w, r, http.StatusOK, t, slug == newSlug, "")
 }
 
-// memberRow is one line of the template form: a companion, or a blank line to
-// add one.
+// memberRow is one line of the template form: a companion. The blank row the
+// page clones to add one is NewRow.
 type memberRow struct {
 	TemplateMember
 	Position int
 	Types    []opt
+	RoleOpts []string
 }
 
 func (s *Server) renderTaskTemplate(w http.ResponseWriter, r *http.Request, status int, t TaskTemplate, isNew bool, problem string) {
 	ctx := r.Context()
 	types, _ := s.store.AgentTypes(ctx)
 	var rows []memberRow
-	for i, m := range append(append([]TemplateMember{}, t.Members...), TemplateMember{Role: "consult"}) {
-		types := typeOpts(types, m.AgentType)
-		types = append([]opt{{"", "none", m.AgentType == ""}}, types...)
-		rows = append(rows, memberRow{m, i + 1, types})
+	for i, m := range t.Members {
+		rows = append(rows, memberRow{m, i + 1, typeOpts(types, m.AgentType), memberRoles})
 	}
+	newRow := memberRow{TemplateMember{Role: "consult"}, len(rows) + 1, typeOpts(types, ""), memberRoles}
 	title := t.Name
 	if isNew {
 		title = "New template"
@@ -265,7 +265,7 @@ func (s *Server) renderTaskTemplate(w http.ResponseWriter, r *http.Request, stat
 	}
 	d := s.store.ScopeDefaults(ctx)
 	s.renderStatus(w, r, status, "task_template", pageData{"Title": title, "T": t, "New": isNew, "Edited": templateEdited(t), "Error": problem,
-		"ExecutorOpts": typeOpts(types, t.Executor), "Members": rows, "Roles": memberRoles, "Projects": projects,
+		"ExecutorOpts": typeOpts(types, t.Executor), "Members": rows, "NewRow": newRow, "Roles": memberRoles, "Projects": projects,
 		"DefaultIn": d.InProject == t.Slug, "DefaultOutside": d.Standalone == t.Slug, "Live": false})
 }
 

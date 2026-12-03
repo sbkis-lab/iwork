@@ -1393,3 +1393,33 @@
     if (theirs && theirs !== mine) location.reload();
   });
 })();
+
+// A template's companions: add, remove and reorder rows in place; the
+// positions the server orders them by follow the rows.
+(function () {
+  function renumber(tb) {
+    var rows = tb.querySelectorAll("tr.member");
+    rows.forEach(function (tr, i) { tr.querySelector('input[name="member_pos"]').value = i + 1; });
+    var none = document.getElementById("members-none");
+    if (none) none.hidden = rows.length > 0;
+  }
+  document.addEventListener("click", function (e) {
+    var t = e.target;
+    if (t.id === "member-add") {
+      var tpl = document.getElementById("member-new");
+      var tb = document.querySelector("#members tbody");
+      if (!tpl || !tb) return;
+      tb.appendChild(tpl.content.firstElementChild.cloneNode(true));
+      renumber(tb);
+      return;
+    }
+    var row = t.closest && t.closest("#members tr.member");
+    if (!row) return;
+    var body = row.parentNode;
+    if (t.hasAttribute("data-remove")) row.remove();
+    else if (t.getAttribute("data-move") === "-1" && row.previousElementSibling) body.insertBefore(row, row.previousElementSibling);
+    else if (t.getAttribute("data-move") === "1" && row.nextElementSibling) body.insertBefore(row.nextElementSibling, row);
+    else return;
+    renumber(body);
+  });
+})();

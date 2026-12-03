@@ -12,18 +12,23 @@
     <select name="executor">{{range .ExecutorOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
   <fieldset class="choices">
     <legend>Companions</legend>
-    <p class="small muted">consult: the executor may ask it. sign-off: its verdict is needed before the pull request. watch: runs on events such as a push. Order by the numbers; "none" removes a line, and the last line adds one.</p>
-    <table class="tasks members">
-    <thead><tr><th>#</th><th>Agent type</th><th>Role</th></tr></thead>
-    <tbody>{{range .Members}}<tr>
-      <td><input name="member_pos" type="number" min="1" max="99" value="{{.Position}}" aria-label="Position" class="num"></td>
-      <td><select name="member_type" aria-label="Agent type">{{range .Types}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></td>
-      <td><select name="member_role" aria-label="Role">{{$role := .Role}}{{range $.Roles}}<option{{if eq . $role}} selected{{end}}>{{.}}</option>{{end}}</select></td>
-    </tr>{{end}}</tbody>
+    <p class="small muted">consult: the executor may ask it. sign-off: its verdict is needed before the pull request. watch: runs on events such as a push.</p>
+    <table class="tasks members" id="members">
+    <thead><tr><th>Agent type</th><th>Role</th><th></th></tr></thead>
+    <tbody>{{range .Members}}{{template "memberrow" .}}{{end}}</tbody>
     </table>
+    <p class="quiet-line" id="members-none"{{if .Members}} hidden{{end}}>No companions: the executor works alone.</p>
+    <template id="member-new">{{template "memberrow" .NewRow}}</template>
+    <div><button type="button" class="mini" id="member-add">+ Add companion</button></div>
   </fieldset>
   <div><button>Save</button></div>
 </form>
 {{if and (not .New) $t.Builtin .Edited}}<form method="post" action="/agents/templates/{{$t.Slug}}/reset" hx-post="/agents/templates/{{$t.Slug}}/reset" hx-swap="none" class="inline"><button class="quiet">Back to the built-in template</button></form>{{end}}
 {{if and (not .New) (not $t.Builtin)}}<form method="post" action="/agents/templates/{{$t.Slug}}/delete" hx-post="/agents/templates/{{$t.Slug}}/delete" hx-swap="none" class="inline"><button class="quiet">Delete</button></form>{{end}}
 {{end}}
+
+{{define "memberrow"}}<tr class="member">
+  <td><input type="hidden" name="member_pos" value="{{.Position}}"><select name="member_type" aria-label="Agent type">{{range .Types}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></td>
+  <td><select name="member_role" aria-label="Role">{{$role := .Role}}{{range $.RoleOpts}}<option{{if eq . $role}} selected{{end}}>{{.}}</option>{{end}}</select></td>
+  <td class="member-acts"><button type="button" class="mini quiet" data-move="-1" title="Move up" aria-label="Move up">↑</button><button type="button" class="mini quiet" data-move="1" title="Move down" aria-label="Move down">↓</button><button type="button" class="mini quiet" data-remove title="Remove" aria-label="Remove">×</button></td>
+</tr>{{end}}
