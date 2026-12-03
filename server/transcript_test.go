@@ -144,3 +144,13 @@ func TestTaskPageShowsItsSession(t *testing.T) {
 		t.Error("with no agent running, the last session is shown, and not polled")
 	}
 }
+
+func TestHookRefusalShowsTheReason(t *testing.T) {
+	got := hookRefusal("PreToolUse:Read hook error: ['/opt/iwork/server/iworkd' 'assistant-guard']: /etc/hosts is outside the folders the iwork assistant may read")
+	if got != "Refused: /etc/hosts is outside the folders the iwork assistant may read" {
+		t.Errorf("got %q", got)
+	}
+	if got := hookRefusal("exit 1"); got != "exit 1" {
+		t.Errorf("other errors stay as they are: %q", got)
+	}
+}

@@ -192,6 +192,34 @@ func (c AssistantConfig) deny() []string {
 	return append(append([]string{}, assistantDeny...), c.Deny...)
 }
 
+const defaultAssistantModel = "claude-sonnet-5-5"
+
+type modelChoice struct{ ID, Label string }
+
+var assistantModels = []modelChoice{{"claude-sonnet-5-5", "Sonnet 5.5"}, {"claude-opus-5-5", "Opus 5.5"}, {"claude-haiku-5-5", "Haiku 5.5"}}
+
+// models are what the panel offers: the configured model first, then the rest.
+func (c AssistantConfig) models() []modelChoice {
+	out := []modelChoice{{c.Model, c.Model}}
+	for _, m := range assistantModels {
+		if m.ID == c.Model {
+			out[0].Label = m.Label
+		} else {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (c AssistantConfig) offers(model string) bool {
+	for _, m := range c.models() {
+		if m.ID == model {
+			return true
+		}
+	}
+	return false
+}
+
 // claudeArgs is one turn's command line; the prompt goes on stdin, so no
 // prompt can be read as a flag or swallowed by --allowedTools.
 func (c AssistantConfig) claudeArgs(system, resume, newSession string) []string {
@@ -526,6 +554,7 @@ type assistant struct {
 type turn struct {
 	cancel  context.CancelFunc
 	prompt  string
+	model   string
 	started time.Time
 	mu      sync.Mutex
 	live    strings.Builder
@@ -546,7 +575,7 @@ type TurnView struct {
 
 func newAssistant(s *Server, cfg AssistantConfig) *assistant {
 	if cfg.Model == "" {
-		cfg.Model = "sonnet"
+		cfg.Model = defaultAssistantModel
 	}
 	if cfg.TurnLimit <= 0 {
 		cfg.TurnLimit = 10 * time.Minute
@@ -617,10 +646,15 @@ const assistantPromptMax = 64 << 10
 
 // Send starts a turn: a new thread when threadID is empty. It returns once
 // Claude Code has started; the turn runs on.
-func (a *assistant) Send(ctx context.Context, threadID, prompt string) (AssistantThread, error) {
+func (a *assistant) Send(ctx context.Context, threadID, prompt, model string) (AssistantThread, error) {
 	prompt = strings.TrimSpace(strings.ReplaceAll(prompt, "\r\n", "\n"))
 	if prompt == "" {
 		return AssistantThread{}, invalidf("ask something")
+	}
+	if model == "" {
+		model = a.cfg.Model
+	} else if !a.cfg.offers(model) {
+		return AssistantThread{}, invalidf("the assistant does not run on %q", model)
 	}
 	if len(prompt) > assistantPromptMax {
 		return AssistantThread{}, invalidf("a prompt may be at most 64 KiB")
@@ -647,7 +681,7 @@ func (a *assistant) Send(ctx context.Context, threadID, prompt string) (Assistan
 		return th, conflictf("a turn is already running in this conversation; wait for it or stop it")
 	}
 	runCtx, cancel := context.WithTimeout(a.base, a.cfg.TurnLimit)
-	t := &turn{cancel: cancel, prompt: prompt, started: time.Now(), done: make(chan struct{})}
+	t := &turn{cancel: cancel, prompt: prompt, model: model, started: time.Now(), done: make(chan struct{})}
 	a.turns[th.ID] = t
 	delete(a.lastErr, th.ID)
 	a.mu.Unlock()
@@ -703,7 +737,9 @@ func (a *assistant) start(reqCtx, runCtx context.Context, th AssistantThread, pr
 	if session == "" {
 		fresh = newID()
 	}
-	cmd := exec.CommandContext(runCtx, a.cfg.Claude, a.cfg.claudeArgs(system, session, fresh)...)
+	cfg := a.cfg
+	cfg.Model = t.model
+	cmd := exec.CommandContext(runCtx, cfg.Claude, cfg.claudeArgs(system, session, fresh)...)
 	cmd.Dir = a.cfg.Dir
 	cmd.Env = a.env(th.ID)
 	cmd.Stdin = strings.NewReader(prompt)

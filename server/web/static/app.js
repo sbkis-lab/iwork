@@ -161,6 +161,21 @@
     }
     setTimeout(function () { q.readOnly = true; if (s) s.disabled = true; }, 0);
   });
+  // The model picked last stays picked, on this browser only.
+  function syncModel() {
+    var m = document.getElementById("as-model");
+    if (!m || m.dataset.bound) return;
+    m.dataset.bound = "1";
+    try {
+      var saved = localStorage.getItem("iwork.assistant.model");
+      if (saved && m.querySelector('option[value="' + CSS.escape(saved) + '"]')) m.value = saved;
+    } catch (_) {}
+    m.addEventListener("change", function () {
+      try { localStorage.setItem("iwork.assistant.model", m.value); } catch (_) {}
+    });
+  }
+  syncModel();
+  document.addEventListener("htmx:afterSettle", syncModel);
   function ask(text) {
     var f = document.createElement("form");
     f.method = "post";
@@ -170,6 +185,16 @@
     i.name = "prompt";
     i.value = text;
     f.appendChild(i);
+    try {
+      var m = localStorage.getItem("iwork.assistant.model");
+      if (m) {
+        var mi = document.createElement("input");
+        mi.type = "hidden";
+        mi.name = "model";
+        mi.value = m;
+        f.appendChild(mi);
+      }
+    } catch (_) {}
     document.body.appendChild(f);
     f.submit();
   }

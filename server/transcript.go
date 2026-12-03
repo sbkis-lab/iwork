@@ -362,7 +362,7 @@ func parseTranscriptLine(line []byte) []TranscriptItem {
 		case "tool_use":
 			items = append(items, TranscriptItem{Kind: "tool", Text: toolLine(b.Name, b.Input), At: l.Timestamp})
 		case "tool_result":
-			items = append(items, TranscriptItem{Kind: "result", Text: oneLine(blockText(b.Content), 160), At: l.Timestamp, Err: b.IsError})
+			items = append(items, TranscriptItem{Kind: "result", Text: oneLine(hookRefusal(blockText(b.Content)), 160), At: l.Timestamp, Err: b.IsError})
 		}
 	}
 	return items
@@ -420,6 +420,17 @@ func blockText(raw json.RawMessage) string {
 		}
 	}
 	return ""
+}
+
+// Claude Code reports a hook's refusal as "PreToolUse:Read hook error: [<hook
+// command>]: <reason>"; the reason is what a reader wants.
+var hookErrorPrefix = regexp.MustCompile(`^\s*PreToolUse:\S+ hook error: \[[^\]]*\]:\s*`)
+
+func hookRefusal(s string) string {
+	if loc := hookErrorPrefix.FindStringIndex(s); loc != nil {
+		return "Refused: " + s[loc[1]:]
+	}
+	return s
 }
 
 func oneLine(s string, max int) string {

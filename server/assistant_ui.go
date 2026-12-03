@@ -28,7 +28,7 @@ type actionView struct {
 
 type assistantView struct {
 	On      bool
-	Model   string
+	Models  []modelChoice
 	Threads []AssistantThread
 	Thread  *AssistantThread
 	Blocks  []convBlock
@@ -41,7 +41,7 @@ const assistantItems = 160
 
 func (s *Server) assistantView(ctx context.Context, threadID string) assistantView {
 	a := s.assistant
-	v := assistantView{On: a.on(), Model: a.cfg.Model, Spawn: s.config.AllowSpawn && s.config.IworkBin != ""}
+	v := assistantView{On: a.on(), Models: a.cfg.models(), Spawn: s.config.AllowSpawn && s.config.IworkBin != ""}
 	v.Threads, _ = s.store.Threads(ctx, 12)
 	if threadID == "" {
 		return v
@@ -134,7 +134,7 @@ func (s *Server) actionView(a AssistantAction, spawn bool) *actionView {
 }
 
 func (s *Server) uiAssistantSend(w http.ResponseWriter, r *http.Request) {
-	th, err := s.assistant.Send(r.Context(), r.FormValue("thread"), r.FormValue("prompt"))
+	th, err := s.assistant.Send(r.Context(), r.FormValue("thread"), r.FormValue("prompt"), r.FormValue("model"))
 	if err != nil {
 		flash(w, r, storeMessage(err))
 	}

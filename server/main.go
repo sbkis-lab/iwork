@@ -31,7 +31,7 @@ Usage:
                 [--projects-dir <d>] [--tasks-dir <d>] [--repo-dir <d>] [--claude-dir <d>] [--codex-dir <d>] [--context-windows <m=n,...>]
                 [--iwork <path>] [--allow-spawn] [--min-client-api N]
                 [--pr-sync on|off] [--pr-sync-interval 90s] [--pr-sync-days 10] [--gh <path>]
-                [--claude <path>] [--assistant-dir <d>] [--assistant-model sonnet] [--assistant-tools <list>]
+                [--claude <path>] [--assistant-dir <d>] [--assistant-model claude-sonnet-5-5] [--assistant-tools <list>]
                 [--assistant-turn-limit 10m]
   iworkd import --db <file> --projects-dir <d> [--tasks-dir <d>] [--project <p>]...
                 [--dry-run] [--write-markers]
@@ -207,7 +207,7 @@ func cmdServe(args []string) error {
 	ghBin := fs.String("gh", envOr("IWORK_GH", "gh"), "the gh binary the PR sync runs")
 	claudeBin := fs.String("claude", envOr("IWORK_CLAUDE", "claude"), "the claude binary the assistant on Now runs")
 	assistantDir := fs.String("assistant-dir", "", "the assistant's folder (default <state-dir>/assistant)")
-	assistantModel := fs.String("assistant-model", envOr("IWORK_ASSISTANT_MODEL", "sonnet"), "the model the assistant runs on")
+	assistantModel := fs.String("assistant-model", envOr("IWORK_ASSISTANT_MODEL", defaultAssistantModel), "the model the assistant runs on by default; the panel also offers the other current models")
 	assistantToolList := fs.String("assistant-tools", os.Getenv("IWORK_ASSISTANT_TOOLS"), "the assistant's allowlist, in Claude Code's permission syntax (+ adds to the default)")
 	turnLimit := fs.String("assistant-turn-limit", "10m", "how long one assistant turn may run")
 	_ = fs.Parse(args)

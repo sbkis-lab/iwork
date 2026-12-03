@@ -109,8 +109,9 @@
 {{define "assistant"}}<section class="panel assistant{{if .Thread}} open{{end}}" id="assistant">
   <form method="post" action="/assistant" class="as-form" id="as-form">
     <input type="hidden" name="thread" value="{{with .Thread}}{{.ID}}{{end}}">
-    <textarea name="prompt" id="as-q" rows="{{if .Thread}}2{{else}}1{{end}}" required aria-label="Ask iwork" placeholder="{{if .Thread}}Reply{{else}}Ask iwork: paste an error link to investigate, or ask what happened to something{{end}}"{{if or .Turn.Running (not .On)}} disabled{{end}}{{if not .On}} data-off{{end}}></textarea>
+    <textarea name="prompt" id="as-q" rows="2" required aria-label="Ask iwork" placeholder="{{if .Thread}}Reply{{else}}Ask iwork: paste an error link to investigate, or ask what happened to something{{end}}"{{if or .Turn.Running (not .On)}} disabled{{end}}{{if not .On}} data-off{{end}}></textarea>
     <span class="as-side">
+      <select name="model" class="as-model" id="as-model" aria-label="Model" title="The model this turn runs on">{{range .Models}}<option value="{{.ID}}">{{.Label}}</option>{{end}}</select>
       <span id="as-ctl">{{template "assistantctl" .}}</span>
       {{if .Threads}}<details class="pop as-threads" id="as-threads"><summary class="minibtn" title="Earlier conversations">History</summary>
         <ul>{{range .Threads}}<li><a href="/?a={{.ID}}#assistant"{{if $.Thread}}{{if eq .ID $.Thread.ID}} class="cur"{{end}}{{end}}>{{.Title}}</a> <time class="muted" title="{{.UpdatedAt}}">{{ago .UpdatedAt}}</time></li>{{end}}</ul></details>{{end}}

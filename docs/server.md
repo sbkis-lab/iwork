@@ -387,7 +387,7 @@ Rules for changing either:
 | `IWORK_PR_SYNC_DAYS` | `10` | `--pr-sync-days`: the account's PRs opened in this many days |
 | `IWORK_GH` | `gh` | `--gh`: the `gh` it runs |
 | `IWORK_CLAUDE` | `claude` on PATH, else where its installers put it | `--claude`: the Claude Code the assistant on Now runs |
-| `IWORK_ASSISTANT_MODEL` | `sonnet` | `--assistant-model`: the model it runs on |
+| `IWORK_ASSISTANT_MODEL` | `claude-sonnet-5-5` | `--assistant-model`: the model it runs on by default; the picker beside Ask also offers Opus 5.5 and Haiku 5.5 for a turn |
 | `IWORK_ASSISTANT_TOOLS` | the list below | `--assistant-tools`: its allowlist; `+` in front adds to the default instead of replacing it |
 
 ## Security

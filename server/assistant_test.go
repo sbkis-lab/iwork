@@ -97,7 +97,7 @@ func newAssistantRig(t *testing.T, spawn bool, limit time.Duration) assistantRig
 
 func (r assistantRig) send(thread, prompt string) string {
 	r.c.t.Helper()
-	th, err := r.s.assistant.Send(context.Background(), thread, prompt)
+	th, err := r.s.assistant.Send(context.Background(), thread, prompt, "")
 	if err != nil {
 		r.c.t.Fatalf("send %q: %v", prompt, err)
 	}
@@ -185,7 +185,7 @@ func TestAssistantTurnRunsClaudeHeadlessAndResumes(t *testing.T) {
 		t.Fatalf("two turns, two runs: %d", len(runs))
 	}
 	first, second := runs[0], runs[1]
-	for flag, want := range map[string]string{"--output-format": "stream-json", "--model": "sonnet", "--permission-mode": "dontAsk",
+	for flag, want := range map[string]string{"--output-format": "stream-json", "--model": "claude-sonnet-5-5", "--permission-mode": "dontAsk",
 		"--permission-prompts": "none", "--tools": "Bash,Read,Grep,Glob,ToolSearch"} {
 		if got := flagValue(first, flag); got != want {
 			t.Errorf("%s %q, want %q", flag, got, want)
@@ -399,7 +399,7 @@ func TestAssistantStopKillsTheTurn(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if _, err := r.s.assistant.Send(context.Background(), id, "and again"); err == nil || !strings.Contains(err.Error(), "already running") {
+	if _, err := r.s.assistant.Send(context.Background(), id, "and again", ""); err == nil || !strings.Contains(err.Error(), "already running") {
 		t.Fatalf("one turn at a time: %v", err)
 	}
 	_, page := r.c.do("GET", "/assistant/"+id, nil, nil)
@@ -480,7 +480,7 @@ func TestAssistantErrorsShowInlineAndOnTheToolsChip(t *testing.T) {
 	}
 
 	r.s.assistant.cfg.Claude = filepath.Join(r.dir, "no-such-claude")
-	if _, err := r.s.assistant.Send(ctx, id, "hello"); err == nil {
+	if _, err := r.s.assistant.Send(ctx, id, "hello", ""); err == nil {
 		t.Fatal("a missing claude is an error")
 	}
 	ts, _ = r.store.ToolStatuses(ctx, r.store.Self)
@@ -621,5 +621,20 @@ func TestAssistantDirIsNeverATaskOrProject(t *testing.T) {
 	claudeMD, _ := os.ReadFile(filepath.Join(dir, "CLAUDE.md"))
 	if !strings.Contains(string(marker), "IWORK_ASSISTANT=1") || !strings.Contains(string(claudeMD), "iwork guide") {
 		t.Fatalf("marker %q, CLAUDE.md %q", marker, claudeMD)
+	}
+}
+
+func TestAssistantTurnRunsOnTheChosenModel(t *testing.T) {
+	r := newAssistantRig(t, true, time.Minute)
+	th, err := r.s.assistant.Send(context.Background(), "", "hello", "claude-opus-5-5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.wait(th.ID)
+	if got := flagValue(r.argvs()[0], "--model"); got != "claude-opus-5-5" {
+		t.Errorf("--model %q", got)
+	}
+	if _, err := r.s.assistant.Send(context.Background(), "", "hello", "gpt-9"); err == nil {
+		t.Error("a model the panel does not offer is refused")
 	}
 }
