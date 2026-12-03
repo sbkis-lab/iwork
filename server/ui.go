@@ -32,7 +32,7 @@ var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 var pages = map[string]*template.Template{}
 
 func init() {
-	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs", "settings"} {
+	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs", "settings", "search_log"} {
 		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/nav.html", "web/templates/assistant.html", "web/templates/"+page+".html"))
 	}
 }
@@ -110,21 +110,7 @@ var templateFuncs = template.FuncMap{
 		}
 		return "/doc?" + v.Encode()
 	},
-	"hitURL": func(h SearchHit) string {
-		switch h.Source {
-		case "doc":
-			return "/doc?id=" + url.QueryEscape(h.Ref)
-		case "todo":
-			if h.ProjectID != "" {
-				return "/todos?status=all&project=" + url.QueryEscape(h.ProjectID)
-			}
-			return "/t/" + h.TaskID
-		}
-		if h.TaskID != "" {
-			return "/t/" + h.TaskID
-		}
-		return "/p/" + h.ProjectID
-	},
+	"hitURL": hitPath,
 }
 
 func ago(rfc string) string {
@@ -618,6 +604,7 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("GET /settings", s.uiSettings)
 	m.HandleFunc("POST /settings", s.uiSaveSettings)
 	m.HandleFunc("GET /api/switch", s.apiSwitch)
+	m.HandleFunc("GET /search/log", s.uiSearchLog)
 	m.HandleFunc("POST /assistant", s.uiAssistantSend)
 	m.HandleFunc("GET /assistant/threads", s.uiAssistantThreads)
 	m.HandleFunc("GET /assistant/{id}", s.uiAssistantConv)
@@ -1848,9 +1835,14 @@ func (s *Server) uiSearch(w http.ResponseWriter, r *http.Request) {
 	var errText string
 	if q != "" {
 		var err error
+		started := time.Now()
 		hits, err = s.store.Search(r.Context(), q, SearchFilter{Limit: 200, Context: 48, Marks: true})
 		if err != nil {
 			errText = err.Error()
+		} else {
+			rec := s.searchRecord(r, "panel", q)
+			rec.ResultCount, rec.Top = len(hits), logHits(hits)
+			s.logSearch(rec, time.Since(started))
 		}
 	}
 	s.render(w, r, "search", pageData{"Title": "Search", "Q": q, "Hits": hits, "Error": errText, "Live": false})

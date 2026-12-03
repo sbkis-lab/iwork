@@ -479,8 +479,26 @@ session as waiting.
   no limit), how many days an open PR nobody reviewed waits before it needs
   attention (default 2), a comma-separated list of logins to treat as bots
   (default none), whether to classify finished turns with Claude (on) and the
-  model that does (`claude-haiku-5-5`). A value at its default is stored as no
-  row.
+  model that does (`claude-haiku-5-5`), and how many days to keep the search
+  log (90; 0 turns it off). A value at its default is stored as no row.
+- **Search log** (`/search/log`, linked from Search and Tools). Every search the
+  server answers is logged: `iwork search` (source `cli`, or `assistant` when
+  the assistant on Now ran it), the Search page (`panel`) and the Cmd-K
+  switcher (`switch`, only for a non-empty query, and a query that a longer one
+  from the same client extends within 2 seconds is replaced by it, so a burst of
+  typing is one entry). Each entry has who asked (an agent's session gives its
+  task, project and role; the assistant is told by its session's role or the
+  `X-Iwork-Assistant-Thread` header the CLI sends from `IWORK_ASSISTANT_THREAD`;
+  anything else is the operator), the scope it looked in, how many results it
+  found, the first five of them, and how long it took. The page lists them newest
+  first, 50 to a page, for the last 24 hours, 7 days or 30 days, filtered by
+  source, who, project, task, a word in the query, or only those with no
+  results. Above the list, for the same filters: totals and averages, the
+  queries that found nothing and the ones repeated most, who searches most, and
+  the searches an agent followed within a minute with another, shown as query
+  to next query, which is where the first wording failed. Entries older than the
+  retention setting are deleted hourly; at 0 days nothing is recorded and what
+  is there is deleted.
 - **Also:** todos across projects, search (full text, ignoring accents), Claude
   memories (read-only), templates, and a form that starts a task on this
   machine (`--allow-spawn`, which `iwork server start` sets).
@@ -781,7 +799,7 @@ writes.
 | `POST /api/questions/{id}/answered` `note=` | an agent closes one of its own questions (`iwork answered`); 403 for another's |
 | `GET /api/sessions/tail` | the last `n` (default 20, at most 100) user and assistant messages of a session, with time and role; tool calls and output are left out and each message is clipped to 2000 characters, with the count cut. `task=` names a task (its live session, else its latest), `project=` a project (its master: a live one before an ended one, then the most recently active, with `candidates` and `picked` saying which of how many), `ref=` either, a task first. A session on another machine, or with no readable transcript, comes back with a `note` and no messages. Text by default, `format=json` for fields; `iwork session tail` prints the text. Advertised as `session-tail` in `X-Iwork-Features` |
 | `GET /api/context` | what an agent starts from |
-| `GET /api/search?q=` | full text; `only_task`, `all`, `source` |
+| `GET /api/search?q=` | full text; `only_task`, `all`, `source`. Logged (see Search log) |
 | `GET /api/switch?q=` | the panel's switcher: pages, projects, tasks, PRs and open todos matching `q`, as JSON |
 | `GET`, `POST /api/sessions`, `POST /api/sessions/{id}/{end\|state}` | agent sessions |
 | `GET`, `PUT`, `DELETE /api/templates/{name}`, `GET /api/render/{name}` | templates; one rendered for a task or project |

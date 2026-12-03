@@ -480,6 +480,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 	writePRState(t, s)
 	writeAttention(t, s)
 	writeMessages(t, s)
+	writeSearchLog(t, s)
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -799,6 +800,57 @@ func writeMessages(t *testing.T, s *Store) {
 		t.Fatal(err)
 	}
 	add("> Which plan should the export use?\nAgreed: plan A", 1)
+}
+
+// writeSearchLog fills what schema v14 added: a search by an agent that found
+// something and one the same session refined, and the retention setting.
+func writeSearchLog(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	two, err := s.ResolveTask(ctx, "feat-two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []SearchRecord{
+		{Source: "cli", Actor: "agent", SessionID: "sess-9", TaskID: two.ID, ProjectID: two.ProjectID, Role: "task", Query: "export plan", Scope: "project", ScopeProjectID: two.ProjectID},
+		{Source: "cli", Actor: "agent", SessionID: "sess-9", TaskID: two.ID, ProjectID: two.ProjectID, Role: "task", Query: "plan", Scope: "task", ScopeTaskID: two.ID, ScopeProjectID: two.ProjectID, Only: "doc",
+			ResultCount: 1, Top: []LogHit{{Kind: "doc", Ref: "notes/plan.md", Title: "notes/plan.md", URL: "/doc?id=notes%2Fplan.md"}}, DurationMS: 4},
+		{Source: "switch", Actor: "operator", Query: "billing", Scope: "all", ResultCount: 1, Top: []LogHit{{Kind: "project", Ref: "/p/x", Title: "billing", URL: "/p/x"}}},
+	} {
+		if _, err := s.RecordSearch(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetSettings(ctx, map[string]string{settingSearchLogDays: "30"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 0014 adds the search log: a v13 database opens with an empty one, the
+// default retention, and records the first search.
+func TestAV13DatabaseGainsTheSearchLog(t *testing.T) {
+	body, err := os.ReadFile("testdata/db/v13.db")
+	if err != nil {
+		t.Skip("no v13 fixture")
+	}
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "iwork.db")
+	_ = os.WriteFile(path, body, 0o600)
+	s, err := OpenStore(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM search_log`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d rows, %v", n, err)
+	}
+	if d := s.SearchLogDays(ctx); d != 90 {
+		t.Fatalf("retention %d", d)
+	}
+	if id, err := s.RecordSearch(ctx, SearchRecord{Source: "panel", Actor: "operator", Query: "x", Scope: "all"}); err != nil || id == 0 {
+		t.Fatal(id, err)
+	}
 }
 
 // 0012 adds the questions and the attention of finished turns, and a template

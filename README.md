@@ -340,6 +340,7 @@ to start with `iwork context`. The read commands:
 iwork context [-n N]          # this task's brief, decisions and todos; then the project's goal,
                               # open todos, recent decisions, sibling tasks, newest handoff
 iwork search <words>          # the log, todos and every document; --task, --all
+                              # (every search is logged: panel > Search > search log)
 iwork session tail <task|project> [-n N]
                               # what a live session last said (user and assistant text only);
                               # a project means its master

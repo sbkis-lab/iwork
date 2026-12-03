@@ -49,6 +49,8 @@ var settingDefs = []SettingDef{
 		Help: "Comma-separated GitHub logins. Accounts GitHub types as bots, and logins ending in [bot], are always treated so; list GitHub Apps that show up as users here. Bots' reviews are counted apart from people's."},
 	{Key: settingClassifyTurns, Label: "Classify finished turns with Claude (Haiku)", Kind: "bool", Default: "on",
 		Help: "When an agent's turn ends, Claude Code on this machine reads its last message to tell a question for you from a report, a finished job or a wait on something else, and only questions count as waiting for you. Off, every finished turn is waiting for you, except where the agent said otherwise (iwork ask, iwork waiting), your own input was the last thing in the session, or its pull request is waiting on CI or a review."},
+	{Key: settingSearchLogDays, Label: "Keep the search log for", Unit: "days", Default: "90", Min: 0, Max: 3650, ZeroMeans: "off",
+		Help: "Every search an agent, the assistant or you make is logged on the Search log page, to see how search gets used. Entries older than this are deleted. 0 turns the log off: nothing is recorded and what is there is deleted."},
 	{Key: settingClassifyModel, Label: "Model that classifies them", Kind: "text", Default: defaultClassifierModel,
 		Help: "The Claude model id the classification runs on."},
 }

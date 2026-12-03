@@ -604,7 +604,9 @@ func textHead(s string, n int) string {
 // handle or text holds it.
 func (s *Server) apiSwitch(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	started := time.Now()
+	typed := strings.TrimSpace(r.URL.Query().Get("q"))
+	q := strings.ToLower(typed)
 	b, err := s.board(ctx)
 	if err != nil {
 		fail(w, err, "switch")
@@ -693,6 +695,7 @@ func (s *Server) apiSwitch(w http.ResponseWriter, r *http.Request) {
 			items = append(items, it)
 		}
 	}
+	s.logSwitch(r, typed, items, time.Since(started))
 	writeJSON(w, map[string]any{"items": items})
 }
 
