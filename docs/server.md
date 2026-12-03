@@ -193,7 +193,7 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   thing waiting on the operator (agents waiting longest first, then ready
   follow-ups, then decide todos), G then P to the page's project.
 - **Now.** A prompt box that opens the assistant's drawer (below). Counters that filter one inbox: agents waiting, PRs needing
-  attention, ready follow-ups, tools that need fixing and one line for the
+  attention, ready follow-ups, the assistant's proposals to start, tools that need fixing and one line for the
   decide todos, the longest wait first, failing tools and failing checks on
   top. Beside it the projects and tasks active in the last two days. Below,
   the work queue, the agents running, and decisions, todos, activity and
@@ -261,10 +261,16 @@ links.
 - **The drawer.** The conversation is a drawer that slides in from the right
   over any page (full width on a phone) and closes with Esc or its close
   button; the page underneath keeps its scroll. Nothing keeps a conversation
-  across page loads, and the URL never names one: every page opens with the
-  drawer shut and empty. Enter in the prompt box on Now (or Ask there), Cmd-K's
+  across page loads except the last one's id in the browser, and the URL never
+  keeps one: every page opens with the drawer shut. An inbox row for a
+  proposal links to `/?thread=<id>&act=<n>`, which the page reads at once and
+  strips from the address. Enter in the prompt box on Now (or Ask there), Cmd-K's
   "Ask iwork: <what you typed>" and Cmd/Ctrl+Enter in the switcher open the
-  drawer and send, as a new conversation; the top bar's Ask opens it as it is.
+  drawer and send, as a new conversation. The top bar's Ask and Cmd+J (Ctrl+J
+  off a Mac, not while typing in another field) toggle the drawer from any
+  page; opened after a page load they return to the last conversation if it
+  was active in the last half hour (the browser remembers its id and the
+  time, nothing else), and otherwise open empty.
   In the drawer the messages sit above the box (Enter sends, Shift+Enter is a
   new line, it grows to eight lines), with the model picker, which the browser
   remembers, and Send, or Stop while a turn runs. The list follows the newest
@@ -293,14 +299,30 @@ links.
   instructions to it.
 - **Proposals.** The assistant never starts anything. `iwork propose task
   --branch <b> -r <repos> [-p <project>] [--from <base>] -m "<first prompt>"
-  [--brief-text "<markdown>"]` and `iwork propose project <name> [--goal "..."]` put a
-  card in the conversation (it finds the conversation through
-  `IWORK_ASSISTANT_THREAD`, which iworkd sets). Start does exactly what New
-  task does (it needs `--allow-spawn`; without it the card shows the `iwork`
-  command to run) and the card then offers "open the task"; Edit opens New
-  task filled in; Discard drops it. Start and Discard act in the drawer
-  without leaving the page. A project card creates the project, with its goal
-  as `PROJECT.md`.
+  [--brief-text "<markdown>"] [--agent claude|codex] [--model <id>] [--effort
+  <level>] [--why "<one line>"]` and `iwork propose project <name> [--goal
+  "..."]` put a proposal in the conversation (it finds the conversation
+  through `IWORK_ASSISTANT_THREAD`, which iworkd sets). Pending and failed
+  proposals of the open conversation sit in a tray pinned above the box,
+  whatever the conversation has said since; the tray caps its height and
+  scrolls itself. Each is a line (kind, branch or project name, repos, project
+  or "standalone", agent, model, effort) with Start, Review and Discard. Review
+  opens it in place: the first prompt as plain prose, the brief folded below
+  it, the assistant's reason for the model, and Edit, which opens New task
+  filled in. In the conversation a proposal is a one-line marker where it was
+  made, which opens its entry in the tray; a started one becomes "Started
+  task ... open the task" and a discarded one a muted line. Start does
+  exactly what New task does (it needs `--allow-spawn`; without it the entry
+  shows the `iwork` command to run). Agent, model and effort go to `iwork
+  --detach` as `--agent`, `--model` and `--effort`; the tray's model and effort
+  dropdowns can change the last two before Start, and Start uses what they
+  show. The models are the ones the drawer offers, checked on the server (a
+  codex task may name its own); an empty one leaves it to the config. A
+  project proposal creates the project, with its goal as `PROJECT.md`. Each
+  pending proposal of this machine is also a row in Now's inbox (kind
+  `proposal`, oldest first), counted in Now's badge, that opens the drawer on
+  its conversation with the entry expanded. The assistant's template tells it
+  to always pass model, effort and why, and which to choose.
 
 **What it may do.** Three layers hold it to an allowlist: Claude Code's own
 rules in `dontAsk` mode (anything not allowed is refused, whatever
@@ -509,4 +531,4 @@ writes.
 | `GET`, `PUT`, `DELETE /api/templates/{name}`, `GET /api/render/{name}` | templates; one rendered for a task or project |
 | `GET`, `PUT`, `DELETE /api/repo-groups/{name}` | `@groups`, shared by every machine |
 | `GET /api/events` | Server-Sent Events, one per row of `changes` |
-| `POST /api/assistant/actions` `thread kind` | `iwork propose`: a `task` (`branch repos project from message brief`, checked as New task checks them) or a `project` (`name goal`) proposed in a conversation of the assistant on Now; 201 |
+| `POST /api/assistant/actions` `thread kind` | `iwork propose`: a `task` (`branch repos project from message brief agent model effort why`, checked as New task checks them) or a `project` (`name goal`) proposed in a conversation of the assistant on Now; 201 |

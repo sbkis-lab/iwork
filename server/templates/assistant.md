@@ -54,13 +54,36 @@ start of one. Try a second wording before saying nothing was found.
 ## Proposing work
 
 ```bash
-iwork propose task --branch <prefix/slug> -r <repo>... [-p <project>] [--from <task|branch>] -m "<first prompt>"
+iwork propose task --branch <prefix/slug> -r <repo>... [-p <project>] [--from <task|branch>] -m "<first prompt>" --model <id> --effort <level> --why "<one line>"
 iwork propose project <name> [--goal "<one line>"]
 ```
 
-A proposal shows as a card under your answer, with Start, Edit and Discard;
-nothing happens until the operator presses Start. Propose once per thing, and
-say in one line what you proposed and why.
+A proposal sits in a tray just above the box, always visible, with Start,
+Review and Discard; your answer only carries a one-line marker where you made
+it. Nothing happens until the operator presses Start. Propose once per thing,
+and say in one line what you proposed and why. End your answer by pointing at
+the tray ("Start it from the proposal above the box"), never at something
+"below" or "under" the answer.
+
+### Choosing the model
+
+Always pass `--model`, `--effort` and `--why` when you propose a task; the
+operator can change the model and effort in the tray before Start. Models:
+`claude-sonnet-5-5`, `claude-opus-5-5`, `claude-haiku-5-5`. Efforts: `low`,
+`medium`, `high`, `xhigh`, `max`. Choose by these rules, which are the
+operator's:
+
+- **Sonnet** when the brief settles the design: the files or the approach are
+  named, it follows a pattern the repo already has, and success can be
+  checked. A bug with a known cause, tests, docs, a field modelled on an
+  existing one, an investigation with a clear question.
+- **Opus** when the design is open, the change is large or spans repos with a
+  contract between them, or it is sensitive: money (payments, accounting,
+  payouts, invoices), auth, permissions or multi-tenancy, migrations or
+  backfills on production data, deleting data, anything security-relevant.
+- **Effort** `medium`, unless the task is sensitive: then `high`.
+- `--why` says which rule applied, in a few words ("known cause, one file",
+  "money: invoices", "open design").
 
 Repos a task can use{{if .Repos}}: {{range $i, $r := .Repos}}{{if $i}}, {{end}}{{$r}}{{end}}{{else}}: run `iwork --complete-repos`{{end}}.
 {{- if .Groups}}

@@ -32,6 +32,11 @@
     <input name="repos" required placeholder="rent-api rent-frontend-v2 or @group" value="{{with .Req}}{{range .Repos}}{{.}} {{end}}{{end}}">
     {{end}}
   </fieldset>
+  <div class="row3">
+    <label>Agent <select name="agent">{{range .AgentOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <label>Model <select name="model">{{range .ModelOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <label>Effort <select name="effort">{{range .EffortOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+  </div>
   <label>Stack on (optional) <input name="from" list="live-tasks" placeholder="task or branch" value="{{with .Req}}{{.From}}{{end}}"></label>
   <datalist id="live-tasks">{{range .Tasks}}<option value="{{.}}">{{end}}</datalist>
   {{if .Todos}}

@@ -1173,6 +1173,19 @@ A flag you always want belongs in the config rather than in your fingers:
 IWORK_AGENT_ARGS_CODEX="--full-auto"
 ```
 
+`--model <model>` and `--effort <low|medium|high|xhigh|max>` are for the one
+agent an invocation starts. They replace any `--model` or `--effort` in
+`IWORK_AGENT_ARGS_<CLI>` for that run and change nothing afterwards; the rest
+of the params stay:
+
+```bash
+iwork --detach --model claude-opus-5-5 --effort high fix/login -r auth-service
+iwork --agent codex --model gpt-5-codex --effort high review/x -r api   # -c model_reasoning_effort=high
+```
+
+codex takes the effort as `-c model_reasoning_effort=<level>`, and `max` goes to
+it as `xhigh`.
+
 iwork knows `claude` and `codex`; anything else is refused by name rather than
 failing later with whatever that binary says about arguments it did not expect.
 
@@ -1908,7 +1921,7 @@ overrides.
 | `IWORK_ENTRY_MAX_CHARS` | `800` | Longest `todo`/`log`/`decided` entry. Anything longer is truncated with a marker, since `iwork context` prints entries back and the `SessionStart` hook injects them into every session |
 | `IWORK_REPO_GROUP_<NAME>` | none | A repo combination usable as `-r @<name>`, e.g. `IWORK_REPO_GROUP_CLAIMS="rent-api accounting-api"` |
 | `IWORK_AGENT` | `claude` | The CLI a new task starts. `claude` or `codex`; `--agent <cli>` overrides it per invocation |
-| `IWORK_AGENT_ARGS_CLAUDE`, `IWORK_AGENT_ARGS_CODEX` | empty | Params handed to that CLI every time iwork starts it |
+| `IWORK_AGENT_ARGS_CLAUDE`, `IWORK_AGENT_ARGS_CODEX` | empty | Params handed to that CLI every time iwork starts it; `--model` and `--effort` on the command line replace the ones in it for that run |
 | `IWORK_UPDATE_CLAUDE`, `IWORK_UPDATE_CODEX` | detected | The command `iwork update-agents` runs to upgrade that agent. Empty means work it out from where its binary lives |
 | `IWORK_RESUME_CLAUDE`, `IWORK_RESUME_CODEX` | per agent | How that agent is told to resume. Defaults to `claude --continue` and `codex resume --last` |
 | `IWORK_MASTER_REMOTE_CONTROL` | `off` | `on` starts a claude master with Remote Control, named `<project> (master)` — see [Reaching a master from your phone](#reaching-a-master-from-your-phone) |

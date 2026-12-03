@@ -128,16 +128,23 @@
   });
 
 
-  // The assistant drawer, on every page. It holds one conversation at a time
-  // and none survives a page load. A running turn streams over SSE (text as it
-  // is said, the tool it is in); when it ends the finished conversation is
-  // read from the transcript once.
+  // The assistant drawer, on every page. It holds one conversation at a time;
+  // opened after a page load it returns to the last one if that was active in
+  // the last half hour. A running turn streams over SSE (text as it is said,
+  // the tool it is in); when it ends the finished conversation is read from
+  // the transcript once.
   var drawer = document.getElementById("as-drawer");
   var asConv = document.getElementById("as-conv");
   var asq = document.getElementById("as-q");
   var asModel = document.getElementById("as-model");
   var asJump = document.getElementById("as-jump");
   var asHist = document.getElementById("as-history");
+  var asTray = document.getElementById("as-tray");
+  // The proposals expanded in the tray, by id, kept across the reloads that
+  // follow every turn and every Start.
+  var asOpen = {};
+  var asLastKey = "iwork.assistant.last";
+  var asLastFor = 30 * 60 * 1000;
   var asThread = "";
   var asStream = null;
   var asBusy = false;
@@ -221,13 +228,60 @@
     setBusy(false);
     keepFollowing();
   }
+  function rememberConv() {
+    if (!asThread) return;
+    try { localStorage.setItem(asLastKey, JSON.stringify({ id: asThread, at: Date.now() })); } catch (_) {}
+  }
+  function forgetConv() {
+    try { localStorage.removeItem(asLastKey); } catch (_) {}
+  }
+  function lastConv() {
+    try {
+      var l = JSON.parse(localStorage.getItem(asLastKey));
+      if (l && l.id && Date.now() - l.at < asLastFor) return l.id;
+    } catch (_) {}
+    return "";
+  }
+
+  // The proposals still to be decided sit in the tray above the box; the
+  // conversation fragment carries them, and they move out of it here.
+  function reviewSet(tr, open) {
+    var b = tr.querySelector("[data-review]");
+    tr.querySelector(".tr-more").hidden = !open;
+    b.setAttribute("aria-expanded", open ? "true" : "false");
+    b.textContent = open ? "Hide" : "Review";
+    if (open) asOpen[tr.dataset.act] = true;
+    else delete asOpen[tr.dataset.act];
+  }
+  function showAct(id) {
+    var tr = document.getElementById("tr-" + id);
+    if (!tr) return;
+    reviewSet(tr, true);
+    tr.scrollIntoView({ block: "nearest" });
+    tr.classList.remove("hl");
+    void tr.offsetWidth;
+    tr.classList.add("hl");
+  }
+  function takeTray() {
+    var src = asConv.querySelector(".as-tray-src");
+    asTray.innerHTML = src ? src.innerHTML : "";
+    if (src) src.remove();
+    asTray.hidden = !asTray.children.length;
+    asTray.querySelectorAll(".tr").forEach(function (tr) {
+      if (asOpen[tr.dataset.act]) reviewSet(tr, true);
+    });
+  }
+
   function newConv() {
     closeStream();
     asLoads++;
     asDoing = "";
     asThread = "";
     asBlocks = 0;
+    asOpen = {};
+    forgetConv();
     asConv.innerHTML = asEmpty;
+    takeTray();
     asHist.hidden = true;
     setBusy(false);
     setTitle("");
@@ -238,7 +292,7 @@
 
   // load shows a conversation as the transcript has it, and follows it when a
   // turn is still running in it.
-  function loadConv(id, keepPlace) {
+  function loadConv(id, keepPlace, quiet) {
     var n = ++asLoads;
     closeStream();
     return fetch("/assistant/" + encodeURIComponent(id), { credentials: "same-origin" })
@@ -248,6 +302,8 @@
         var was = asFollow, top = asConv.scrollTop;
         asThread = id;
         asConv.innerHTML = html;
+        takeTray();
+        rememberConv();
         var r = asConv.querySelector(".as-thread");
         asBlocks = +r.dataset.blocks || 0;
         setTitle(r.dataset.title);
@@ -263,7 +319,9 @@
         if (running) followTurn(id);
       })
       .catch(function (err) {
-        if (n === asLoads) convFailed(err.message || "Could not load it.");
+        if (n !== asLoads) return;
+        if (quiet) forgetConv();
+        else convFailed(err.message || "Could not load it.");
       });
   }
 
@@ -337,6 +395,7 @@
       }
       asThread = res.text;
       asBlocks = 0;
+      rememberConv();
       // The turn did not start; the conversation says why.
       if (res.notice) loadConv(asThread, true);
       else followTurn(asThread);
@@ -370,9 +429,53 @@
     if (!asq.disabled) asq.focus();
   });
   document.getElementById("as-close").addEventListener("click", drawerClose);
-  document.getElementById("ask-open").addEventListener("click", function () {
-    if (drawer.classList.contains("on")) drawerClose();
-    else drawerOpen();
+  // Opening by hand returns to the last conversation, if it is recent and
+  // none is open yet; the launcher and the switcher's Ask start a new one.
+  function drawerToggle() {
+    if (drawer.classList.contains("on")) {
+      drawerClose();
+      return;
+    }
+    drawerOpen();
+    var id = !asThread && lastConv();
+    if (id) loadConv(id, false, true);
+  }
+  document.getElementById("ask-open").addEventListener("click", drawerToggle);
+
+  // A link to a conversation (an inbox row's proposal) opens it here, with
+  // that proposal expanded. Opened in a new page it carries the id in the URL,
+  // which is dropped as soon as it is read.
+  function openThread(id, act) {
+    drawerOpen();
+    if (act) asOpen[act] = true;
+    loadConv(id).then(function () { if (act) showAct(act); });
+  }
+  document.addEventListener("click", function (e) {
+    var a = e.target.closest && e.target.closest("a[data-thread]");
+    if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    openThread(a.dataset.thread, a.dataset.act);
+  });
+  (function () {
+    var q = new URLSearchParams(location.search);
+    var id = q.get("thread");
+    if (!id) return;
+    var act = q.get("act");
+    q.delete("thread");
+    q.delete("act");
+    history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q : "") + location.hash);
+    openThread(id, act);
+  })();
+
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest && e.target.closest("[data-review], button.as-mark[data-act]");
+    if (!t) return;
+    if (t.dataset.review) {
+      var tr = t.closest(".tr");
+      reviewSet(tr, tr.querySelector(".tr-more").hidden);
+    } else {
+      showAct(t.dataset.act);
+    }
   });
   document.getElementById("as-hist").addEventListener("click", function () {
     var open = asHist.hidden;
@@ -410,22 +513,22 @@
     ask(t);
   });
 
-  // A proposal's buttons act in place: the card comes back as it now is.
+  // A proposal's buttons act in place, and the conversation is read again to
+  // show it as it now is. Start sends the model and effort its dropdowns show.
   document.addEventListener("submit", function (e) {
     var f = e.target;
-    var card = f.closest && f.closest(".as-card");
-    if (!card) return;
+    if (!f.closest || !f.closest(".tr")) return;
     e.preventDefault();
     var b = e.submitter;
     if (b) b.disabled = true;
-    post(f.action, new URLSearchParams()).then(function (r) {
+    post(f.action, new URLSearchParams(new FormData(f))).then(function (r) {
+      if (b) b.disabled = false;
+      if (r.notice) say(toast, r.notice, 8000);
       if (!r.ok) {
-        if (b) b.disabled = false;
         say(toast, r.text || "That did not work.", 8000);
         return;
       }
-      card.outerHTML = r.text;
-      if (r.notice) say(toast, r.notice, 8000);
+      if (asThread) loadConv(asThread, true);
     });
   });
 
@@ -891,10 +994,20 @@
     sw.addEventListener("click", function (e) { if (e.target === sw) swClose(); });
   }
 
-  // Keys: Cmd-K or Ctrl-K switch, N next waiting, G then P the project. None
-  // fires while typing.
+  // Keys: Cmd-K or Ctrl-K switch, Cmd-J (Ctrl-J off a Mac) the drawer, N next
+  // waiting, G then P the project. Only the drawer's own box lets Cmd-J
+  // through while typing.
   var gAt = 0;
+  var mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
   document.addEventListener("keydown", function (e) {
+    if ((mac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === "j" || e.key === "J")) {
+      var t0 = e.target;
+      if (sw && !sw.hidden) return;
+      if (t0 && t0.id !== "as-q" && (t0.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t0.tagName))) return;
+      e.preventDefault();
+      drawerToggle();
+      return;
+    }
     if (sw && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === "k" || e.key === "K")) {
       e.preventDefault();
       if (sw.hidden) swOpen();

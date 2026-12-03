@@ -341,7 +341,8 @@ type AssistantThread struct {
 }
 
 // ProposedTask is what 'iwork propose task' stores: exactly what the panel's
-// New task form sends.
+// New task form sends. Agent, Model, Effort and Why live in columns of their
+// own, since the operator changes the first three before Start.
 type ProposedTask struct {
 	Branch  string   `json:"branch"`
 	Repos   []string `json:"repos"`
@@ -349,6 +350,10 @@ type ProposedTask struct {
 	From    string   `json:"from,omitempty"`
 	Message string   `json:"message,omitempty"`
 	Brief   string   `json:"brief,omitempty"`
+	Agent   string   `json:"agent,omitempty"`
+	Model   string   `json:"model,omitempty"`
+	Effort  string   `json:"effort,omitempty"`
+	Why     string   `json:"why,omitempty"`
 }
 
 type ProposedProject struct {
@@ -369,7 +374,8 @@ type AssistantAction struct {
 }
 
 func (p ProposedTask) request() SpawnRequest {
-	return SpawnRequest{Project: p.Project, Branch: p.Branch, Repos: p.Repos, From: p.From, Message: p.Message, Brief: p.Brief}
+	return SpawnRequest{Project: p.Project, Branch: p.Branch, Repos: p.Repos, From: p.From, Message: p.Message, Brief: p.Brief,
+		Agent: p.Agent, Model: p.Model, Effort: p.Effort}
 }
 
 const threadTitleMax = 80
@@ -449,10 +455,13 @@ func (s *Store) AddAction(ctx context.Context, threadID string, a AssistantActio
 	switch {
 	case a.Kind == "task" && a.Task != nil:
 		a.Task.Message = strings.TrimSpace(a.Task.Message)
+		a.Task.Why = oneline(a.Task.Why)
 		if err := a.Task.request().validate(); err != nil {
 			return a, invalidf("%v", err)
 		}
-		payload = a.Task
+		task := *a.Task
+		task.Agent, task.Model, task.Effort, task.Why = "", "", "", ""
+		payload = task
 	case a.Kind == "project" && a.Project != nil:
 		a.Project.Goal = oneline(a.Project.Goal)
 		if !ValidName(a.Project.Name) {
@@ -471,8 +480,12 @@ func (s *Store) AddAction(ctx context.Context, threadID string, a AssistantActio
 	}
 	a.ThreadID, a.State, a.CreatedAt = threadID, "pending", s.at()
 	err = s.tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `INSERT INTO assistant_actions(thread_id, kind, payload, state, created_at) VALUES(?,?,?,'pending',?)`,
-			threadID, a.Kind, string(body), a.CreatedAt)
+		var agent, model, effort, why string
+		if a.Task != nil {
+			agent, model, effort, why = a.Task.Agent, a.Task.Model, a.Task.Effort, a.Task.Why
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO assistant_actions(thread_id, kind, payload, agent, model, effort, why, state, created_at) VALUES(?,?,?,?,?,?,?,'pending',?)`,
+			threadID, a.Kind, string(body), agent, model, effort, why, a.CreatedAt)
 		if err != nil {
 			return err
 		}
@@ -482,18 +495,19 @@ func (s *Store) AddAction(ctx context.Context, threadID string, a AssistantActio
 	return a, err
 }
 
-const actionCols = `id, thread_id, kind, payload, state, result, created_at, coalesce(decided_at, '')`
+const actionCols = `id, thread_id, kind, payload, agent, model, effort, why, state, result, created_at, coalesce(decided_at, '')`
 
 func scanAction(row interface{ Scan(...any) error }) (AssistantAction, error) {
 	var a AssistantAction
-	var payload string
-	if err := row.Scan(&a.ID, &a.ThreadID, &a.Kind, &payload, &a.State, &a.Result, &a.CreatedAt, &a.DecidedAt); err != nil {
+	var payload, agent, model, effort, why string
+	if err := row.Scan(&a.ID, &a.ThreadID, &a.Kind, &payload, &agent, &model, &effort, &why, &a.State, &a.Result, &a.CreatedAt, &a.DecidedAt); err != nil {
 		return a, err
 	}
 	switch a.Kind {
 	case "task":
 		a.Task = &ProposedTask{}
 		_ = json.Unmarshal([]byte(payload), a.Task)
+		a.Task.Agent, a.Task.Model, a.Task.Effort, a.Task.Why = agent, model, effort, why
 	case "project":
 		a.Project = &ProposedProject{}
 		_ = json.Unmarshal([]byte(payload), a.Project)
@@ -524,6 +538,41 @@ func (s *Store) Actions(ctx context.Context, threadID string) ([]AssistantAction
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// PendingActions are the proposals of this machine's conversations still
+// waiting for the operator, the oldest first.
+func (s *Store) PendingActions(ctx context.Context) ([]AssistantAction, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+actionCols+` FROM assistant_actions
+		WHERE state = 'pending' AND thread_id IN (SELECT id FROM assistant_threads WHERE server_id = ?) ORDER BY created_at, id`, s.Self)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AssistantAction
+	for rows.Next() {
+		a, err := scanAction(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// SetActionChoice records the model and effort the operator picked on a
+// proposal that has not started.
+func (s *Store) SetActionChoice(ctx context.Context, id int64, model, effort string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE assistant_actions SET model = ?, effort = ? WHERE id = ? AND kind = 'task' AND state IN ('pending', 'failed')`, model, effort, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return conflictf("this proposal cannot be changed any more")
+		}
+		return s.change(ctx, tx, "assistant", "", "")
+	})
 }
 
 // DecideAction moves a pending (or failed, to retry) action on; one already

@@ -11,6 +11,7 @@
     <div class="dr-conv" id="as-conv" aria-live="polite">{{template "asempty"}}</div>
     <button type="button" class="dr-jump" id="as-jump" hidden>Jump to latest</button>
   </div>
+  <div class="dr-tray" id="as-tray" aria-label="Proposals waiting for you" hidden></div>
   <form class="dr-form" id="as-form" method="post" action="/assistant">
     <textarea name="prompt" id="as-q" rows="2" aria-label="Ask iwork" placeholder="{{if .AssistantOn}}Ask iwork{{else}}The assistant is off{{end}}"{{if not .AssistantOn}} disabled{{end}}></textarea>
     <div class="dr-side">
@@ -25,10 +26,11 @@
 {{define "asempty"}}<p class="dr-empty">Ask about what happened to something, or paste an error link to investigate. Nothing starts until you press Start on a proposal.</p>{{end}}
 
 {{define "assistantconv"}}<div class="as-thread" data-thread="{{.Thread.ID}}" data-title="{{.Thread.Title}}" data-running="{{if .Turn.Running}}1{{end}}" data-blocks="{{.Turn.Blocks}}">
-  {{range .Blocks}}{{range .Parts}}{{template "aspart" .}}{{end}}{{with .Action}}{{template "ascard" .}}{{end}}{{end}}
+  {{range .Blocks}}{{range .Parts}}{{template "aspart" .}}{{end}}{{with .Action}}{{template "asmark" .}}{{end}}{{end}}
   {{if .Turn.Running}}<div class="as-live" id="as-live"><div class="as-frozen"></div><div class="as-now">{{.Turn.Live}}</div><div class="as-doing">{{if .Turn.Doing}}{{.Turn.Doing}}{{else if .Turn.Live}}writing{{else}}thinking{{end}}…</div></div>{{end}}
   {{with .Error}}<p class="error as-err">{{.}}</p>{{end}}
-</div>{{end}}
+</div>
+<div class="as-tray-src" hidden>{{range .Tray}}{{template "astray" .}}{{end}}</div>{{end}}
 
 {{define "aspart"}}{{with .Item}}{{if eq .Kind "user"}}<div class="as-me"><div class="as-bubble">{{.Text}}</div></div>
 {{else if eq .Kind "assistant"}}<div class="as-said prose">{{md .Text}}</div>
@@ -39,17 +41,33 @@
 
 {{define "assistantthreads"}}{{range .}}<li><button type="button" class="as-th" data-thread="{{.ID}}"><span class="t">{{.Title}}</span><time title="{{.UpdatedAt}}">{{ago .UpdatedAt}}</time></button></li>{{else}}<li class="quiet-line">No earlier conversations.</li>{{end}}{{end}}
 
-{{define "ascard"}}<div class="as-card s-{{.State}}" id="act-{{.ID}}">
-  <div class="as-card-h"><span class="as-kind">{{if eq .Kind "task"}}New task{{else}}New project{{end}}</span> <code>{{.Title}}</code>{{if ne .State "pending"}} <span class="badge">{{.State}}</span>{{end}}{{with .TaskURL}} <a href="{{.}}">open the task</a>{{end}}</div>
-  {{with .Task}}<div class="as-meta">repos <b>{{$.Repos}}</b> · {{with .Project}}project <b>{{.}}</b>{{else}}standalone{{end}}{{with .From}} · from <b>{{.}}</b>{{end}}</div>
-  {{with .Message}}<div class="as-msg">{{.}}</div>{{end}}
-  {{with .Brief}}<details class="as-brief"><summary>brief</summary><pre class="text">{{.}}</pre></details>{{end}}{{end}}
-  {{with .Project}}{{with .Goal}}<div class="as-msg">{{.}}</div>{{end}}{{end}}
-  {{if or (eq .State "pending") (eq .State "failed")}}<div class="as-acts">
-    {{if .CanStart}}<form method="post" action="/assistant/actions/{{.ID}}/start"><button class="mini">Start</button></form>{{end}}
-    {{if .Task}}<a class="minibtn" href="/new?action={{.ID}}">Edit</a>{{end}}
-    <form method="post" action="/assistant/actions/{{.ID}}/discard"><button class="mini quiet">Discard</button></form>
+{{define "asmark"}}{{if or (eq .State "pending") (eq .State "failed")}}<button type="button" class="as-mark s-{{.State}}" data-act="{{.ID}}" title="Show it in the tray above the box">Proposed {{.Kind}} <code>{{.Title}}</code> <span class="as-dn">{{if eq .State "failed"}}failed, {{end}}&darr; in the tray</span></button>
+{{else if eq .State "started"}}<div class="as-mark s-started">{{if .Task}}Started task <code>{{.Title}}</code>{{with .TaskURL}} &middot; <a href="{{.}}">open the task</a>{{end}}{{else}}Created project <code>{{.Title}}</code>{{end}}</div>
+{{else}}<div class="as-mark s-discarded">Discarded the proposal for {{.Kind}} <code>{{.Title}}</code></div>
+{{end}}{{end}}
+
+{{define "astray"}}<div class="tr s-{{.State}}" id="tr-{{.ID}}" data-act="{{.ID}}">
+  <div class="tr-line">
+    <span class="tr-kind">{{.Kind}}</span><code class="tr-name" title="{{.Title}}">{{.Title}}</code>
+    {{with .Task}}<span class="tr-meta">{{$.Repos}} &middot; {{with .Project}}{{.}}{{else}}standalone{{end}}</span>
+    <span class="tr-run">{{or .Agent "default agent"}} &middot;
+      {{if $.CanStart}}<select name="model" form="trs-{{$.ID}}" aria-label="Model" title="The model this task starts on">{{range $.ModelOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+      <select name="effort" form="trs-{{$.ID}}" aria-label="Effort" title="The effort it starts at">{{range $.EffortOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+      {{else}}{{$.ModelName}} &middot; {{$.EffortName}}{{end}}</span>{{end}}
+    <span class="tr-acts">
+      {{if .CanStart}}<form id="trs-{{.ID}}" method="post" action="/assistant/actions/{{.ID}}/start"><button class="mini">{{if eq .State "failed"}}Retry{{else}}Start{{end}}</button></form>{{end}}
+      <button type="button" class="mini quiet" data-review="{{.ID}}" aria-expanded="false" aria-controls="trm-{{.ID}}">Review</button>
+      <form method="post" action="/assistant/actions/{{.ID}}/discard"><button class="mini quiet">Discard</button></form>
+    </span>
   </div>
-  {{if and .Task (not .CanStart)}}<div class="as-cmd"><span class="muted small">Starting tasks from the panel is off here; run:</span><pre class="text">{{.Command}}</pre></div>{{end}}{{end}}
-  {{with .Result}}<details class="as-result"{{if eq $.State "failed"}} open{{end}}><summary>{{if eq $.State "failed"}}why it failed{{else}}output{{end}}</summary><pre class="text">{{.}}</pre></details>{{end}}
+  <div class="tr-more" id="trm-{{.ID}}" hidden>
+    {{with .Task}}{{with .Message}}<div class="tr-msg">{{.}}</div>{{end}}
+    {{with .Brief}}<details class="as-brief"><summary>brief</summary><pre class="text">{{.}}</pre></details>{{end}}
+    {{with .Why}}<p class="tr-why"><span class="muted">Why {{if $.Task.Model}}this model{{else}}the defaults{{end}}:</span> {{.}}</p>{{end}}
+    {{with .From}}<p class="tr-why"><span class="muted">Stacked on</span> {{.}}</p>{{end}}{{end}}
+    {{with .Project}}{{with .Goal}}<div class="tr-msg">{{.}}</div>{{end}}{{end}}
+    {{if and .Task (not .CanStart)}}<div class="as-cmd"><span class="muted small">Starting tasks from the panel is off here; run:</span><pre class="text">{{.Command}}</pre></div>{{end}}
+    {{with .Result}}<details class="as-result" open><summary>why it failed</summary><pre class="text">{{.}}</pre></details>{{end}}
+    {{if .Task}}<p class="tr-edit"><a class="minibtn" href="/new?action={{.ID}}">Edit</a> <span class="muted small">opens New task with all of this filled in</span></p>{{end}}
+  </div>
 </div>{{end}}

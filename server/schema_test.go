@@ -476,6 +476,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 	writeTaken(t, s, sc)
 	writeAssistant(t, s)
 	writeReviews(t, s)
+	writeProposalModels(t, s)
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -699,6 +700,61 @@ func writeReviews(t *testing.T, s *Store) {
 				{Login: "fixture", State: "approved", ReviewedAt: "2026-11-28T08:00:00Z"}}},
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// writeProposalModels fills what schema v10 added: a proposed task that names
+// its agent, model and effort, and why.
+func writeProposalModels(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	ths, err := s.Threads(ctx, 1)
+	if err != nil || len(ths) != 1 {
+		t.Fatalf("the fixture's conversation: %v %v", ths, err)
+	}
+	if _, err := s.AddAction(ctx, ths[0].ID, AssistantAction{Kind: "task", Task: &ProposedTask{Branch: "fix/export-timeout", Repos: []string{"api"},
+		Message: "The export times out for large accounts.", Agent: "claude", Model: "claude-opus-5-5", Effort: "high",
+		Why: "money: invoices are exported"}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 0010 only adds columns to the proposals: a v9 database opens with its
+// proposals as they were, naming no model, and can take one that does.
+func TestAV9DatabaseGainsProposalModels(t *testing.T) {
+	body, err := os.ReadFile("testdata/db/v9.db")
+	if err != nil {
+		t.Skip("no v9 fixture")
+	}
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "iwork.db")
+	_ = os.WriteFile(path, body, 0o600)
+	s, err := OpenStore(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var held, named int
+	_ = s.db.QueryRow(`SELECT count(*) FROM assistant_actions`).Scan(&held)
+	_ = s.db.QueryRow(`SELECT count(*) FROM assistant_actions WHERE agent <> '' OR model <> '' OR effort <> '' OR why <> ''`).Scan(&named)
+	if held == 0 || named != 0 {
+		t.Fatalf("%d proposals held, %d naming a model", held, named)
+	}
+	var thread string
+	if err := s.db.QueryRow(`SELECT thread_id FROM assistant_actions ORDER BY id LIMIT 1`).Scan(&thread); err != nil {
+		t.Fatal(err)
+	}
+	acts, err := s.Actions(ctx, thread)
+	if err != nil || len(acts) != held || acts[0].Task == nil || acts[0].Task.Model != "" || acts[0].Task.Branch != "investigate/export" {
+		t.Fatalf("a proposal as it was: %+v %v", acts, err)
+	}
+	a, err := s.AddAction(ctx, thread, AssistantAction{Kind: "task", Task: &ProposedTask{Branch: "fix/x", Repos: []string{"api"},
+		Agent: "claude", Model: "claude-haiku-5-5", Effort: "low", Why: "a docs fix"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustAction(t, s, a.ID); got.Task.Model != "claude-haiku-5-5" || got.Task.Effort != "low" || got.Task.Why != "a docs fix" || got.Task.Agent != "claude" {
+		t.Fatalf("read back: %+v", got.Task)
 	}
 }
 

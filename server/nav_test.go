@@ -373,3 +373,60 @@ func TestReviewsWaitingShowOnNowThePRsPageAndThroughTheAPI(t *testing.T) {
 		t.Errorf("the PRs page:\n%s", page)
 	}
 }
+
+func TestProposalsAreInboxRowsThatOpenTheirConversation(t *testing.T) {
+	ctx := context.Background()
+	s, c := newTestServer(t, ServeConfig{})
+	base := time.Now().UTC()
+	older, _ := s.CreateThread(ctx, "an export error")
+	newer, _ := s.CreateThread(ctx, "a project idea")
+	elsewhere, _ := s.CreateThread(ctx, "on another machine")
+	if _, err := s.db.Exec(`UPDATE assistant_threads SET server_id = NULL WHERE id = ?`, elsewhere.ID); err != nil {
+		t.Fatal(err)
+	}
+	clockAt(s, base.Add(-3*time.Hour))
+	task, err := s.AddAction(ctx, older.ID, AssistantAction{Kind: "task", Task: &ProposedTask{Branch: "investigate/export", Repos: []string{"api"}, Message: "Why does the export fail?\nSee Sentry."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clockAt(s, base.Add(-time.Hour))
+	proj, _ := s.AddAction(ctx, newer.ID, AssistantAction{Kind: "project", Project: &ProposedProject{Name: "exports", Goal: "Exports that work"}})
+	clockAt(s, base.Add(-5*time.Hour))
+	_, _ = s.AddAction(ctx, elsewhere.ID, AssistantAction{Kind: "project", Project: &ProposedProject{Name: "theirs"}})
+	done, _ := s.AddAction(ctx, older.ID, AssistantAction{Kind: "project", Project: &ProposedProject{Name: "decided"}})
+	_ = s.DecideAction(ctx, done.ID, "discarded", "")
+	clockAt(s, base)
+
+	b, err := NewServer(s, ServeConfig{}).board(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Proposals) != 2 || b.NeedsYou() != 2 {
+		t.Fatalf("this machine's pending proposals wait on the operator, and count in Now's badge: %d, %d", len(b.Proposals), b.NeedsYou())
+	}
+
+	_, now := c.do("GET", "/", nil, nil)
+	inbox := now[strings.Index(now, `id="inbox"`):strings.Index(now, `id="active"`)]
+	tid, pid := strconv.FormatInt(task.ID, 10), strconv.FormatInt(proj.ID, 10)
+	if !inOrder(inbox, `class="ib-row k-proposal"`, ">proposal<", ">investigate/export<", "Why does the export fail?", `class="ib-row k-proposal"`, ">exports<", "Exports that work") {
+		t.Errorf("a proposal is an inbox row, the oldest first, titled by its branch or project:\n%s", inbox)
+	}
+	for _, want := range []string{`data-thread="` + older.ID + `" data-act="` + tid + `"`, `data-thread="` + newer.ID + `" data-act="` + pid + `"`, `href="/?thread=` + older.ID + `&amp;act=` + tid + `"`} {
+		if !strings.Contains(inbox, want) {
+			t.Errorf("a row opens the drawer on its conversation with the proposal expanded: lacks %s in %s", want, inbox)
+		}
+	}
+	if strings.Contains(inbox, "theirs") || strings.Contains(inbox, "decided") {
+		t.Errorf("only pending proposals of this machine:\n%s", inbox)
+	}
+	if !strings.Contains(now, `data-f="proposal"`) || !strings.Contains(now, "<b>2</b> proposals to start") {
+		t.Errorf("the counters count them")
+	}
+
+	_ = s.DecideAction(ctx, task.ID, "discarded", "")
+	_ = s.DecideAction(ctx, proj.ID, "started", "")
+	_, now = c.do("GET", "/", nil, nil)
+	if strings.Contains(now, "k-proposal") || strings.Contains(now, "proposals to start") {
+		t.Errorf("a decided proposal leaves the inbox")
+	}
+}

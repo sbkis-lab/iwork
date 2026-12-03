@@ -650,7 +650,7 @@ func (s *Server) uiOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	s.render(w, r, "overview", pageData{"Title": "Now", "board": b, "Inbox": s.inbox(ctx, b, waiting), "Waiting": waiting, "Working": working, "Idle": idle,
 		"Active": cards, "ActiveSpan": span, "ActiveMore": more, "Decisions": decisions, "Todos": todos, "Activity": activity,
-		"Revised": s.revisedEntries(ctx, 12), "Tab": tab, "Decide": b.Decide, "Ready": b.Ready, "Attention": b.Attention, "PRNeeds": b.PRCount(),
+		"Revised": s.revisedEntries(ctx, 12), "Tab": tab, "Decide": b.Decide, "Ready": b.Ready, "Attention": b.Attention, "Proposals": b.Proposals, "PRNeeds": b.PRCount(),
 		"AllTools": b.Tools, "NeedTools": b.NeedTools, "Queue": queueGroups(b.Queue), "QueueCount": len(b.Queue), "QueueProjects": b.All, "Poll": "60s"})
 }
 
@@ -1592,6 +1592,9 @@ func todoBrief(todos []Todo) string {
 func (s *Server) newTaskPage(ctx context.Context, data pageData, chosen []string) pageData {
 	data["Title"] = "New task"
 	data["Live"] = false
+	req, _ := data["Req"].(SpawnRequest)
+	data["ModelOpts"], data["EffortOpts"] = modelOpts(req.Model, "config default"), effortOpts(req.Effort, "config default")
+	data["AgentOpts"] = agentOpts(req.Agent)
 	data["Projects"], _ = s.store.Projects(ctx, false)
 	data["Groups"], _ = s.store.RepoGroups(ctx)
 	data["Repos"] = s.repoChoices(ctx)
@@ -1673,7 +1676,8 @@ func (s *Server) uiSpawn(w http.ResponseWriter, r *http.Request) {
 	}
 	req := SpawnRequest{Project: r.FormValue("project"), Branch: strings.TrimSpace(r.FormValue("branch")),
 		Repos: repos, From: strings.TrimSpace(r.FormValue("from")), Message: strings.TrimSpace(r.FormValue("message")),
-		Brief: strings.ReplaceAll(r.FormValue("brief"), "\r\n", "\n")}
+		Brief: strings.ReplaceAll(r.FormValue("brief"), "\r\n", "\n"),
+		Agent: r.FormValue("agent"), Model: r.FormValue("model"), Effort: r.FormValue("effort")}
 	if req.Project != "" {
 		if p, err := s.store.ResolveProject(ctx, req.Project); err == nil {
 			req.Project = p.Name

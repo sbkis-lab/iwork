@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -34,14 +35,69 @@ type actionView struct {
 	Command  string
 	CanStart bool
 	TaskURL  string
+	// The tray's dropdowns, and what they read when nothing was chosen.
+	ModelOpts  []opt
+	EffortOpts []opt
+	ModelName  string
+	EffortName string
+}
+
+// opt is one choice of a select.
+type opt struct {
+	Value, Label string
+	On           bool
+}
+
+// modelOpts are the models a task's agent can be given, plus what is chosen
+// now if it is none of them (a codex model), and a first choice that leaves it
+// to iwork's config.
+func modelOpts(current, blank string) []opt {
+	out := []opt{{"", blank, current == ""}}
+	known := current == ""
+	for _, m := range assistantModels {
+		out = append(out, opt{m.ID, m.Label, m.ID == current})
+		known = known || m.ID == current
+	}
+	if !known {
+		out = append(out, opt{current, current, true})
+	}
+	return out
+}
+
+func agentOpts(current string) []opt {
+	out := []opt{{"", "config default", current == ""}}
+	for _, a := range taskAgents {
+		out = append(out, opt{a, a, a == current})
+	}
+	return out
+}
+
+func effortOpts(current, blank string) []opt {
+	out := []opt{{"", blank, current == ""}}
+	for _, e := range taskEfforts {
+		out = append(out, opt{e, e, e == current})
+	}
+	return out
+}
+
+func modelLabel(id, blank string) string {
+	for _, o := range modelOpts(id, blank) {
+		if o.On {
+			return o.Label
+		}
+	}
+	return blank
 }
 
 // assistantView is one conversation as the drawer shows it.
 type assistantView struct {
 	Thread *AssistantThread
 	Blocks []convBlock
-	Turn   TurnView
-	Error  string
+	// Tray is the proposals still to be decided, which sit above the box
+	// whatever the conversation has said since.
+	Tray  []*actionView
+	Turn  TurnView
+	Error string
 }
 
 const assistantItems = 160
@@ -67,7 +123,11 @@ func (s *Server) assistantView(ctx context.Context, threadID string) assistantVi
 	acts, _ := s.store.Actions(ctx, th.ID)
 	views := make([]*actionView, 0, len(acts))
 	for _, act := range acts {
-		views = append(views, s.actionView(act, s.spawnOn()))
+		av := s.actionView(act, s.spawnOn())
+		views = append(views, av)
+		if act.State == "pending" || act.State == "failed" {
+			v.Tray = append(v.Tray, av)
+		}
 	}
 	v.Blocks = interleave(items, views)
 	return v
@@ -92,7 +152,8 @@ func parseAt(s string) time.Time {
 	return t
 }
 
-// interleave puts each card after the last item said before it was made.
+// interleave puts each proposal's marker after the last item said before it
+// was made.
 func interleave(items []TranscriptItem, acts []*actionView) []convBlock {
 	var out []convBlock
 	var run []TranscriptItem
@@ -170,6 +231,8 @@ func (s *Server) actionView(a AssistantAction, spawn bool) *actionView {
 		v.Repos = strings.Join(a.Task.Repos, " ")
 		v.Command = a.Task.request().command()
 		v.CanStart = open && spawn
+		v.ModelOpts, v.EffortOpts = modelOpts(a.Task.Model, "default"), effortOpts(a.Task.Effort, "default")
+		v.ModelName, v.EffortName = modelLabel(a.Task.Model, "default model"), cmp.Or(a.Task.Effort, "default effort")
 		if a.State == "started" {
 			v.TaskURL = "/t/" + strings.ReplaceAll(a.Task.Branch, "/", "-")
 		}
@@ -347,7 +410,9 @@ func (s *Server) uiAssistantAction(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.PathValue("action") {
 	case "start":
-		err = s.startAction(ctx, a)
+		if err = s.chooseModel(ctx, a, r); err == nil {
+			err = s.startAction(ctx, a)
+		}
 	case "discard":
 		err = s.store.DecideAction(ctx, id, "discarded", "")
 	default:
@@ -358,15 +423,35 @@ func (s *Server) uiAssistantAction(w http.ResponseWriter, r *http.Request) {
 		flash(w, r, storeMessage(err))
 	}
 	if fetched(r) {
-		// The card as it is now, which the drawer puts in place of the old one.
-		if a, err = s.store.Action(ctx, id); err != nil {
-			s.uiStoreError(w, r, err)
-			return
-		}
-		s.renderAssistant(w, "ascard", s.actionView(a, s.spawnOn()))
+		// The drawer reads the conversation again, which has the proposal as it is now.
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// chooseModel records the model and effort the tray's dropdowns showed when
+// Start was pressed, checked as a spawn is, so Start runs exactly what was on
+// screen.
+func (s *Server) chooseModel(ctx context.Context, a AssistantAction, r *http.Request) error {
+	_ = r.ParseForm()
+	if a.Task == nil || !(r.Form.Has("model") || r.Form.Has("effort")) {
+		return nil
+	}
+	t := *a.Task
+	if r.Form.Has("model") {
+		t.Model = r.FormValue("model")
+	}
+	if r.Form.Has("effort") {
+		t.Effort = r.FormValue("effort")
+	}
+	if err := t.request().validate(); err != nil {
+		return invalidf("%v", err)
+	}
+	if t.Model == a.Task.Model && t.Effort == a.Task.Effort {
+		return nil
+	}
+	return s.store.SetActionChoice(ctx, a.ID, t.Model, t.Effort)
 }
 
 const actionResultMax = 4000
@@ -449,7 +534,9 @@ func (s *Server) proposeAction(w http.ResponseWriter, r *http.Request) {
 	case "task":
 		repos := append(strings.Fields(r.FormValue("repos")), r.Form["repo"]...)
 		a.Task = &ProposedTask{Branch: strings.TrimSpace(r.FormValue("branch")), Repos: repos, Project: strings.TrimSpace(r.FormValue("project")),
-			From: strings.TrimSpace(r.FormValue("from")), Message: r.FormValue("message"), Brief: strings.ReplaceAll(r.FormValue("brief"), "\r\n", "\n")}
+			From: strings.TrimSpace(r.FormValue("from")), Message: r.FormValue("message"), Brief: strings.ReplaceAll(r.FormValue("brief"), "\r\n", "\n"),
+			Agent: strings.TrimSpace(r.FormValue("agent")), Model: strings.TrimSpace(r.FormValue("model")), Effort: strings.TrimSpace(r.FormValue("effort")),
+			Why: r.FormValue("why")}
 		if a.Task.Project != "" {
 			if p, err := s.store.ResolveProject(ctx, a.Task.Project); err == nil {
 				a.Task.Project = p.Name
@@ -471,7 +558,7 @@ func (s *Server) proposeAction(w http.ResponseWriter, r *http.Request) {
 	if a.Project != nil {
 		what = "project " + a.Project.Name
 	}
-	writeText(w, http.StatusCreated, fmt.Sprintf("Proposed %s (#%d). It is a card under your answer on the panel; nothing starts until the operator presses Start.", what, a.ID))
+	writeText(w, http.StatusCreated, fmt.Sprintf("Proposed %s (#%d). It is in the tray above the box on the panel; nothing starts until the operator presses Start.", what, a.ID))
 }
 
 func (p *ProposedTask) title() string {
