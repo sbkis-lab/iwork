@@ -478,6 +478,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 	writeReviews(t, s)
 	writeProposalModels(t, s)
 	writePRState(t, s)
+	writeAttention(t, s)
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -742,6 +743,86 @@ func writePRState(t *testing.T, s *Store) {
 		t.Fatal(err)
 	}
 	if err := s.SetReleasedIn(ctx, PRRef{"example/web", 6}, "v1.2.0"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeAttention fills what schema v12 added: questions an agent asked (one
+// open, one answered in the session), what a finished turn was found to be, an
+// explicit wait on a pull request, the classifier's settings and its template.
+func writeAttention(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	if _, _, err := s.AddQuestion(ctx, "sess-9", "Which plan should the export use?", "plan A", "agent", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AddQuestion(ctx, "sess-9", "Keep the legacy columns?", "", "classifier", "2026-12-02T09:00:00Z#abc"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CloseQuestions(ctx, QuestionFilter{SessionID: "sess-9"}, []int64{2}, questionAnswered, byInSession, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutAttention(ctx, attentionRow{SessionID: "sess-9", Layer: layerTurn, Kind: kindReport, Source: srcClassifier, Actions: []string{"iwork rm -f feat-two"},
+		Summary: "pushed the fix", TurnKey: "2026-12-02T09:00:00Z#abc"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WaitOnSomething(ctx, "sess-9", "CI on the export PR", &PRRef{"example/api", 40}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSettings(ctx, map[string]string{settingClassifyTurns: "off", settingClassifyModel: "claude-haiku-5-6"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTemplate(ctx, "turn-classifier", "", "classify {{.Message}}\n", ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 0012 adds the questions and the attention of finished turns, and a template
+// for the classifier: a v11 database opens with none of either and every
+// template it had, and takes them.
+func TestAV11DatabaseGainsQuestionsAndTheClassifierTemplate(t *testing.T) {
+	body, err := os.ReadFile("testdata/db/v11.db")
+	if err != nil {
+		t.Skip("no v11 fixture")
+	}
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "iwork.db")
+	_ = os.WriteFile(path, body, 0o600)
+	s, err := OpenStore(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var questions, attention, templates int
+	_ = s.db.QueryRow(`SELECT count(*) FROM session_questions`).Scan(&questions)
+	_ = s.db.QueryRow(`SELECT count(*) FROM session_attention`).Scan(&attention)
+	_ = s.db.QueryRow(`SELECT count(*) FROM templates`).Scan(&templates)
+	if questions != 0 || attention != 0 || templates == 0 {
+		t.Fatalf("%d questions, %d attention rows, %d templates", questions, attention, templates)
+	}
+	if got, _, _ := s.Template(ctx, "task-session", ""); !strings.HasPrefix(got, "custom ") {
+		t.Fatalf("a template it had is kept: %q", got)
+	}
+	if _, source, err := s.Template(ctx, "turn-classifier", ""); err != nil || source != "default" {
+		t.Fatal(source, err)
+	}
+	if err := s.SetTemplate(ctx, "turn-classifier", "", "mine {{.Message}}\n", ""); err != nil {
+		t.Fatalf("the widened check takes it: %v", err)
+	}
+	if got, source, _ := s.Template(ctx, "turn-classifier", ""); got != "mine {{.Message}}\n" || source != "server" {
+		t.Fatalf("%q %s", got, source)
+	}
+	if c := s.ClassifySettings(ctx); !c.Enabled || c.Model != defaultClassifierModel {
+		t.Fatalf("%+v", c)
+	}
+	sessions, _ := s.LiveSessions(ctx, SessionFilter{})
+	if len(sessions) == 0 {
+		t.Skip("the fixture has no live session to ask in")
+	}
+	if _, _, err := s.AddQuestion(ctx, sessions[0].ID, "Which one?", "", "agent", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutAttention(ctx, attentionRow{SessionID: sessions[0].ID, Layer: layerTurn, Kind: kindFinished, Source: srcClassifier}); err != nil {
 		t.Fatal(err)
 	}
 }

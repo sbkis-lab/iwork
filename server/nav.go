@@ -102,8 +102,13 @@ type unit struct {
 	// and open decide todos.
 	Needs   int
 	Waiting int
-	LastAt  string
-	Live    int
+	// Quiet says what its idle agents wait on ("waiting on CI
+	// (rent-api#4492)"), the waits on others before the idle ones; QuietMore
+	// counts those not listed.
+	Quiet     []quietLine
+	QuietMore int
+	LastAt    string
+	Live      int
 	// A project's master and live tasks, waiting first.
 	Tasks []unit
 
@@ -133,10 +138,43 @@ func sortUnits(us []unit) {
 	})
 }
 
-func countState(ss []Session, state string) int {
+type quietLine struct {
+	Who, Label, Tip string
+}
+
+const quietShown = 3
+
+// quietOf is what the idle sessions that do not wait on the operator wait on.
+// A wait on something is worth more than being idle, so those come first.
+func quietOf(ss []Session) (lines []quietLine, more int) {
+	var waits, idle []quietLine
+	for _, x := range ss {
+		if x.State != "idle" || x.Attn == nil || x.Attn.Needs {
+			continue
+		}
+		who := x.TaskName
+		if x.Role == "master" {
+			who = "master"
+		}
+		l := quietLine{who, x.Attn.Label, x.Attn.Tip}
+		if x.Attn.Kind == kindExternal {
+			waits = append(waits, l)
+		} else {
+			idle = append(idle, l)
+		}
+	}
+	lines = append(waits, idle...)
+	if len(lines) > quietShown {
+		more, lines = len(lines)-quietShown, lines[:quietShown]
+	}
+	return lines, more
+}
+
+// countNeeds is how many of the sessions wait on the operator.
+func countNeeds(ss []Session) int {
 	n := 0
 	for _, x := range ss {
-		if x.State == state {
+		if x.Needs() {
 			n++
 		}
 	}
@@ -166,6 +204,8 @@ type board struct {
 	Rows *prRowCtx
 	// Proposals are the assistant's, waiting for Start or Discard.
 	Proposals []AssistantAction
+	// Asked are the open questions of sessions that are no longer running.
+	Asked []QuestionItem
 	// Reviews wait for the review of Account, the GitHub login this
 	// machine's gh runs as.
 	Reviews   []prAttention
@@ -205,6 +245,7 @@ func (s *Server) board(ctx context.Context) (*board, error) {
 	b.Reviews, b.ReviewsOlder = windowSplit(s.reviewsWaiting(ctx, b.Account, b.Rows), b.Set.WindowDays, opened)
 	b.Attention, b.AttentionOlder = windowSplit(s.prsNeedingAttention(ctx, b.Open, b.Rows, b.Set), b.Set.WindowDays, opened)
 	b.Proposals = s.proposals(ctx)
+	b.Asked = s.endedQuestions(ctx, b.Sessions)
 	b.Queue, _ = st.Queue(ctx, QueueFilter{})
 	b.OpenTodos = st.OpenTodoCount(ctx)
 	b.AgentDocs = st.AgentDocCount(ctx)
@@ -233,8 +274,9 @@ func (s *Server) board(ctx context.Context) (*board, error) {
 	for _, t := range tasks {
 		ss := byTask[t.ID]
 		u := unit{Kind: "task", ID: t.ID, Name: t.Name, ProjectID: t.ProjectID, ProjectName: t.ProjectName,
-			State: combineState(ss), Waiting: countState(ss, "waiting"), LastAt: taskAt[t.ID]}
+			State: combineState(ss), Waiting: countNeeds(ss), LastAt: taskAt[t.ID]}
 		u.Needs = u.Waiting + needs[t.ID]
+		u.Quiet, u.QuietMore = quietOf(ss)
 		if t.ProjectID == "" {
 			b.Loose = append(b.Loose, u)
 		} else {
@@ -244,13 +286,15 @@ func (s *Server) board(ctx context.Context) (*board, error) {
 	for _, p := range b.All {
 		ss := byProject[p.ID]
 		u := unit{Kind: "project", ID: p.ID, Name: p.Name, ProjectID: p.ID, ProjectName: p.Name,
-			State: combineState(ss), Waiting: countState(ss, "waiting"), LastAt: projectAt[p.ID], Live: len(live[p.ID])}
+			State: combineState(ss), Waiting: countNeeds(ss), LastAt: projectAt[p.ID], Live: len(live[p.ID])}
 		u.Needs = u.Waiting + needs["p:"+p.ID]
+		u.Quiet, u.QuietMore = quietOf(ss)
 		kids := live[p.ID]
 		for _, x := range ss {
 			if x.Role == "master" {
 				m := unit{Kind: "master", ID: p.ID, Name: "master", ProjectID: p.ID, ProjectName: p.Name, State: x.State, LastAt: x.StateAt}
-				if x.State == "waiting" {
+				m.Quiet, m.QuietMore = quietOf([]Session{x})
+				if x.Needs() {
 					m.Waiting, m.Needs = 1, 1
 				}
 				kids = append(kids, m)
@@ -316,7 +360,7 @@ func newestFirst[T any](items []T, opened func(T) string) []T {
 
 // NeedsYou is everything that waits on the operator, as Now's badge counts it.
 func (b *board) NeedsYou() int {
-	return countState(b.Sessions, "waiting") + len(b.Decide) + len(b.Ready) + len(b.NeedTools) + len(b.Proposals)
+	return countNeeds(b.Sessions) + len(b.Decide) + len(b.Ready) + len(b.NeedTools) + len(b.Proposals)
 }
 
 // liveTasks are every live task, in or outside a project, waiting first.
@@ -441,7 +485,7 @@ func (b *board) waitingList() []waitingThing {
 	}
 	var ws []Session
 	for _, x := range b.Sessions {
-		if x.State == "waiting" {
+		if x.Needs() {
 			ws = append(ws, x)
 		}
 	}

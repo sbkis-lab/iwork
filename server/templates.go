@@ -18,7 +18,7 @@ import (
 //go:embed templates/*.md
 var templateFS embed.FS
 
-var TemplateNames = []string{"task-context", "project-context", "task-session", "master-session", "agent-guide", "assistant"}
+var TemplateNames = []string{"task-context", "project-context", "task-session", "master-session", "agent-guide", "assistant", "turn-classifier"}
 
 func validTemplate(name string) bool {
 	for _, n := range TemplateNames {
@@ -37,6 +37,11 @@ type TemplateData struct {
 	// Repos and Groups are what '-r' takes on this machine, for the assistant.
 	Repos  []string
 	Groups []RepoGroup
+	// Operator and Message are the operator's message that began a turn and the
+	// agent's last message of it, for the turn classifier.
+	Operator  string
+	Message   string
+	Questions []QuestionItem
 }
 
 func DefaultTemplate(name string) (string, error) {
@@ -124,6 +129,8 @@ func templateSamples(name string) []TemplateData {
 		return forTask
 	case "project-context", "master-session":
 		return []TemplateData{forProject}
+	case "turn-classifier":
+		return []TemplateData{{Server: server, Operator: "Fix the export.", Message: "Done. Anything else?", Questions: []QuestionItem{{ID: 1, Text: "Which plan?"}}}, {Server: server}}
 	case "assistant":
 		return []TemplateData{{Server: server, Repos: []string{"sample-repo"}, Groups: []RepoGroup{{Name: "stack", Repos: "sample-repo other-repo"}}}, {Server: server}}
 	}
@@ -168,6 +175,15 @@ func (s *Store) RenderAssistant(ctx context.Context, repos []string) (string, er
 	data := TemplateData{Repos: repos}
 	data.Groups, _ = s.RepoGroups(ctx)
 	return s.execTemplate(ctx, "assistant", body, data)
+}
+
+// RenderTurnClassifier is the prompt that classifies a finished turn.
+func (s *Store) RenderTurnClassifier(ctx context.Context, operator, message string, open []QuestionItem) (string, error) {
+	body, _, err := s.Template(ctx, "turn-classifier", "")
+	if err != nil {
+		return "", err
+	}
+	return s.execTemplate(ctx, "turn-classifier", body, TemplateData{Operator: operator, Message: message, Questions: open})
 }
 
 func (s *Store) execTemplate(ctx context.Context, name, body string, data TemplateData) (string, error) {

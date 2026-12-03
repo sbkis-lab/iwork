@@ -6019,6 +6019,64 @@ test_hooks_register_the_session_and_point_out_stray_files() {
   assert_no_grep_str "an ended session is not live" "sess-1" "$(iw_in "$SB_TASKS/feat-one" project agents 2>&1)"
 }
 
+test_ask_and_waiting_say_what_a_turn_ended_on() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local d="$SB_TASKS/feat-one" out
+  local WANT_SESSION_ID="sess-ask" WANT_CLAUDE_PID="$$" WANT_PANE="%9"
+
+  hook_fire "$d" '{"hook_event_name":"UserPromptSubmit"}' >/dev/null
+  out="$(CLAUDE_CODE_SESSION_ID=sess-ask iw_in "$d" ask "Which plan, A or B?" --recommend "A" 2>&1)"
+  assert_contains "a question is recorded, with its id" "Recorded q1" "$out"
+  assert_contains "and the verb to close it" "iwork answered q1" "$out"
+  out="$(CLAUDE_CODE_SESSION_ID=sess-ask iw_in "$d" ask "Which plan, A or B?" 2>&1)"
+  assert_contains "asking the same again opens nothing" "Already open q1" "$out"
+  CLAUDE_CODE_SESSION_ID=sess-ask iw_in "$d" ask "And the reviewers?" >/dev/null 2>&1
+  out="$(iw_in "$d" project agents --json 2>&1)"
+  assert_contains "the agents list says it needs the operator" '"needs_you": true' "$out"
+  assert_contains "with its first question" "Which plan, A or B?" "$out"
+  out="$(iw_in "$d" context 2>&1)"
+  assert_contains "iwork context lists its open questions with ids" "(q2) And the reviewers?" "$out"
+
+  hook_fire "$d" '{"hook_event_name":"Stop"}' >/dev/null
+  hook_fire "$d" '{"hook_event_name":"UserPromptSubmit"}' >/dev/null
+  assert_contains "a new turn does not throw a question away" "(q1) Which plan, A or B?" "$(iw_in "$d" context 2>&1)"
+
+  out="$(CLAUDE_CODE_SESSION_ID=sess-ask iw_in "$d" answered q1 --note "they chose A" 2>&1)"
+  assert_contains "the agent closes it" "Marked q1 answered" "$out"
+  out="$(iw_in "$d" context 2>&1)"
+  assert_no_grep_str "which is no longer listed" "(q1)" "$out"
+  assert_contains "the other stays" "(q2)" "$out"
+  assert_contains "answered takes a bare number" "Marked q2 answered" "$(CLAUDE_CODE_SESSION_ID=sess-ask iw_in "$d" answered 2 2>&1)"
+  assert_contains "answered wants an id" "an id like q12" "$(iw_in "$d" answered soon 2>&1)"
+
+  # waiting: recorded, and cleared by the next prompt through the hook.
+  out="$(CLAUDE_CODE_SESSION_ID=sess-ask iw_in "$d" waiting "CI on backend#12" 2>&1)"
+  assert_contains "a wait is recorded" "waiting on something else, not on you" "$out"
+  hook_fire "$d" '{"hook_event_name":"Stop"}' >/dev/null
+  out="$(iw_in "$d" project agents --json 2>&1)"
+  assert_contains "the session is idle, waiting on it" '"label": "waiting on CI on backend#12"' "$out"
+  assert_contains "from the agent" '"tip": "from the agent"' "$out"
+  hook_fire "$d" '{"hook_event_name":"UserPromptSubmit"}' >/dev/null
+  out="$(iw_in "$d" project agents --json 2>&1)"
+  assert_no_grep_str "the next prompt clears it" "CI on backend#12" "$out"
+  assert_contains "and the session is working" '"state": "working"' "$out"
+
+  assert_contains "a PR given to --pr must be one" "not a pull request" "$(CLAUDE_CODE_SESSION_ID=sess-ask iw_in "$d" waiting "review" --pr nonsense 2>&1)"
+  assert_contains "ask wants a question" "usage: iwork ask" "$(iw_in "$d" ask 2>&1)"
+  assert_contains "waiting wants a reason" "usage: iwork waiting" "$(iw_in "$d" waiting 2>&1)"
+}
+
+test_the_assistant_may_not_say_what_a_turn_ended_on() {
+  local out
+  out="$(IWORK_ASSISTANT_THREAD=x iw ask "may I?" 2>&1)"
+  assert_contains "ask is refused for the assistant" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD=x iw waiting "CI" 2>&1)"
+  assert_contains "so is waiting" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD=x iw answered q1 2>&1)"
+  assert_contains "and answered" "may only read and propose" "$out"
+}
+
 test_a_master_works_in_its_workspace() {
   iw project new myproj >/dev/null 2>&1
   local ws="$SB_PROJECTS/myproj" out

@@ -18,6 +18,11 @@ Yours to run:
   iwork decided "..."  iwork todo --fix|--improve|--check|--decide "..."
                                        record as you go; --decide is a question for
                                        the operator, --after holds a follow-up back
+  iwork ask "<question>"               end a turn that needs the operator with this, once per
+                                       question; iwork waiting "<what>" [--pr <repo>#<N>] when
+                                       you wait on CI, a review or a deploy instead
+  iwork answered <id>                  the operator answered a question you asked; 'iwork
+                                       context' lists the open ones
   iwork pr -p <project>                the PRs the project's tasks link
   iwork gate open <todo-id>            open a todo's gate by hand
   iwork handoff -f <file>              hand over to the next master session

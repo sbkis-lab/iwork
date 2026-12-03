@@ -81,6 +81,29 @@ lines of at most 800 characters. A PR URL is logged for you when `gh pr create`
 runs. When nothing is worth keeping, record nothing: a padded log is worse
 than a short one.
 
+## Ending a turn
+
+The operator's panel lists the agents waiting for them, and a turn that ends is
+not by itself a reason to wait. Say which kind of stop this is:
+
+```bash
+iwork ask "which plan should the export use, A or B?" --recommend "A, it keeps the old columns"
+iwork waiting "CI on rent-api#2328" --pr rent-api#2328
+iwork answered q12 --note "they chose A"
+```
+
+- `iwork ask` is a question you need the operator to answer before you can go
+  on, once per question. It prints its id (`q12`), stays open across turns and
+  shows in the panel's inbox until it is closed. When the operator answers it
+  in the session, mark it with `iwork answered <id>`; `iwork context` lists
+  your open questions. An answer the operator gave in your session is also
+  noticed when the turn ends, but only you know it settled the question.
+- `iwork waiting` says you are blocked on something that is not the operator:
+  CI, a review, a deploy, a person. With `--pr` it ends by itself when that
+  pull request merges, its checks finish or it is reviewed. Do not use it
+  when you also have a question for the operator.
+- Both are cleared when your next turn starts (an open question is not).
+
 Every todo has a kind, and `iwork todo` needs one:
 
 | Kind | When |

@@ -309,7 +309,7 @@ func prepareAssistantDir(dir, serverID string, refuseUnder ...string) error {
 }
 
 func claudeTool(cfg AssistantConfig) ToolSpec {
-	sp := ToolSpec{Name: "claude", About: "Claude Code, run headless for the assistant on Now", Schedule: "when you ask iwork something",
+	sp := ToolSpec{Name: "claude", About: "Claude Code, run headless for the assistant on Now and to tell which finished turns need you", Schedule: "when you ask iwork something or an agent's turn ends",
 		Classify: classifyClaude}
 	if cfg.Claude == "" {
 		sp.Off = "Claude Code (claude) was not found on this machine, so the assistant is off"
@@ -805,16 +805,8 @@ func (a *assistant) Send(ctx context.Context, threadID, prompt, model string) (A
 }
 
 func (a *assistant) env(threadID string) []string {
-	drop := map[string]bool{"CLAUDECODE": true, "CLAUDE_CODE_ENTRYPOINT": true, "CLAUDE_CODE_SESSION_ID": true, "TMUX": true,
-		"TMUX_PANE": true, "IWORK_SERVER_URL": true, "IWORK_SERVER_TOKEN": true, "IWORK_PROJECT": true, "PATH": true}
-	var env []string
 	path := os.Getenv("PATH")
-	for _, kv := range os.Environ() {
-		k, _, _ := strings.Cut(kv, "=")
-		if !drop[k] && !strings.HasPrefix(k, "IWORK_ASSISTANT_") {
-			env = append(env, kv)
-		}
-	}
+	env := headlessEnv(func(k string) bool { return k == "PATH" || strings.HasPrefix(k, "IWORK_ASSISTANT_") })
 	if bin := a.s.config.IworkBin; bin != "" {
 		path = filepath.Dir(bin) + string(os.PathListSeparator) + path
 	}
@@ -849,15 +841,7 @@ func (a *assistant) start(reqCtx, runCtx context.Context, th AssistantThread, pr
 	cmd.Stdin = strings.NewReader(prompt)
 	// Its own process group, so a stop or a shutdown also ends the MCP
 	// servers and commands it started.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		pid := cmd.Process.Pid
-		// A child that ignores SIGTERM keeps the output pipe open and the turn
-		// with it; WaitDelay only kills the leader.
-		time.AfterFunc(5*time.Second, func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
-		return syscall.Kill(-pid, syscall.SIGTERM)
-	}
-	cmd.WaitDelay = 5 * time.Second
+	inOwnGroup(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

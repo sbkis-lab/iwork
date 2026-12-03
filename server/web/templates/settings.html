@@ -6,7 +6,7 @@
   <form method="post" action="/settings" hx-post="/settings" hx-swap="none" class="set-form">
     {{range .Settings}}<div class="set-row">
       <label for="set-{{.Key}}">{{.Label}}</label>
-      <div class="set-in">{{if eq .Kind "list"}}<input id="set-{{.Key}}" name="{{.Key}}" value="{{.Value}}" size="40" placeholder="none" autocomplete="off" spellcheck="false">{{else}}<input id="set-{{.Key}}" name="{{.Key}}" type="number" min="{{.Min}}" max="{{.Max}}" step="1" value="{{.Value}}" required>{{end}}{{with .Unit}} <span class="muted">{{.}}</span>{{end}}
+      <div class="set-in">{{if eq .Kind "list"}}<input id="set-{{.Key}}" name="{{.Key}}" value="{{.Value}}" size="40" placeholder="none" autocomplete="off" spellcheck="false">{{else if eq .Kind "text"}}<input id="set-{{.Key}}" name="{{.Key}}" value="{{.Value}}" size="30" autocomplete="off" spellcheck="false" required>{{else if eq .Kind "bool"}}<select id="set-{{.Key}}" name="{{.Key}}"><option value="on"{{if eq .Value "on"}} selected{{end}}>on</option><option value="off"{{if eq .Value "off"}} selected{{end}}>off</option></select>{{else}}<input id="set-{{.Key}}" name="{{.Key}}" type="number" min="{{.Min}}" max="{{.Max}}" step="1" value="{{.Value}}" required>{{end}}{{with .Unit}} <span class="muted">{{.}}</span>{{end}}
         <span class="muted small">· {{if .IsDefault}}the default{{else}}default {{if .Default}}{{.Default}}{{else}}none{{end}}{{end}}{{if .ZeroMeans}} · 0 is {{.ZeroMeans}}{{end}}</span></div>
       <p class="muted small set-help">{{.Help}}</p>
     </div>{{end}}

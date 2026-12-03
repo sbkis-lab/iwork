@@ -274,10 +274,15 @@ func cmdServe(args []string) error {
 		fmt.Fprintln(os.Stderr, "iworkd: the assistant is off:", err)
 		assistantCfg.Dir = ""
 	}
+	classifierCfg := ClassifierConfig{Claude: assistantCfg.Claude, Dir: filepath.Join(expandHome(*stateDir), "classifier")}
+	if err := prepareClassifierDir(classifierCfg.Dir, expandHome(*tasksDir), expandHome(*projectsDir)); err != nil {
+		fmt.Fprintln(os.Stderr, "iworkd: finished turns are not classified:", err)
+		classifierCfg.Dir = ""
+	}
 	handler := NewServer(store, ServeConfig{
 		Token: *token, TasksDir: expandHome(*tasksDir), ProjectsDir: expandHome(*projectsDir),
 		ClaudeDir: expandHome(*claudeDir), CodexDir: expandHome(*codexDir), ContextWindows: *contextWindows, IworkBin: *iworkBin, AllowSpawn: *allowSpawn, MinClientAPI: *minClient,
-		Assistant: assistantCfg,
+		Assistant: assistantCfg, Classifier: classifierCfg,
 	})
 	// Requests do not inherit ctx, so a signal lets in-flight writes finish.
 	// Open event streams would hold Shutdown until its timeout; they end as it starts.

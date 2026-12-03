@@ -78,6 +78,21 @@ section { margin-bottom: 12px; }
 .badge.waiting { background: var(--wait-soft); color: var(--wait); font-weight: 600; }
 .badge.working { background: var(--work-soft); color: var(--work); }
 .badge.background { background: var(--bgrun-soft); color: var(--bgrun); }
+.badge.quiet-badge { max-width: 38ch; overflow: hidden; text-overflow: ellipsis; }
+.quiet { color: var(--muted); }
+.q { margin-right: 6px; }
+.rec { color: var(--muted); font-size: 12px; margin-right: 6px; }
+.rec::before { content: "· "; }
+.qmore { margin-top: 2px; font-size: 12.5px; }
+.qmore > summary { color: var(--muted); cursor: pointer; }
+.qmore ol, .qlist { margin: 2px 0 0; padding-left: 18px; }
+.qlist { list-style: none; padding-left: 0; }
+.qlist li, .qmore li { margin: 2px 0; }
+.qacts { display: inline-flex; gap: 4px; margin-left: 6px; vertical-align: middle; }
+.qacts form { margin: 0; }
+.cmds { margin-top: 3px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.cmd { display: inline-flex; gap: 4px; align-items: center; }
+.cmd code { font-size: 12px; background: var(--idle-soft); padding: 0 5px; border-radius: 4px; }
 .bg-note { color: var(--bgrun); font-size: 11.5px; margin-left: 4px; white-space: nowrap; }
 .badge.master, .badge.live { background: var(--accent-soft); color: var(--accent); }
 .badge.kind-brief, .badge.kind-report { background: var(--work-soft); color: var(--work); }

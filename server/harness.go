@@ -21,6 +21,9 @@ type Harness interface {
 	Page(path string, before int64, n int) ([]TranscriptItem, int64, error)
 	// Info is what the session is running on; subagents costs a directory read.
 	Info(path string, subagents bool) SessionInfo
+	// Turn is how the session's latest turn ended: who spoke last and the
+	// agent's final message.
+	Turn(path string) TurnFacts
 }
 
 func (s *Server) harness(agent string) Harness {

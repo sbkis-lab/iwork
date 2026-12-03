@@ -59,10 +59,16 @@
 
 {{define "state"}}{{if eq . "waiting"}}<span class="badge waiting" title="Waiting for you">waiting</span>{{else if eq . "working"}}<span class="badge working">working</span>{{else if eq . "background"}}<span class="badge background" title="Its turn ended while background work it started still runs; it resumes when that reports">background</span>{{else if eq . "idle"}}<span class="badge idle">idle</span>{{end}}{{end}}
 
+{{define "sstate"}}{{if and .Attn (not .Attn.Needs)}}<span class="badge idle quiet-badge" title="{{.Attn.Tip}}">{{.Attn.Label}}</span>{{else}}{{template "state" .State}}{{end}}{{end}}
+
+{{define "qtext"}}<span class="q" title="{{.Ref}}">{{.Text}}</span>{{with .Recommendation}}<span class="rec" title="What the agent recommends">recommends: {{.}}</span>{{end}}{{end}}
+
+{{define "qacts"}}<span class="qacts"><form method="post" action="/questions/{{.ID}}/answered" hx-post="/questions/{{.ID}}/answered" hx-swap="none"><button class="mini quiet" title="You answered it yourself">answered</button></form><form method="post" action="/questions/{{.ID}}/dismiss" hx-post="/questions/{{.ID}}/dismiss" hx-swap="none"><button class="mini quiet" title="It needs no answer">dismiss</button></form></span>{{end}}
+
 {{define "agenthead"}}<colgroup><col class="w-state"><col class="w-task"><col class="w-proj"><col>{{if multi}}<col class="w-mach">{{end}}<col class="w-dur"></colgroup>{{end}}
 
 {{define "agent"}}<tr>
-  <td>{{template "state" .State}}</td>
+  <td>{{template "sstate" .}}</td>
   <td>{{if eq .Role "master"}}<a href="/p/{{.ProjectID}}" title="The project's master session"><strong>master</strong></a>{{else}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{end}}{{with .Info.Short}} <span class="muted am">{{.}}</span>{{end}}{{with .Background}} <span class="bg-note">{{.}}</span>{{end}}</td>
   <td class="c-proj">{{if .ProjectName}}<a href="/p/{{.ProjectID}}" title="{{.ProjectName}}">{{.ProjectName}}</a>{{else}}<span class="muted">no project</span>{{end}}</td>
   <td title="{{.Last.Text}}">{{if .Last.Text}}<span class="muted">{{ago .Last.At}}</span> <span class="kind k-{{.Last.Kind}}">{{.Last.Kind}}</span> {{.Last.Text}}{{else}}<span class="muted">nothing recorded yet</span>{{end}}</td>
@@ -174,7 +180,7 @@
 {{define "tile"}}<article class="tile s-{{.State}}{{if eq .Role "master"}} master{{end}}">
   <header>
     {{if eq .Role "master"}}<strong>master</strong>{{else}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}"><strong>{{.TaskName}}</strong></a>{{end}}
-    {{template "state" .State}}<span class="muted" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span>{{with .Background}}<span class="bg-note">{{.}}</span>{{end}}
+    {{template "sstate" .}}<span class="muted" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span>{{with .Background}}<span class="bg-note">{{.}}</span>{{end}}
     {{with .Branch}}<code class="muted" title="{{.}}">{{.}}</code>{{end}}
     {{if multi}}<span class="muted">{{.ServerName}}</span>{{end}}
     {{if .Unknown}}<span class="warn" title="Its machine stopped reporting">?</span>{{end}}

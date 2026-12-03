@@ -17,7 +17,8 @@ import (
 type SettingDef struct {
 	Key   string
 	Label string
-	// Kind is number (the default) or list, comma-separated logins.
+	// Kind is number (the default), list (comma-separated logins), bool (on or
+	// off) or text.
 	Kind string
 	Help string
 	// Unit follows the number in the form: "days".
@@ -33,6 +34,10 @@ const (
 	settingPRWindow      = "pr_window_days"
 	settingPRStaleReview = "pr_stale_review_days"
 	settingBotLogins     = "bot_logins"
+	settingClassifyTurns = "classify_turns"
+	settingClassifyModel = "classify_model"
+
+	defaultClassifierModel = "claude-haiku-5-5"
 )
 
 var settingDefs = []SettingDef{
@@ -42,6 +47,10 @@ var settingDefs = []SettingDef{
 		Help: "An open pull request nobody has been asked to review, or whose reviewers have not answered, is listed as needing attention once it has waited this long."},
 	{Key: settingBotLogins, Label: "Treat these logins as bots", Kind: "list", Default: "",
 		Help: "Comma-separated GitHub logins. Accounts GitHub types as bots, and logins ending in [bot], are always treated so; list GitHub Apps that show up as users here. Bots' reviews are counted apart from people's."},
+	{Key: settingClassifyTurns, Label: "Classify finished turns with Claude (Haiku)", Kind: "bool", Default: "on",
+		Help: "When an agent's turn ends, Claude Code on this machine reads its last message to tell a question for you from a report, a finished job or a wait on something else, and only questions count as waiting for you. Off, every finished turn is waiting for you, except where the agent said otherwise (iwork ask, iwork waiting), your own input was the last thing in the session, or its pull request is waiting on CI or a review."},
+	{Key: settingClassifyModel, Label: "Model that classifies them", Kind: "text", Default: defaultClassifierModel,
+		Help: "The Claude model id the classification runs on."},
 }
 
 func settingDef(key string) (SettingDef, bool) {
@@ -56,8 +65,22 @@ func settingDef(key string) (SettingDef, bool) {
 // normalize is the value as it is stored, or why it is refused.
 func (d SettingDef) normalize(v string) (string, error) {
 	v = strings.TrimSpace(v)
-	if d.Kind == "list" {
+	switch d.Kind {
+	case "list":
 		return normalizeLogins(d.Label, v)
+	case "bool":
+		switch strings.ToLower(v) {
+		case "on", "1", "true":
+			return "on", nil
+		case "off", "0", "false":
+			return "off", nil
+		}
+		return "", invalidf("%s must be on or off", d.Label)
+	case "text":
+		if !modelIDRe.MatchString(v) {
+			return "", invalidf("%s: '%s' is not a model id", d.Label, v)
+		}
+		return v, nil
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil {
@@ -71,6 +94,8 @@ func (d SettingDef) normalize(v string) (string, error) {
 	}
 	return strconv.Itoa(n), nil
 }
+
+var modelIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$`)
 
 var loginRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*([bot])?$`)
 
@@ -227,6 +252,24 @@ func (s *Store) PRSettings(ctx context.Context) PRSettings {
 		}
 	}
 	return set
+}
+
+// ClassifySettings are the settings the turn classifier reads.
+type ClassifySettings struct {
+	Enabled bool
+	Model   string
+}
+
+func (s *Store) ClassifySettings(ctx context.Context) ClassifySettings {
+	stored := s.settingValues(ctx)
+	get := func(key string) string {
+		if v, ok := stored[key]; ok {
+			return v
+		}
+		d, _ := settingDef(key)
+		return d.Default
+	}
+	return ClassifySettings{Enabled: get(settingClassifyTurns) != "off", Model: get(settingClassifyModel)}
 }
 
 // WindowLabel is how the window reads in a sentence: "the last 7 days", or "any time".

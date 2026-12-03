@@ -580,6 +580,7 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("POST /p/{ref}/capture", s.uiCapture)
 	m.HandleFunc("POST /todos/bulk", s.uiTodosBulk)
 	m.HandleFunc("POST /todos/{id}/{action}", s.uiTodo)
+	m.HandleFunc("POST /questions/{id}/{action}", s.uiQuestion)
 	m.HandleFunc("POST /log/bulk", s.uiLogBulk)
 	m.HandleFunc("POST /log/{id}/{action}", s.uiLogAction)
 	m.HandleFunc("POST /queue", s.uiQueueAdd)
@@ -706,10 +707,10 @@ func (s *Server) summarize(ctx context.Context, p Project, sessions []Session) (
 		if x.Role == "master" && sum.Master == nil {
 			sum.Master = &x
 		}
-		switch x.State {
-		case "waiting":
+		switch {
+		case x.Needs():
 			sum.Waiting++
-		case "working":
+		case x.State == "working":
 			sum.Working++
 		}
 		servers[x.ServerName] = true
@@ -762,10 +763,10 @@ func (s *Server) agentRows(ctx context.Context, ss []Session) []agentRow {
 func (s *Server) waitingAndWorking(ctx context.Context, ss []Session) (waiting, working []agentRow, idle int) {
 	var w, k []Session
 	for _, x := range ss {
-		switch x.State {
-		case "waiting":
+		switch {
+		case x.Needs():
 			w = append(w, x)
-		case "working", "background":
+		case x.State == "working" || x.State == "background":
 			k = append(k, x)
 		default:
 			idle++
@@ -799,7 +800,7 @@ func (s *Server) uiOverview(w http.ResponseWriter, r *http.Request) {
 	default:
 		tab = "decisions"
 	}
-	s.render(w, r, "overview", pageData{"Title": "Now", "board": b, "Inbox": s.inbox(ctx, b, waiting), "Waiting": waiting, "Working": working, "Idle": idle,
+	s.render(w, r, "overview", pageData{"Title": "Now", "board": b, "Inbox": s.inbox(ctx, b, waiting), "Waiting": waiting, "Working": working, "Idle": idle, "AskedCount": len(b.askedRows()),
 		"Active": cards, "ActiveSpan": span, "ActiveMore": more, "Decisions": decisions, "Todos": todos, "Activity": activity,
 		"Revised": s.revisedEntries(ctx, 12), "Tab": tab, "Decide": b.Decide, "Ready": b.Ready, "Attention": b.Attention, "Proposals": b.Proposals, "PRNeeds": b.PRCount(), "PROlder": b.PROlder(),
 		"PRTip": b.prCountTip(), "InboxOlder": prList{Key: "inbox", Older: b.olderPRRows()},
@@ -1126,10 +1127,12 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 		State    string
 		Sessions []Session
 		Last     LogEntry
+		Quiet    []quietLine
 	}
 	var live []liveRow
 	for _, t := range sum.Live {
-		live = append(live, liveRow{t, combineState(taskSessions[t.ID]), taskSessions[t.ID], last[t.ID]})
+		quiet, _ := quietOf(taskSessions[t.ID])
+		live = append(live, liveRow{t, combineState(taskSessions[t.ID]), taskSessions[t.ID], last[t.ID], quiet})
 	}
 	waiting, working, _ := s.waitingAndWorking(ctx, sum.Sessions)
 	decide := s.decideTodos(ctx, p.ID)
@@ -1366,6 +1369,34 @@ func (s *Server) uiCapture(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	back(w, r, "/p/"+p.ID)
+}
+
+// uiQuestion closes a question an agent asked: the operator answered it
+// themselves, or does not want to. Only the operator does, from the panel.
+func (s *Server) uiQuestion(w http.ResponseWriter, r *http.Request) {
+	if strings.TrimSpace(r.Header.Get("X-Iwork-Session")) != "" {
+		http.Error(w, "Only the operator closes a question from the panel.", http.StatusForbidden)
+		return
+	}
+	id, ok := parseQuestionRef(r.PathValue("id"))
+	state := map[string]string{"answered": questionAnswered, "dismiss": questionDismissed}[r.PathValue("action")]
+	if !ok || state == "" {
+		s.uiError(w, r, 400, "No such question action.")
+		return
+	}
+	if _, err := s.store.Question(r.Context(), id); err != nil {
+		s.uiError(w, r, 404, "No such question.")
+		return
+	}
+	if _, err := s.store.CloseQuestions(r.Context(), QuestionFilter{}, []int64{id}, state, byPanel, ""); err != nil {
+		s.uiStoreError(w, r, err)
+		return
+	}
+	if background(r) {
+		changed(w)
+		return
+	}
+	back(w, r, "/")
 }
 
 func (s *Server) uiTodo(w http.ResponseWriter, r *http.Request) {
@@ -1614,6 +1645,7 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 		files = s.memoryFiles(slug)
 	}
 	prs, _ := s.store.TaskPRs(ctx, t.ID)
+	asked, _ := s.store.OpenQuestions(ctx, QuestionFilter{TaskID: t.ID})
 	branches, _ := s.store.TaskBranches(ctx, t.ID)
 	b, _ := s.board(ctx)
 	repos, otherPRs := repoCards(t, branches, b.Rows.rows(prs, "task"))
@@ -1629,7 +1661,7 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 		"Title": t.Name, "Project": t.ProjectID, "T": t, "Here": "/t/" + t.ID, "board": b, "Next": nextFrom(b, "/t/"+t.ID),
 		"Siblings": strip, "SibMore": more, "AllSiblings": siblings, "Events": events, "Repos": repos, "OtherPRs": otherPRs, "Log": entries, "Todos": todos, "InProgress": inProgress, "TodoCount": len(todos) + len(inProgress), "Docs": docs,
 		"Sessions": sessions, "Tiles": tiles, "Agents": agents, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body),
-		"MemorySlug": slug, "MemoryFiles": files,
+		"MemorySlug": slug, "MemoryFiles": files, "Asked": asked, "Assumed": s.store.QuestionsAssumed(ctx, t.ID),
 	})
 }
 
