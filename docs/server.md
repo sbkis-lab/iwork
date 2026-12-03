@@ -188,6 +188,25 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   Projects with nothing live and nothing done in two weeks, and older tasks,
   fold into one line each. It refreshes itself on every change. Below
   1100px it is a rail of initials; on a phone it hides behind a menu button.
+- **No page reloads.** Links, the switcher and the keys swap only the main
+  section and the sidebar; the top bar, the switcher and the assistant drawer
+  (with its open conversation and any running stream) stay as they are, as
+  does the one event stream. The title, the sidebar's current item and the
+  address follow, a short cross-fade plays where the browser supports it, and
+  Back and Forward return to the page, its scroll and its place in the
+  history (the page is then refreshed, as it was when left). Every form that
+  posts does so in the background (`hx-post`): the row, card or section it
+  acts on is replaced, or, when several parts changed, the server answers 204
+  with an `HX-Trigger` event (`iwork:changed`) and the page refreshes what it
+  shows. A refusal is told beside the control in the flash style, and what a
+  button did not do (a waiting todo that was not queued) is a toast. Done,
+  drop, queue, unqueue, requeue, reopen and revoke show their effect at once
+  and are taken back if the server refuses; scroll and focus stay put.
+  Without the script the same forms post and redirect as plain forms. A form
+  that must leave the page opts out with `data-full-post` (and
+  `hx-boost="false"`); a test fails on any other post form without
+  `hx-post`. Links to other sites, downloads and anything with a target stay
+  ordinary links.
 - **Jumping.** Cmd-K (Ctrl-K) opens a switcher over projects, tasks, PRs
   (`repo#N` or title) and open todos (handle or text). N goes to the next
   thing waiting on the operator (agents waiting longest first, then ready
@@ -213,8 +232,8 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   applies done, drop, queue, unqueue, reopen, a kind, a gate, or one revoke
   reason to the whole selection in one transaction (`POST /todos/bulk`,
   `POST /log/bulk`); items that cannot take it are named and the rest go
-  through. Row buttons post in the background and the page redraws in place;
-  without the script they are plain forms.
+  through. Row buttons post in the background and the row is redrawn in
+  place; without the script they are plain forms.
 - **Documents.** Markdown is rendered with raw HTML dropped. HTML runs in a
   sandboxed frame, and images are shown. Text can be edited, and every earlier
   version is kept.

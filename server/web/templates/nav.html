@@ -7,7 +7,7 @@
   {{if .Spawn}}<a class="si{{if eq .Path "/new"}} on{{end}}" href="/new" title="New task">{{template "ico" "new"}}<span class="nm">New task</span></a>{{end}}
 </div>
 <div class="grp">
-  <div class="lbl"><span class="nm">Projects</span><details class="np" id="nav-newproject"><summary title="New project" aria-label="New project">+</summary><form method="post" action="/projects"><input name="name" placeholder="new-project" pattern="[A-Za-z0-9][A-Za-z0-9._-]*" required aria-label="New project"><button class="mini">Create</button></form></details></div>
+  <div class="lbl"><span class="nm">Projects</span><details class="np" id="nav-newproject"><summary title="New project" aria-label="New project">+</summary><form method="post" action="/projects" hx-post="/projects" hx-push-url="true" hx-headers='{"X-Iwork-Nav":"1"}'><input name="name" placeholder="new-project" pattern="[A-Za-z0-9][A-Za-z0-9._-]*" required aria-label="New project"><button class="mini">Create</button></form></details></div>
   {{range .Projects}}{{template "navproject" .}}{{else}}<p class="si more">No projects yet.</p>{{end}}
   {{with .Quiet}}<details class="fold" id="nav-quiet"{{if $.QuietOpen}} open{{end}}><summary class="si more" title="No live task and nothing done in two weeks"><span class="nm">{{len .}} quiet project{{if ne (len .) 1}}s{{end}}</span></summary>{{range .}}{{template "navproject" .}}{{end}}</details>{{end}}
 </div>

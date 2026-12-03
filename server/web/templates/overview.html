@@ -73,13 +73,13 @@
       <td><strong>{{.Name}}</strong> {{if .Self}}<span class="badge live">this one</span>{{else if .Online}}<span class="badge working">online</span>{{else}}<span class="badge">offline</span>{{end}}</td>
       <td class="muted">{{.OSUser}} · {{.Platform}} · iwork {{.Version}} · schema v{{.SchemaVersion}} · id {{short .ID}}</td>
       <td class="muted">seen {{ago .LastSeenAt}}</td>
-      <td>{{if .Self}}<form method="post" action="/servers/self" class="inline"><input name="name" value="{{.Name}}" aria-label="Name"><button class="mini quiet">Rename</button></form>{{end}}</td>
+      <td>{{if .Self}}<form method="post" action="/servers/self" hx-post="/servers/self" hx-swap="none" class="inline"><input name="name" value="{{.Name}}" aria-label="Name"><button class="mini quiet">Rename</button></form>{{end}}</td>
     </tr>{{end}}</tbody>
   </table>
 </details>
 {{end}}
 
-{{define "inboxrow"}}<li class="ib-row k-{{.Kind}}" data-f="{{.Kind}}">
+{{define "inboxrow"}}<li class="ib-row k-{{.Kind}}" data-row="inbox" data-f="{{.Kind}}">
   <span class="st st-{{.Tone}}">{{.Chip}}</span>
   {{if eq .Kind "agent"}}{{with .Agent}}<div class="ib-main clamp" data-key="ia-{{.ID}}"><a class="subj" href="{{if eq .Role "master"}}/p/{{.ProjectID}}{{else}}/t/{{.TaskID}}{{end}}">{{if eq .Role "master"}}master{{else}}{{.TaskName}}{{end}}</a>{{if .ProjectName}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{with $.Summary}}<span class="sum">{{.}}</span>{{end}}</div>
   <time title="waiting since {{.StateAt}}">{{dur .StateAt}}</time>
@@ -110,7 +110,7 @@
   {{if .PRs}}<div class="prchips">{{range .PRs}}{{template "prchip" .}}{{end}}{{with .MorePRs}}<span class="muted small">+{{.}}</span>{{end}}</div>{{end}}
 </article>{{end}}
 
-{{define "activityline"}}<li class="row{{if ne .Status "active"}} inactive{{end}}">
+{{define "activityline"}}<li data-row="activity" class="row{{if ne .Status "active"}} inactive{{end}}">
   <time title="{{.At}}">{{ago .At}}</time>
   <div class="clamp" data-key="e{{.ID}}">{{template "entrysel" .}}<span class="kind k-{{.Kind}}">{{.Kind}}</span>{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{template "entrytext" .}}</div>
   {{template "entryacts" .}}

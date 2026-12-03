@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -341,13 +342,72 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, page string, dat
 	s.renderStatus(w, r, http.StatusOK, page, data)
 }
 
+func hxRequest(r *http.Request) bool { return r.Header.Get("HX-Request") == "true" }
+
+// navigating is a request that moves to another page in place: a boosted link
+// or form, or a form that goes to the page its post redirects to. It gets the
+// whole page back, and htmx is told to take only what changed from it.
+func navigating(r *http.Request) bool {
+	return r.Header.Get("HX-Boosted") == "true" || r.Header.Get("X-Iwork-Nav") != ""
+}
+
+// background is a request the page made without leaving: it wants the outcome
+// of the action, not a page to land on. A form that navigates is one too until
+// its post is answered, so a refusal reaches it as a message.
+func background(r *http.Request) bool {
+	return fetched(r) || (hxRequest(r) && r.Header.Get("HX-Boosted") != "true")
+}
+
 // mainOnly is the live refresh of a page's main section, which needs no sidebar.
 func mainOnly(r *http.Request) bool {
-	return r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-Target") == "main"
+	return hxRequest(r) && r.Header.Get("HX-Target") == "main" && !navigating(r)
+}
+
+// trigger adds events to the response's HX-Trigger header, which htmx fires on
+// the element that made the request. The header is read as Latin-1, so what
+// is not ASCII is escaped.
+func trigger(w http.ResponseWriter, events map[string]any) {
+	all := map[string]any{}
+	if h := w.Header().Get("HX-Trigger"); h != "" {
+		_ = json.Unmarshal([]byte(h), &all)
+	}
+	for k, v := range events {
+		all[k] = v
+	}
+	b, _ := json.Marshal(all)
+	var out strings.Builder
+	for _, c := range string(b) {
+		switch {
+		case c < 0x80:
+			out.WriteRune(c)
+		case c > 0xFFFF:
+			c -= 0x10000
+			fmt.Fprintf(&out, "\\u%04x\\u%04x", 0xD800+(c>>10), 0xDC00+(c&0x3FF))
+		default:
+			fmt.Fprintf(&out, "\\u%04x", c)
+		}
+	}
+	w.Header().Set("HX-Trigger", out.String())
+}
+
+// changed answers a background post that touched more than one part of the
+// page: nothing to swap, and the page refreshes what it shows.
+func changed(w http.ResponseWriter) {
+	trigger(w, map[string]any{"iwork:changed": map[string]any{}})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, status int, page string, data pageData) {
 	data["Self"] = r.URL.RequestURI()
+	if navigating(r) {
+		// Only the main section is swapped; the sidebar comes along out of band,
+		// so the current item and the counts follow the page.
+		data["Boosted"] = true
+		w.Header().Set("HX-Retarget", "#main")
+		w.Header().Set("HX-Reselect", "#main")
+		w.Header().Set("HX-Reswap", "outerHTML transition:true")
+	}
+	w.Header().Add("Vary", "HX-Request, HX-Boosted, HX-Target")
 	if !mainOnly(r) {
 		b, _ := data["board"].(*board)
 		if b == nil {
@@ -399,7 +459,7 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, status int
 }
 
 func (s *Server) uiError(w http.ResponseWriter, r *http.Request, status int, msg string) {
-	if fetched(r) {
+	if background(r) {
 		http.Error(w, msg, status)
 		return
 	}
@@ -425,22 +485,37 @@ const flashCookie = "iwork_flash"
 
 // flash carries a message to the page a form goes back to, shown once: what
 // the panel says when it could not do what a button asked, without an error
-// page.
+// page. A background request gets it as an event the page shows as a toast.
 func flash(w http.ResponseWriter, r *http.Request, msg string) {
-	if fetched(r) {
+	switch {
+	case fetched(r):
 		w.Header().Set("X-Iwork-Notice", url.QueryEscape(msg))
+		return
+	case background(r):
+		trigger(w, map[string]any{"iwork:notice": map[string]any{"message": msg}})
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: flashCookie, Value: url.QueryEscape(msg), Path: "/", MaxAge: 60, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 }
 
-// fetched is a request app.js made in place of a form submit: it wants the
-// outcome, not a page to land on, so the page it is on keeps its scroll.
+// fetched is a request the assistant drawer made itself with fetch.
 func fetched(r *http.Request) bool { return r.Header.Get("X-Iwork-Fetch") == "1" }
 
+// refuse answers a request the store or a rule turned down. A background one
+// gets the message with the status, which the page shows beside the control;
+// a form post lands back on its page with the message as a flash.
+func refuse(w http.ResponseWriter, r *http.Request, status int, msg, fallback string) {
+	if background(r) {
+		http.Error(w, msg, status)
+		return
+	}
+	flash(w, r, msg)
+	back(w, r, fallback)
+}
+
 func back(w http.ResponseWriter, r *http.Request, fallback string) {
-	if fetched(r) {
-		w.WriteHeader(http.StatusNoContent)
+	if background(r) {
+		changed(w)
 		return
 	}
 	to := fallback
@@ -785,6 +860,12 @@ func (s *Server) uiCreateProject(w http.ResponseWriter, r *http.Request) {
 func (s *Server) uiRenameSelf(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.RenameServer(r.Context(), s.store.Self, r.FormValue("name")); err != nil {
 		s.uiError(w, r, 400, err.Error())
+		return
+	}
+	if me, err := s.store.Server(r.Context(), s.store.Self); err == nil && background(r) {
+		// The name is also in the top bar, outside what the page refreshes.
+		trigger(w, map[string]any{"iwork:changed": map[string]any{}})
+		fmt.Fprintf(w, `<span id="machine" class="machine" title="This panel's machine" hx-swap-oob="true">%s</span>`, template.HTMLEscapeString(me.Name))
 		return
 	}
 	back(w, r, "/")
@@ -1161,14 +1242,46 @@ func (s *Server) uiTodo(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 	case action == "queue" && t.Waiting():
-		flash(w, r, "Not queued: "+t.Handle+" waits "+gateLabel(t.Gate)+". It can be queued once that happens.")
-	case errors.Is(err, ErrConflict), errors.Is(err, ErrInvalid):
-		flash(w, r, storeMessage(err))
+		refuse(w, r, http.StatusConflict, "Not queued: "+t.Handle+" waits "+gateLabel(t.Gate)+". It can be queued once that happens.", "/todos")
+		return
+	case errors.Is(err, ErrConflict):
+		refuse(w, r, http.StatusConflict, storeMessage(err), "/todos")
+		return
+	case errors.Is(err, ErrInvalid):
+		refuse(w, r, http.StatusBadRequest, storeMessage(err), "/todos")
+		return
 	default:
 		s.uiStoreError(w, r, err)
 		return
 	}
+	if background(r) {
+		s.row(w, todoRows, r.FormValue("row"), func() (any, error) { return s.store.TodoByID(r.Context(), id) })
+		return
+	}
 	back(w, r, "/todos")
+}
+
+// todoRows and entryRows are the rows a background action can ask to get
+// back, by the name its row carries (data-row), each as it is drawn there.
+var (
+	todoRows  = map[string]bool{"todo": true, "todo-here": true, "queuerow": true, "todorow": true}
+	entryRows = map[string]bool{"entry": true, "entry-here": true, "logline": true}
+)
+
+// row answers a background action with the row it acted on, drawn as the page
+// draws it, for htmx to put in its place. A row this does not know how to draw
+// (it sits in a card of its own, say) is left to the page's refresh instead.
+func (s *Server) row(w http.ResponseWriter, known map[string]bool, name string, load func() (any, error)) {
+	if !known[name] {
+		changed(w)
+		return
+	}
+	v, err := load()
+	if err != nil {
+		changed(w)
+		return
+	}
+	s.fragment(w, name, v)
 }
 
 // storeMessage is a store error as the operator reads it, without the
@@ -1205,6 +1318,14 @@ func (s *Server) uiLogAction(w http.ResponseWriter, r *http.Request) {
 		s.uiStoreError(w, r, err)
 		return
 	}
+	if background(r) {
+		// A change adds an entry elsewhere in the page, so it refreshes as well.
+		if r.PathValue("action") == "revise" {
+			trigger(w, map[string]any{"iwork:changed": map[string]any{}})
+		}
+		s.row(w, entryRows, r.FormValue("row"), func() (any, error) { return s.store.LogEntryByID(r.Context(), id) })
+		return
+	}
 	back(w, r, "/")
 }
 
@@ -1222,17 +1343,23 @@ func bulkIDs(r *http.Request, name string) ([]int64, error) {
 	return ids, nil
 }
 
-// bulkDone answers a bulk request: JSON for app.js, which shows the summary in
-// its bar, else the summary as a flash on the page the form came from.
+// bulkDone answers a bulk request. The panel's selection bar is told the
+// summary and which items did not go through, and the page refreshes; a plain
+// form post gets the summary as a flash on the page it came from.
 func (s *Server) bulkDone(w http.ResponseWriter, r *http.Request, res BulkResult, err error) {
 	switch {
-	case err != nil && fetched(r):
+	case err != nil && background(r):
 		s.uiStoreError(w, r, err)
 	case err != nil:
 		flash(w, r, storeMessage(err))
 		back(w, r, "/")
-	case fetched(r):
-		writeJSON(w, res)
+	case background(r):
+		failed := []int64{}
+		for _, f := range res.Failed {
+			failed = append(failed, f.ID)
+		}
+		trigger(w, map[string]any{"iwork:bulk": map[string]any{"summary": res.Summary, "failed": failed}})
+		changed(w)
 	default:
 		flash(w, r, res.Summary)
 		back(w, r, "/")
@@ -1429,7 +1556,7 @@ func (s *Server) uiSaveDoc(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.store.PutDocOver(r.Context(), Scope{ProjectID: d.ProjectID, TaskID: d.TaskID}, d.Path, d.Kind, []byte(body), r.PostForm.Get("sha256")); err != nil {
 		if errors.Is(err, ErrConflict) {
 			s.uiError(w, r, http.StatusConflict, d.Path+" was changed by someone else after you opened it, so your edit was not saved. "+
-				"Go back to copy your text, then open the document again to see the newer version.")
+				"Copy your text, then open the document again to see the newer version.")
 			return
 		}
 		s.uiError(w, r, 400, err.Error())

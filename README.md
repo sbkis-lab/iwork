@@ -945,7 +945,9 @@ Everything projects and tasks know lives in **iworkd**, a small Go server backed
 SQLite. There is one per machine, and the `iwork` CLI talks only to its own, over
 HTTP on localhost (`127.0.0.1:7420`). It also serves a web panel: every project,
 live task, agent (working or waiting for you), todo, decision and document,
-updating as agents write, and a form that starts a task on this machine.
+updating as agents write, and a form that starts a task on this machine. The panel
+never reloads a page: links swap only the main section, and every button and form
+posts in the background and redraws what it changed.
 
 ```bash
 iwork server build       # go build into server/iworkd; needs Go, SQLite is compiled in

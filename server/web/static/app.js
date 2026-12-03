@@ -1,12 +1,21 @@
-// One event stream for the whole page. Every write on the server arrives as a
-// 'change'; the page re-fetches its own main section (see layout.html), so
-// what is shown is always rendered by the server, never patched here.
+// One event stream for the whole panel: pages are swapped in place, so this
+// script, its event source and the assistant drawer live as long as the tab.
+// Every write on the server arrives as a 'change'; the page re-fetches its own
+// main section (see layout.html), so what is shown is always rendered by the
+// server, never patched here.
 (function () {
+  if (window.iworkPanel) return;
+  window.iworkPanel = true;
   var live = document.getElementById("live");
-  var project = document.body.dataset.project || "";
   var source;
 
+  function here() {
+    var m = document.getElementById("main");
+    return m ? m.dataset : {};
+  }
+
   function connect() {
+    if (source) return;
     source = new EventSource("/api/events");
     source.onopen = function () {
       live.textContent = "live";
@@ -19,6 +28,7 @@
     source.addEventListener("change", function (e) {
       var ev = {};
       try { ev = JSON.parse(e.data); } catch (_) {}
+      var project = here().project;
       if (!project || !ev.project || ev.project === project) {
         htmx.trigger(document.body, "iwork:changed");
       }
@@ -88,45 +98,147 @@
     if (e.target.tagName === "DETAILS" && e.target.id) folded[e.target.id] = e.target.open;
   }, true);
 
-  // A refresh swaps the whole of #main; the page stays where the reader was.
+  // Moving to another page swaps #main and, out of band, the sidebar; what is
+  // outside them (the top bar, the switcher, the drawer and a running stream)
+  // is never touched. A refresh swaps #main too, and leaves the reader where
+  // they were.
   var keepY = null;
   var sideY = null;
-  document.addEventListener("htmx:beforeSwap", function (e) {
-    if (e.detail.target && e.detail.target.id === "main") keepY = window.scrollY;
-    if (e.detail.target && e.detail.target.id === "side") sideY = e.detail.target.scrollTop;
-  });
-  document.addEventListener("htmx:afterSwap", function (e) {
-    var t = e.detail.target;
-    if (t && t.id === "side") {
-      applyNav(t);
-      if (sideY !== null) t.scrollTop = sideY;
-      sideY = null;
-    }
-  });
+  var kept = null;
+  var navReq = null;
 
-  document.addEventListener("htmx:afterSettle", function (e) {
-    var t = e.detail.elt;
-    if (keepY !== null && t.id === "main") {
-      if (window.scrollY !== keepY) window.scrollTo(0, keepY);
-      keepY = null;
-    }
-    if (t.classList && t.classList.contains("tile-body")) {
-      pinTiles(t.parentNode);
+  function navigated(d) {
+    return !!(d.boosted || (d.requestConfig && d.requestConfig.headers && d.requestConfig.headers["X-Iwork-Nav"]));
+  }
+
+  // A control a swap redraws is found again by what it does, so focus stays.
+  function focusKey(el) {
+    if (el.id) return "#" + el.id;
+    var f = el.closest("form");
+    var d = el.closest("details[id]");
+    var k = el.closest("[data-key]");
+    return [el.tagName, el.getAttribute("name") || "", el.getAttribute("hx-post") || "", f ? f.getAttribute("hx-post") || f.getAttribute("action") || "" : "",
+      d ? d.id : "", k ? k.dataset.key : "", el.value || el.textContent.trim()].join("|");
+  }
+  function findFocus(root, key) {
+    var all = root.querySelectorAll("button, input, select, textarea, summary, a[href]");
+    for (var i = 0; i < all.length; i++) if (focusKey(all[i]) === key) return all[i];
+    return null;
+  }
+
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var d = e.detail;
+    if (!d.boosted) return;
+    // A link to another site is not the panel's to swap in.
+    if (new URL(d.pathInfo.finalRequestPath, location.href).origin !== location.origin) {
+      e.preventDefault();
+      window.open(d.pathInfo.finalRequestPath, "_blank", "noopener");
       return;
     }
+    // Only the last page asked for may arrive.
+    if (navReq) navReq.abort();
+    navReq = d.xhr;
+  });
+  document.addEventListener("htmx:sendError", function (e) {
+    if (e.detail.boosted) location.href = e.detail.pathInfo.finalRequestPath;
+  });
+
+  document.addEventListener("htmx:beforeSwap", function (e) {
+    var d = e.detail;
+    // The page a link or form asked for is shown whatever its status; a
+    // background action that is refused is told beside its control instead.
+    if (d.boosted && d.xhr.status >= 400) {
+      d.shouldSwap = true;
+      d.isError = false;
+    }
+    // A hidden page cannot play the cross-fade, and htmx would report it as an error.
+    if (document.hidden && navigated(d)) d.swapOverride = "outerHTML";
+    var t = d.target;
+    if (!t) return;
+    if (t.id === "main" && !navigated(d)) keepY = window.scrollY;
+    if (t.id === "side") sideY = t.scrollTop;
+    var a = document.activeElement;
+    kept = !navigated(d) && a && a !== document.body && t.contains(a) ? { target: t, key: focusKey(a), row: !!a.closest("li, tr") && t.id !== "main" } : null;
+  });
+  document.addEventListener("htmx:oobBeforeSwap", function (e) {
+    if (e.detail.target && e.detail.target.id === "side") sideY = e.detail.target.scrollTop;
+  });
+
+  function enhance() {
     markLong(document);
     pinTiles(document);
     applyNav(document);
     applyFilter();
     applyTab();
+  }
+
+  // The reader arrives at the top of a page they opened, or at the part of it
+  // the link named; one with a conversation on it ends at its newest line.
+  function arrive() {
+    setMenu(false);
+    var at = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    if (at) at.scrollIntoView();
+    else window.scrollTo(0, document.querySelector(".fullbody") ? document.body.scrollHeight : 0);
+  }
+
+  document.addEventListener("htmx:afterSettle", function (e) {
+    var d = e.detail;
+    var t = d.elt;
+    if (t.classList && t.classList.contains("tile-body")) {
+      pinTiles(t.parentNode);
+      return;
+    }
+    enhance();
+    var side = document.getElementById("side");
+    if (sideY !== null && side) side.scrollTop = sideY;
+    sideY = null;
+    if (navigated(d)) {
+      keepY = null;
+      arrive();
+    } else if (keepY !== null && t.id === "main") {
+      if (window.scrollY !== keepY) window.scrollTo(0, keepY);
+      keepY = null;
+    }
+    if (kept && kept.target === d.target) {
+      var root = e.target && e.target.nodeType === 1 ? e.target : document;
+      var f = findFocus(root, kept.key) || (kept.row && root.querySelector(".acts button, .acts summary"));
+      if (f && (document.activeElement === document.body || !document.contains(document.activeElement))) f.focus({ preventScroll: true });
+      kept = null;
+    }
   });
+
+  // Back and Forward bring the page's section back from htmx's cache; what the
+  // cache holds is as old as it was left, so the page asks for the current one.
+  document.addEventListener("htmx:historyRestore", function () {
+    enhance();
+    setMenu(false);
+    htmx.trigger(document.body, "iwork:changed");
+    htmx.trigger(document.body, "iwork:any");
+  });
+  document.addEventListener("htmx:beforeHistorySave", function (e) {
+    e.detail.historyElt.querySelectorAll(".flash.inl, .pending").forEach(function (x) {
+      if (x.classList.contains("pending")) x.classList.remove("pending");
+      else x.remove();
+    });
+  });
+
   document.addEventListener("DOMContentLoaded", function () {
-    markLong(document);
-    pinTiles(document);
-    applyNav(document);
+    enhance();
     if (document.querySelector(".fullbody")) window.scrollTo(0, document.body.scrollHeight);
   });
 
+  // Moves to a page the way a link does: only #main and the sidebar change.
+  function go(url) {
+    var a = document.getElementById("go");
+    if (!a || !window.htmx) {
+      location.href = url;
+      return;
+    }
+    // htmx reads a link's href when it processes it, so it must do so again.
+    a.setAttribute("href", url);
+    htmx.process(a);
+    a.click();
+  }
 
   // The assistant drawer, on every page. It holds one conversation at a time;
   // opened after a page load it returns to the last one if that was active in
@@ -657,16 +769,6 @@
     picked();
   });
 
-  // The page a request came from stays as it is: the live refresh redraws what
-  // changed, and typing in a field would stop it, so focus is let go first.
-  function refreshMain() {
-    var a = document.activeElement;
-    if (a && a !== document.body && a.blur) a.blur();
-    var m = document.getElementById("main");
-    if (m && m.hasAttribute("hx-get")) htmx.trigger(document.body, "iwork:changed");
-    else location.reload();
-  }
-
   function post(url, params) {
     return fetch(url, { method: "POST", body: params, credentials: "same-origin", headers: { "X-Iwork-Fetch": "1" } })
       .then(function (r) {
@@ -678,99 +780,200 @@
       .catch(function () { return { ok: false, text: "Could not reach the server.", notice: "" }; });
   }
 
-  // A row's own buttons post in the background and the page redraws in place;
-  // without this script they post as forms and land back on the page.
-  document.addEventListener("submit", function (e) {
-    var f = e.target;
-    var s = e.submitter;
-    var action = (s && s.getAttribute("formaction") && s.formAction) || f.action;
-    var method = (s && s.getAttribute("formmethod")) || f.method;
-    var path = new URL(action, location.href).pathname;
-    if (method.toLowerCase() !== "post" || !/^\/(todos|log)\/[^/]+\/[a-z-]+$/.test(path)) return;
-    e.preventDefault();
-    var params = new URLSearchParams(s && s.getAttribute("formaction") ? [] : new FormData(f));
-    if (s && s.name && !s.getAttribute("formaction")) params.append(s.name, s.value);
-    if (s) s.disabled = true;
-    post(action, params).then(function (r) {
-      if (s) s.disabled = false;
-      if (!r.ok) {
-        say(toast, r.text || "That did not work.", 8000);
-        return;
-      }
-      var d = f.closest("details[id]");
-      if (d) {
-        d.open = false;
-        folded[d.id] = false;
-      }
-      if (r.notice) say(toast, r.notice, 8000);
-      refreshMain();
-    });
+  // Actions are hx-post forms and buttons: they post in the background and the
+  // server answers with the row to put in the old one's place, or with an
+  // event when more of the page changed. What a row asks for is not in its
+  // markup, so it is added here.
+  document.addEventListener("htmx:configRequest", function (e) {
+    var d = e.detail;
+    var elt = d.elt;
+    if (d.verb !== "post" || !elt.closest) return;
+    var li = elt.closest("[data-row]");
+    if (li && !elt.dataset.bulk) d.parameters.row = li.dataset.row;
+    if (elt.dataset.bulk) d.parameters[elt.dataset.bulk] = Object.keys(sel[elt.dataset.bulk]);
   });
 
-  function bulk(what) {
-    var t = what === "revoke" ? "entry" : "todo";
-    var ids = Object.keys(sel[t]);
-    var p = new URLSearchParams();
-    ids.forEach(function (id) { p.append(t, id); });
-    if (what === "revoke") {
-      var reason = bar.querySelector("[data-reason]").value.trim();
-      if (!reason) {
-        say(bar.querySelector(".msg"), "Say why they are revoked.", 6000);
-        renderBar();
-        return;
-      }
-      p.set("reason", reason);
-    } else {
-      p.set("action", what.action);
-      if (what.kind) p.set("kind", what.kind);
-      if (what.action === "gate") p.set("after", what.after);
-    }
-    post(t === "entry" ? "/log/bulk" : "/todos/bulk", p).then(function (r) {
-      var msg = bar.querySelector(".msg");
-      if (!r.ok) {
-        say(msg, r.text || "That did not work.", 8000);
-        renderBar();
-        return;
-      }
-      var res = JSON.parse(r.text);
-      var failed = {};
-      res.failed.forEach(function (x) { failed[x.id] = true; });
-      Object.keys(sel[t]).forEach(function (id) { if (!failed[id]) delete sel[t][id]; });
-      bar.querySelectorAll("details.up").forEach(function (d) { d.open = false; });
-      bar.querySelectorAll("input").forEach(function (i) { i.value = ""; });
-      bar.querySelector("[data-kind]").value = "";
-      say(msg, res.summary, 9000);
-      syncSel();
-      refreshMain();
-    });
+  // The page shows what the action will do before the server says so, and
+  // takes it back if it is refused. Each change returns how to undo itself.
+  function status(li, cls) {
+    var was = li.className;
+    li.classList.remove("s-open", "s-done", "s-dropped");
+    li.classList.add(cls);
+    return function () { li.className = was; };
   }
+  function queued(li, on) {
+    var clamp = li.querySelector(".clamp");
+    if (!clamp) return function () {};
+    var gone = Array.prototype.slice.call(clamp.querySelectorAll(on ? ".badge.working, .badge.queued, .badge.unqueued" : ".badge.working, .badge.queued"));
+    gone.forEach(function (b) { b.style.display = "none"; });
+    var add = null;
+    if (on || li.classList.contains("q")) {
+      add = el("span", "badge " + (on ? "queued" : "unqueued"), on ? "queued" : "not queued");
+      var last = clamp.lastChild;
+      clamp.insertBefore(add, last && last.nodeType === 3 ? last : null);
+      clamp.insertBefore(document.createTextNode(" "), last && last.nodeType === 3 ? last : null);
+    }
+    return function () {
+      gone.forEach(function (b) { b.style.display = ""; });
+      if (add) {
+        if (add.nextSibling && add.nextSibling.nodeType === 3 && add.nextSibling.nodeValue === " ") add.nextSibling.remove();
+        add.remove();
+      }
+    };
+  }
+  var optimistic = {
+    done: function (li) { return status(li, "s-done"); },
+    drop: function (li) { return status(li, "s-dropped"); },
+    reopen: function (li) { return status(li, "s-open"); },
+    queue: function (li) { return queued(li, true); },
+    release: function (li) { return queued(li, true); },
+    unqueue: function (li) { return queued(li, false); },
+    revoke: function (li) {
+      var was = li.className;
+      li.classList.add("inactive");
+      return function () { li.className = was; };
+    },
+  };
+
+  function rowOf(x) {
+    return x.closest("li, tr");
+  }
+  // Applies one action to a row; the row is out of reach of clicks until the
+  // server answers.
+  function apply(kind, row) {
+    var undo = optimistic[kind](row);
+    row.classList.add("pending");
+    return { row: row, undo: function () { undo(); row.classList.remove("pending"); } };
+  }
+
+  // A request's changes, kept on its element until it is answered.
+  function begin(elt) {
+    var rec = { items: [], close: null };
+    var pop = elt.closest("details.pop, details.kp, details.np, details.up") || (elt.matches("form[data-reset]") && elt.closest("details[id]"));
+    if (pop && pop.open) {
+      pop.open = false;
+      folded[pop.id] = false;
+      rec.close = pop;
+    }
+    var kind = elt.dataset.opt;
+    if (kind && elt.dataset.bulk) {
+      var seen = [];
+      ticks(elt.dataset.bulk).forEach(function (b) {
+        var row = b.checked && rowOf(b);
+        if (row && seen.indexOf(row) < 0) {
+          seen.push(row);
+          var it = apply(kind, row);
+          it.id = b.value;
+          rec.items.push(it);
+        }
+      });
+    } else if (kind && rowOf(elt)) {
+      rec.items.push(apply(kind, rowOf(elt)));
+    }
+    elt._rec = rec;
+  }
+  function revert(elt, only) {
+    var rec = elt._rec;
+    if (!rec) return;
+    rec.items.forEach(function (it) {
+      if (!only || only[it.id]) it.undo();
+    });
+    if (rec.close && !only) {
+      rec.close.open = true;
+      folded[rec.close.id] = true;
+    }
+  }
+
+  // Where a row's refusal is told: beside its text, since the cell its buttons
+  // are in is narrow.
+  function hostOf(elt) {
+    var row = rowOf(elt);
+    if (row && row.tagName === "TR") return row.querySelector("td.wrap") || elt.closest("td");
+    return row || elt.closest("form") || elt;
+  }
+  function clearErrors(host) {
+    host.querySelectorAll(".flash.inl").forEach(function (x) { x.remove(); });
+  }
+  // A refusal is told next to what was pressed, in the flash style.
+  function showError(elt, text) {
+    if (elt.closest("#selbar")) {
+      say(bar.querySelector(".msg"), text, 8000);
+      renderBar();
+      return;
+    }
+    var host = hostOf(elt);
+    clearErrors(host);
+    var box = el("div", "flash inl");
+    box.setAttribute("role", "alert");
+    box.appendChild(el("span", "", text));
+    var x = el("button", "mini quiet flash-x", "dismiss");
+    x.type = "button";
+    box.appendChild(x);
+    host.appendChild(box);
+  }
+
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var d = e.detail;
+    var elt = d.elt;
+    if (!d.requestConfig || d.requestConfig.verb !== "post" || !elt.closest) return;
+    if (!elt.closest("#selbar")) clearErrors(hostOf(elt));
+    if (elt.dataset.bulk) {
+      var msg = bar.querySelector(".msg");
+      var need = elt.dataset.needs && bar.querySelector(elt.dataset.needs);
+      if (!Object.keys(sel[elt.dataset.bulk]).length || (elt.tagName === "SELECT" && !elt.value)) {
+        e.preventDefault();
+      } else if (need && !need.value.trim()) {
+        e.preventDefault();
+        say(msg, need.dataset.say, 6000);
+        renderBar();
+      }
+      if (e.defaultPrevented) {
+        if (elt.tagName === "SELECT") elt.value = "";
+        return;
+      }
+    }
+    begin(elt);
+  });
+
+  document.addEventListener("htmx:afterRequest", function (e) {
+    var d = e.detail;
+    var elt = d.elt;
+    if (!d.requestConfig || d.requestConfig.verb !== "post" || !elt.matches || !elt._rec) return;
+    if (d.successful) {
+      if (elt.matches("form[data-reset]")) elt.reset();
+      return;
+    }
+    revert(elt);
+    showError(elt, d.xhr.status ? d.xhr.responseText.trim() || "That did not work." : "Could not reach the server.");
+  });
+
+  document.addEventListener("iwork:notice", function (e) {
+    say(toast, e.detail.message, 8000);
+  });
+
+  // The server says how a bulk action went: the ones it refused are taken back,
+  // the rest leave the selection.
+  document.addEventListener("iwork:bulk", function (e) {
+    var elt = e.detail.elt;
+    var t = elt.dataset.bulk;
+    var failed = {};
+    (e.detail.failed || []).forEach(function (id) { failed[id] = true; });
+    revert(elt, failed);
+    if (elt._rec) elt._rec.items.forEach(function (it) { it.row.classList.remove("pending"); });
+    Object.keys(sel[t]).forEach(function (id) { if (!failed[id]) delete sel[t][id]; });
+    bar.querySelectorAll("details.up").forEach(function (x) { x.open = false; });
+    bar.querySelectorAll("input").forEach(function (i) { i.value = ""; });
+    bar.querySelector("select[name=kind]").value = "";
+    say(bar.querySelector(".msg"), e.detail.summary, 9000);
+    syncSel();
+  });
 
   if (bar) {
     bar.addEventListener("click", function (e) {
-      var b = e.target.closest("[data-do]");
-      if (!b) return;
-      var d = b.dataset.do;
-      if (d === "clear") {
+      if (e.target.closest("[data-do=clear]")) {
         sel = { todo: {}, entry: {} };
         syncSel();
-      } else if (d === "revoke") {
-        bulk("revoke");
-      } else if (d === "gate") {
-        var after = bar.querySelector("[data-after]").value.trim();
-        if (!after) {
-          say(bar.querySelector(".msg"), "Name what they wait for, or use no gate.", 6000);
-          renderBar();
-          return;
-        }
-        bulk({ action: "gate", after: after });
-      } else if (d === "nogate") {
-        bulk({ action: "gate", after: "" });
-      } else {
-        bulk({ action: d });
       }
-    });
-    bar.addEventListener("change", function (e) {
-      if (e.target.matches("[data-kind]") && e.target.value) bulk({ action: "kind", kind: e.target.value });
     });
   }
   if (toast) toast.addEventListener("click", function () { say(toast, ""); });
@@ -961,7 +1164,7 @@
     swClose();
     if (it.ask) ask(it.ask);
     else if (it.external) window.open(it.url, "_blank", "noopener");
-    else location.href = it.url;
+    else go(it.url);
   }
   if (sw) {
     document.getElementById("jump").addEventListener("click", swOpen);
@@ -1031,10 +1234,10 @@
       gAt = Date.now();
     } else if (k === "p" && Date.now() - gAt < 1500) {
       gAt = 0;
-      if (document.body.dataset.project) location.href = "/p/" + document.body.dataset.project;
+      if (here().project) go("/p/" + here().project);
     } else if (k === "n") {
       var next = document.getElementById("next-waiting");
-      location.href = next ? next.href : "/next?from=" + encodeURIComponent(document.body.dataset.here || location.pathname);
+      go(next ? next.getAttribute("href") : "/next?from=" + encodeURIComponent(here().here || location.pathname));
     }
   });
 
