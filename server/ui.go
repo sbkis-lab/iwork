@@ -800,10 +800,11 @@ func (s *Server) uiOverview(w http.ResponseWriter, r *http.Request) {
 	default:
 		tab = "decisions"
 	}
-	s.render(w, r, "overview", pageData{"Title": "Now", "board": b, "Inbox": s.inbox(ctx, b, waiting), "Waiting": waiting, "Working": working, "Idle": idle, "AskedCount": len(b.askedRows()),
+	inbox, older := s.inbox(ctx, b, waiting), b.olderPRRows()
+	s.render(w, r, "overview", pageData{"Title": "Now", "board": b, "Inbox": inbox, "InboxGroups": inboxGroups(inbox, len(older) > 0), "Waiting": waiting, "Working": working, "Idle": idle, "AskedCount": len(b.askedRows()),
 		"Active": cards, "ActiveSpan": span, "ActiveMore": more, "Decisions": decisions, "Todos": todos, "Activity": activity,
 		"Revised": s.revisedEntries(ctx, 12), "Tab": tab, "Decide": b.Decide, "Ready": b.Ready, "Attention": b.Attention, "Proposals": b.Proposals, "PRNeeds": b.PRCount(), "PROlder": b.PROlder(),
-		"PRTip": b.prCountTip(), "InboxOlder": prList{Key: "inbox", Older: b.olderPRRows()},
+		"PRTip": b.prCountTip(), "InboxOlder": prList{Key: "inbox", Older: older},
 		"AllTools": b.Tools, "NeedTools": b.NeedTools, "Queue": queueGroups(b.Queue), "QueueCount": len(b.Queue), "QueueProjects": b.All, "Poll": "60s"})
 }
 

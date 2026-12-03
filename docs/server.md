@@ -190,7 +190,10 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   (people asked, people's latest reviews, assignees, a count of bot reviews) and
   how it relates: "stacked on #N" when its base branch is the head of another open
   PR in its repo, "pairs with repo#N" when an open PR in another repo of the same
-  task has the same head branch name. The PRs page keeps a stacked PR right under
+  task has the same head branch name. The row puts the title on its first line,
+  the rest on a muted second line that opens on click, the time since it last
+  moved in a column of its own and its buttons in the last column, so PR rows
+  line up with each other and with the inbox. The PRs page keeps a stacked PR right under
   its base and pairs together. Buttons act through the server's `gh` as its
   account, and each call is on the Tools page:
 
@@ -370,7 +373,13 @@ session as waiting.
 - **Now.** A prompt box that opens the assistant's drawer (below). Counters that filter one inbox: agents waiting, PRs needing
   attention, ready follow-ups, the assistant's proposals to start, tools that need fixing and one line for the
   decide todos, the longest wait first, failing tools and failing checks on
-  top. Beside it the projects and tasks active in the last two days. Below,
+  top. The inbox is in labelled groups with their counts: Tools, Questions
+  (agents waiting and questions of ended sessions), Pull requests, Proposals,
+  Follow-ups, Decisions. Every row has the same columns: its kind, the thing on
+  one line (the question, the PR's title, the todo), its details on a muted
+  second line that opens on click, the time, and the actions; commands an agent
+  asks you to run and its other questions are folded under the row. Beside it
+  (below it, under 1700px) the projects and tasks active in the last two days. Below,
   the work queue, the agents running, and decisions, todos, activity and
   revised entries as tabs.
 - **Background work.** A session that ended its turn while subagents it

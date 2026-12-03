@@ -75,7 +75,7 @@
   function markLong(root) {
     root.querySelectorAll(".clamp").forEach(function (c) {
       if (opened[c.dataset.key]) c.classList.add("open");
-      if (c.scrollHeight > c.clientHeight + 1 || c.classList.contains("open")) c.classList.add("long");
+      if (c.scrollHeight > c.clientHeight + 1 || c.scrollWidth > c.clientWidth + 1 || c.classList.contains("open")) c.classList.add("long");
     });
     root.querySelectorAll("details[id]").forEach(function (d) {
       if (d.id in folded) d.open = folded[d.id];
@@ -701,7 +701,7 @@
   }
 
   function groupOf(el) {
-    return el.closest(".wg, details.decisions, .panel, table");
+    return el.closest(".wg, details.decisions, .ib-g, .panel, table");
   }
 
   // A list's header box ticks the list's own rows; the ones in its "waiting on"
@@ -1070,6 +1070,7 @@
       r.hidden = !on;
       if (on) any = true;
     });
+    box.querySelectorAll(".ib-g").forEach(function (g) { g.hidden = !g.querySelector(".ib-row:not([hidden])"); });
     var none = box.querySelector(".ib-none");
     if (none) none.hidden = any || !inboxFilter;
     document.querySelectorAll("#counters [data-f]").forEach(function (b) {
