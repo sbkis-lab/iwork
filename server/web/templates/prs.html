@@ -1,10 +1,10 @@
 {{define "content"}}
 <div class="page-head">
-  <div class="title-line"><h1>Pull requests</h1><span class="muted small">{{.Open}} open{{with .Sync}}{{if .On}}{{with .LastSuccess}} · synced {{ago .}}{{end}}{{else}} · sync off{{with .Reason}}: {{.}}{{end}}{{end}}{{end}}</span></div>
+  <div class="title-line"><h1>Pull requests</h1><span class="muted small">{{.Open}} open · {{if .All}}all{{else}}opened in the last {{.RecentDays}} days{{end}}{{with .Sync}}{{if .On}}{{with .LastSuccess}} · synced {{ago .}}{{end}}{{else}} · sync off{{with .Reason}}: {{.}}{{end}}{{end}}{{end}}</span>{{if .All}}<a class="minibtn" href="/prs">last {{.RecentDays}} days only</a>{{else if .Older}}<a class="minibtn" href="/prs?all=1">show {{.Older}} older</a>{{end}}</div>
 </div>
 
 <section class="panel attention" id="reviews">
-  <div class="head"><h2>Waiting for your review <span class="count">{{len .Reviews}}</span></h2><span class="muted small">{{if .Account}}open, not drafts, asking {{.Account}}; asked longest ago first{{else}}the PR sync has not learned your GitHub account yet{{end}}</span></div>
+  <div class="head"><h2>Waiting for your review <span class="count">{{len .Reviews}}</span></h2><span class="muted small">{{if .Account}}open, not drafts, asking {{.Account}}; newest first{{else}}the PR sync has not learned your GitHub account yet{{end}}</span></div>
   {{if .Reviews}}<ul class="prs">{{range .Reviews}}{{template "prattn" .}}{{end}}</ul>{{else}}<p class="quiet-line">No review is waiting for you.</p>{{end}}
 </section>
 
@@ -15,14 +15,14 @@
 
 {{with .Reviewed}}<section class="panel" id="reviewed">
   <div class="head"><h2>Reviewed by you <span class="count">{{len .}}</span></h2><span class="muted small">open, no longer asking you; your latest review</span></div>
-  <ul class="prs">{{range .}}<li>{{template "prref" .}} {{template "prstate" .}} <span class="prtitle" title="{{.Title}}">{{.Title}}</span>{{with .Author}} <span class="muted small">by {{.}}</span>{{end}}</li>{{end}}</ul>
+  <ul class="prs">{{range .}}<li>{{template "prref" .}} {{template "prstate" .}} <span class="prtitle" title="{{.Title}}">{{.Title}}</span>{{with .Author}} <span class="muted small">by {{.}}</span>{{end}}{{template "practive" .}}</li>{{end}}</ul>
 </section>{{end}}
 
 <div class="prgroups">
 {{range .Groups}}<section class="panel">
   <div class="head"><h2>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}} <span class="count">{{.Count}}</span></h2>{{with .Kind}}<span class="muted small">{{.}}</span>{{end}}</div>
   {{range .Tasks}}{{if .Name}}<h3>{{template "dot" .State}} <a href="{{.URL}}">{{.Name}}</a></h3>{{end}}
-  <ul class="prs">{{range .PRs}}<li>{{template "prref" .}} {{template "prstate" .}} <span class="prtitle" title="{{.Title}}">{{.Title}}</span></li>{{end}}</ul>{{end}}
+  <ul class="prs">{{range .PRs}}<li>{{template "prref" .}} {{template "prstate" .}} <span class="prtitle" title="{{.Title}}">{{.Title}}</span>{{template "practive" .}}</li>{{end}}</ul>{{end}}
 </section>{{else}}<p class="quiet-line">No open pull request.</p>{{end}}
 </div>
 {{end}}

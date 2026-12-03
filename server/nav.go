@@ -655,6 +655,45 @@ func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 	if len(loose) > 0 {
 		groups = append(groups, prGroup{Name: "Not linked to a live task", Tasks: []prTaskGroup{{PRs: loose}}, Count: len(loose)})
 	}
-	s.render(w, r, "prs", pageData{"Title": "Pull requests", "Attention": b.Attention, "Reviews": b.Reviews, "Reviewed": reviewed, "Account": b.Account, "Groups": groups, "Open": len(open),
-		"Sync": s.store.PRSyncStatus(), "board": b})
+	all := r.URL.Query().Get("all") == "1"
+	older := 0
+	reviews := recentFirst(b.Reviews, all, &older, func(a prAttention) string { return a.CreatedAt })
+	attention := recentFirst(b.Attention, all, &older, func(a prAttention) string { return a.CreatedAt })
+	reviewed = recentFirst(reviewed, all, &older, func(p PullRequest) string { return p.CreatedAt })
+	var shown []prGroup
+	for _, g := range groups {
+		g.Count = 0
+		var tasks []prTaskGroup
+		for _, t := range g.Tasks {
+			if t.PRs = recentFirst(t.PRs, all, &older, func(p PullRequest) string { return p.CreatedAt }); len(t.PRs) > 0 {
+				tasks = append(tasks, t)
+				g.Count += len(t.PRs)
+			}
+		}
+		if g.Tasks = tasks; g.Count > 0 {
+			shown = append(shown, g)
+		}
+	}
+	s.render(w, r, "prs", pageData{"Title": "Pull requests", "Attention": attention, "Reviews": reviews, "Reviewed": reviewed, "Account": b.Account, "Groups": shown, "Open": len(open),
+		"All": all, "Older": older, "RecentDays": prRecentDays, "Sync": s.store.PRSyncStatus(), "board": b})
+}
+
+// PRs opened longer ago than this are usually waiting on something else (a
+// discussion, another reviewer), so the PR page leaves them out until asked.
+const prRecentDays = 7
+
+// recentFirst is newest first by when the PR was opened; unless all, it drops
+// those opened more than prRecentDays ago and counts them in older.
+func recentFirst[T any](items []T, all bool, older *int, created func(T) string) []T {
+	cutoff := time.Now().AddDate(0, 0, -prRecentDays)
+	var out []T
+	for _, it := range items {
+		if t, err := time.Parse(time.RFC3339, created(it)); !all && err == nil && t.Before(cutoff) {
+			*older++
+			continue
+		}
+		out = append(out, it)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return created(out[i]) > created(out[j]) })
+	return out
 }

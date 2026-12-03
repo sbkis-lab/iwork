@@ -369,7 +369,19 @@ func TestReviewsWaitingShowOnNowThePRsPageAndThroughTheAPI(t *testing.T) {
 	}
 
 	_, page := c.do("GET", "/prs", nil, nil)
-	if !inOrder(page, "Waiting for your review", "api#1", "api#2", "Needing attention", "api#3", "Reviewed by you", "api#4", "you: approved") {
-		t.Errorf("the PRs page:\n%s", page)
+	if !inOrder(page, "Waiting for your review", "api#2", "api#1", "Needing attention", "api#3", "Reviewed by you", "api#4", "you: approved") {
+		t.Errorf("the PRs page, newest first:\n%s", page)
+	}
+	if !strings.Contains(page, "active 30h ago") {
+		t.Errorf("each PR says when it last moved on GitHub")
+	}
+	if _, err := s.UpsertPRs(ctx, []PullRequest{pr(6, "someone", "success", 10*24*time.Hour, PRReviewer{Login: "me", Requested: true})}); err != nil {
+		t.Fatal(err)
+	}
+	if _, page = c.do("GET", "/prs", nil, nil); strings.Contains(page, "api#6") || !strings.Contains(page, "show 1 older") {
+		t.Errorf("a PR opened more than a week ago waits behind show older:\n%s", page)
+	}
+	if _, page = c.do("GET", "/prs?all=1", nil, nil); !inOrder(page, "Waiting for your review", "api#2", "api#1", "api#6") {
+		t.Errorf("all shows it, still newest first:\n%s", page)
 	}
 }
