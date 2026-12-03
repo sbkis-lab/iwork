@@ -181,7 +181,25 @@
     applyNav(document);
     applyFilter();
     applyTab();
+    applyPRGroup();
   }
+
+  // The PRs page remembers how Your open PRs are grouped; a ?group= in the
+  // address wins, and the page replaces its own URL so Back does not return
+  // to the ungrouped one.
+  var prGroupKey = "iwork.prgroup";
+  function applyPRGroup() {
+    var seg = document.getElementById("pr-group");
+    if (!seg || seg.dataset.explicit) return;
+    var want = null;
+    try { want = localStorage.getItem(prGroupKey); } catch (_) {}
+    var link = want === "project" && seg.querySelector('a[data-group="project"]:not(.on)');
+    if (link) setTimeout(function () { link.click(); }, 0);
+  }
+  document.addEventListener("click", function (e) {
+    var a = e.target.closest && e.target.closest("#pr-group a[data-group]");
+    if (a) try { localStorage.setItem(prGroupKey, a.dataset.group); } catch (_) {}
+  });
 
   // The reader arrives at the top of a page they opened, or at the part of it
   // the link named; one with a conversation on it ends at its newest line.

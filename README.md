@@ -462,9 +462,12 @@ line, everything else on a muted line under it that opens on click, the time
 and the buttons in columns that line up from row to row. A PR whose base
 branch is the head of another open PR in its repo is "stacked on" it and sits
 under it; PRs in different repos of one task with the same branch name "pair"
-and sit together. The PRs page ends with Recently merged: what merged in the
-repos you work in, with who merged it and the release that holds it once the
-sync knows.
+and sit together. The PRs page reads top to bottom: your reviews, then Your open PRs (every
+open PR you wrote or a live task of yours links, in one list, those needing you
+first, with a "Group by project" switch), those you reviewed, and Recently
+merged: what merged in the repos you work in, with who merged it and the
+release that holds it once the sync knows. Your own last merged PRs are in a
+column beside them.
 
 Its buttons act as the `gh` account of the machine: merge (squash if the repo
 allows it, else a merge commit, else rebase), add to the merge queue,

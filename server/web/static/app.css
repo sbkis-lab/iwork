@@ -522,7 +522,6 @@ details.sibmenu > ul { position: absolute; left: 0; top: calc(100% + 4px); z-ind
 a.nextw:hover { text-decoration: none; filter: brightness(1.05); }
 .nextw.none { background: var(--idle-soft); color: var(--muted); }
 
-.prgroups h3 { display: flex; align-items: center; gap: 6px; text-transform: none; letter-spacing: 0; font-size: 12.5px; color: var(--text); margin: 8px 0 2px; }
 
 .switcher { position: fixed; inset: 0; z-index: 50; display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; background: rgba(10, 14, 20, .45); }
 .switcher[hidden] { display: none; }
@@ -683,6 +682,7 @@ ul.ib { list-style: none; margin: 0; padding: 0; }
 .l2 { display: flex; flex-wrap: nowrap; align-items: baseline; column-gap: 12px; min-width: 0; margin-top: 1px; font-size: 12px; line-height: 18px; color: var(--muted); }
 .l2 > .meta { flex: 0 1 auto; min-width: 0; }
 .l2 > details { flex: none; }
+.l2 > .chip { flex: 0 1 auto; min-width: 0; max-width: 32%; margin: 0 0 0 auto; overflow: hidden; text-overflow: ellipsis; }
 .l2:has(> details[open]) { flex-wrap: wrap; }
 .l2 > details[open] { flex-basis: 100%; }
 .l2 > details > summary { font-size: 12px; padding: 0; }
@@ -750,13 +750,30 @@ ul.prs { container: prl / inline-size; }
 .prrow .pc-q { font-weight: 600; flex-basis: 100%; }
 .prtop { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
 .prtop > .main-col { min-width: 0; }
-.prtop > .mine { position: sticky; top: calc(var(--top-h) + 14px); max-height: calc(100vh - var(--top-h) - 28px); overflow-y: auto; }
+.prtop > .mine { min-width: 0; position: sticky; top: calc(var(--top-h) + 14px); max-height: calc(100vh - var(--top-h) - 28px); overflow-y: auto; }
 .mine li { display: block; padding: 5px 0; border-top: 1px solid var(--line); }
 .mine li:first-child { border-top: 0; }
-.mine li > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mine .mm { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 8px; min-width: 0; font-size: 12px; color: var(--muted); }
+.mine .mm .prref { color: var(--muted); }
+.mine .rel { color: var(--text); font-weight: 600; }
 .prtop .head > h2 { flex: none; }
+.prsec { margin: 0; }
+.prsec + .prsec { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.prsec .head h2 { font-size: 14px; }
+.prsec .head-meta { min-width: 0; }
+h3.prgh { display: flex; align-items: baseline; gap: 6px; margin: 14px 0 0; padding-bottom: 3px; border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text); }
+h3.prgh a { color: inherit; }
+h3.prgh:first-of-type { margin-top: 4px; }
+h3.prgh .count { margin: 0; font-weight: 400; font-variant-numeric: tabular-nums; }
+.seg { display: inline-flex; align-items: center; flex: none; font-size: 11.5px; }
+.seg > span { margin-right: 6px; }
+.seg a { padding: 0 8px; line-height: 18px; border: 1px solid var(--line); color: var(--muted); }
+.seg a + a { margin-left: -1px; }
+.seg a:first-of-type { border-radius: 5px 0 0 5px; }
+.seg a:last-of-type { border-radius: 0 5px 5px 0; }
+.seg a:hover { color: var(--text); text-decoration: none; }
+.seg a.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); position: relative; }
 .mine .t { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-.prgroups h3 { display: flex; align-items: center; gap: 6px; text-transform: none; letter-spacing: 0; font-size: 12.5px; color: var(--text); margin: 10px 0 0; }
 @media (max-width: 1100px) { .prtop { grid-template-columns: minmax(0, 1fr); } .prtop > .mine { position: static; max-height: none; } }
 
 /* Too narrow for the columns: the time stays beside the title, the actions go under it. */

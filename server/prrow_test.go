@@ -165,6 +165,9 @@ func TestRecentlyMergedPRsAreSyncedFromTheReposWorkedInAndShowTheirRelease(t *te
 	if !strings.Contains(minePart, "web#7") || strings.Contains(sec, "web#7") {
 		t.Errorf("a PR the operator wrote is under Your merged PRs, not among the others':\n%s", minePart)
 	}
+	if !strings.Contains(minePart, `<span class="badge pr-merged">merged</span>`) || !strings.Contains(minePart, "<span>2h ago</span>") {
+		t.Errorf("a PR under Your merged PRs carries the merged chip as the others' do:\n%s", minePart)
+	}
 	if !inOrder(sec, "Recently merged", "api#51", "merged 20m ago by carol", "not released yet", "api#50", "merged 3h ago by bob", "released in <b>v2.0.0</b>", "api#49") ||
 		strings.Count(sec, "by alice") != 2 || !strings.Contains(sec, "api#49") || !strings.Contains(sec, "merged 1d ago by erin") {
 		t.Fatalf("newest merged first, with who merged and what holds it:\n%s", sec)
@@ -744,7 +747,7 @@ func TestAPRRowSaysWhoIsOnIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, page := c.do("GET", "/prs", nil, nil)
-	att := page[strings.Index(page, `id="attention"`):]
+	att := page[strings.Index(page, `id="open"`):]
 	if !strings.Contains(att, "sindri-igloo commented 15m ago · approval needed") || strings.Contains(att, "without review") || strings.Contains(att, "open 3d") {
 		t.Fatalf("the reason:\n%s", att)
 	}
@@ -757,5 +760,85 @@ func TestAPRRowSaysWhoIsOnIt(t *testing.T) {
 	inbox := now1[strings.Index(now1, `id="inbox"`):strings.Index(now1, `id="active"`)]
 	if !strings.Contains(inbox, `<span class="st st-wait">commented</span>`) || !strings.Contains(inbox, "3 bot reviews") {
 		t.Errorf("the inbox row:\n%s", inbox)
+	}
+}
+
+func TestYourOpenPRsIsOneListOfEveryPRTheOperatorOwns(t *testing.T) {
+	ctx := context.Background()
+	s, c := newTestServer(t, ServeConfig{})
+	now := time.Now().UTC()
+	clockAt(s, now)
+	ts := func(d time.Duration) string { return now.Add(-d).Format(time.RFC3339) }
+	pr := func(n int, author string, updated time.Duration, mod func(*PullRequest)) PullRequest {
+		p := PullRequest{Repo: "acme/api", Number: n, Title: "PR number " + strconv.Itoa(n), URL: "https://github.com/acme/api/pull/" + strconv.Itoa(n), Author: author,
+			State: "open", Checks: "success", Review: "none", HeadRef: "feat/b" + strconv.Itoa(n), BaseRef: "main", CreatedAt: ts(5 * time.Hour), UpdatedAt: ts(updated), SyncedAt: ts(updated)}
+		if mod != nil {
+			mod(&p)
+		}
+		return p
+	}
+	if _, err := s.UpsertPRs(ctx, []PullRequest{
+		pr(1, "me", time.Hour, nil),
+		pr(2, "me", 96*time.Hour, func(p *PullRequest) { p.Checks = "failure" }),
+		pr(3, "me", 72*time.Hour, func(p *PullRequest) { p.Review = "approved" }),
+		pr(4, "someone", 2*time.Hour, nil),
+		pr(5, "someone", time.Minute, nil),
+		pr(6, "me", time.Minute, func(p *PullRequest) { p.BaseRef = "feat/b2" }),
+		pr(7, "me", 3*time.Hour, nil),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetToolAccount(ctx, "gh", "me"); err != nil {
+		t.Fatal(err)
+	}
+	proj, _ := s.CreateProject(ctx, "billing", "")
+	inProject, _ := s.CreateTask(ctx, NewTask{Name: "feat-x", ProjectID: proj.ID, Branch: "feat-x"})
+	loose, _ := s.CreateTask(ctx, NewTask{Name: "feat-y", Branch: "feat-y"})
+	for task, n := range map[string]int{inProject.ID: 7, loose.ID: 4} {
+		if _, err := s.LinkPR(ctx, task, PRRef{"acme/api", n}, "agent"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	section := func(page string) string {
+		return page[strings.Index(page, `id="open"`):strings.Index(page, `id="merged"`)]
+	}
+
+	_, page := c.do("GET", "/prs", nil, nil)
+	open := section(page)
+	for n := 1; n <= 7; n++ {
+		want := 1
+		if n == 5 {
+			want = 0
+		}
+		if got := strings.Count(page, `id="prr-acme-api-`+strconv.Itoa(n)+`"`); got != want || strings.Count(open, `id="prr-acme-api-`+strconv.Itoa(n)+`"`) != want {
+			t.Errorf("api#%d is on the page %d times, wanted %d, all of them under Your open PRs", n, got, want)
+		}
+	}
+	if !strings.Contains(open, `Your open PRs <span class="count">6 · 2 need you</span>`) {
+		t.Errorf("the header counts every PR and those needing the operator:\n%s", open)
+	}
+	if !inOrder(open, "prr-acme-api-2", "checks failing", "prr-acme-api-6", "prr-acme-api-3", "approved, not merged", "prr-acme-api-1", "prr-acme-api-4", "prr-acme-api-7") {
+		t.Errorf("those needing the operator first, then the rest by latest activity, a stacked PR under its base:\n%s", open)
+	}
+	if !strings.Contains(open, `<div class="prrow under" data-row="prrow" id="prr-acme-api-6">`) || strings.Count(open, `class="prrow under"`) != 1 {
+		t.Errorf("api#6 is stacked under api#2")
+	}
+	if !strings.Contains(open, `>billing › feat-x</a>`) || !strings.Contains(open, `href="/t/`+inProject.ID+`"`) || !strings.Contains(open, `>feat-y</a>`) || strings.Contains(open, "billing › feat-y") {
+		t.Errorf("the task, with its project when it has one, ends the meta line and links to the task:\n%s", open)
+	}
+	if strings.Contains(open, `class="prgh"`) || !strings.Contains(open, `data-group="none" class="on"`) {
+		t.Errorf("ungrouped by default")
+	}
+
+	_, page = c.do("GET", "/prs?group=project", nil, nil)
+	open = section(page)
+	if !inOrder(open, `class="prgh"><a href="/p/`+proj.ID+`">billing</a>`, "prr-acme-api-7", `class="prgh">No project`, "prr-acme-api-2", "prr-acme-api-6", "prr-acme-api-3", "prr-acme-api-1", "prr-acme-api-4") {
+		t.Errorf("grouped by project, the rows in the same order within each group:\n%s", open)
+	}
+	if strings.Contains(open, ">billing › feat-x</a>") || !strings.Contains(open, ">feat-x</a>") || !strings.Contains(open, `data-group="project" class="on"`) || !strings.Contains(open, `data-explicit="1"`) {
+		t.Errorf("the heading names the project, so the chip does not")
+	}
+	if !strings.Contains(open, `data-key="pm-opengrp-acme-api-2"`) {
+		t.Errorf("a grouped row is drawn in its own view, so what an action answers with is grouped too")
 	}
 }

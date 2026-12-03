@@ -1,41 +1,35 @@
 {{define "content"}}
 <div class="page-head">
-  <div class="title-line"><h1>Pull requests</h1><span class="muted small">{{.Open}} open · {{if .All}}every one opened, whenever{{else}}listed: opened in {{.Window}}{{end}}{{with .Sync}}{{if .On}}{{with .LastSuccess}} · synced {{ago .}}{{end}}{{else}} · sync off{{with .Reason}}: {{.}}{{end}}{{end}}{{end}}</span>{{if .All}}<a class="minibtn" href="/prs">only {{.Window}}</a>{{else if .Older}}<a class="minibtn" href="/prs?all=1">show {{.Older}} older needing you</a>{{end}}<a class="minibtn" href="/settings" title="Change the window">window</a></div>
+  <div class="title-line"><h1>Pull requests</h1><span class="muted small">{{.Open}} open · {{if .All}}every one opened, whenever{{else}}listed: opened in {{.Window}}{{end}}{{with .Sync}}{{if .On}}{{with .LastSuccess}} · synced {{ago .}}{{end}}{{else}} · sync off{{with .Reason}}: {{.}}{{end}}{{end}}{{end}}</span>{{if .All}}<a class="minibtn" href="{{.WindowURL}}">only {{.Window}}</a>{{else if .Older}}<a class="minibtn" href="{{.AllURL}}">show {{.Older}} older needing you</a>{{end}}<a class="minibtn" href="/settings" title="Change the window">window</a></div>
 </div>
 
 <div class="prtop"><div class="main-col">
-<section class="panel attention" id="reviews">
+<section class="prsec" id="reviews">
   <div class="head"><h2>Waiting for your review <span class="count">{{len .Reviews.Rows}}</span></h2><span class="muted small">{{if .Account}}open, not drafts, asking {{.Account}}; latest activity first{{else}}the PR sync has not learned your GitHub account yet{{end}}</span></div>
   {{if .Reviews.Rows}}{{template "prlist" .Reviews}}{{else}}<p class="quiet-line">No review is waiting for you{{if .Reviews.Older}} in {{.Window}}{{end}}.</p>{{template "prolder" .Reviews}}{{end}}
 </section>
 
-<section class="panel attention" id="attention">
-  <div class="head"><h2>Needing attention <span class="count">{{len .Attention.Rows}}</span></h2><span class="muted small">checks failing, changes requested, a person's comment, a reviewer who has not answered, no reviewer, or approved but not merged</span></div>
-  {{if .Attention.Rows}}{{template "prlist" .Attention}}{{else}}<p class="quiet-line">No PR needs you{{if .Attention.Older}} in {{.Window}}{{end}}.</p>{{template "prolder" .Attention}}{{end}}
+<section class="prsec" id="open">
+  <div class="head"><h2>Your open PRs <span class="count">{{.Yours.Shown}}{{with .Yours.Need}} · {{.}} need you{{end}}</span></h2><span class="head-meta"><span class="muted small">those needing you first, then by latest activity</span>
+    <span class="seg" id="pr-group" role="group" aria-label="Group by" data-explicit="{{if .GroupExplicit}}1{{end}}"><span class="muted small">Group by</span><a href="{{.NoneURL}}" hx-replace-url="true" data-group="none"{{if not .Grouped}} class="on" aria-current="true"{{end}}>none</a><a href="{{.ProjectURL}}" hx-replace-url="true" data-group="project"{{if .Grouped}} class="on" aria-current="true"{{end}}>project</a></span></span></div>
+  {{if .Yours.Groups}}{{template "prgroups" .Yours.Groups}}{{else}}<p class="quiet-line">No open PR of yours{{if .Yours.Older}} in {{.Window}}{{end}}.</p>{{end}}
+  {{with .Yours.Older}}<details class="older" id="older-open"><summary class="quiet-line">{{$.Yours.OlderCount}} older · show</summary>{{template "prgroups" .}}</details>{{end}}
 </section>
 
-{{if or .Reviewed.Rows .Reviewed.Older}}<section class="panel" id="reviewed">
+{{if or .Reviewed.Rows .Reviewed.Older}}<section class="prsec" id="reviewed">
   <div class="head"><h2>Reviewed by you <span class="count">{{len .Reviewed.Rows}}</span></h2><span class="muted small">open, no longer asking you; your latest review</span></div>
   {{template "prlist" .Reviewed}}
 </section>{{end}}
 
-<div class="prgroups">
-{{range .Groups}}<section class="panel">
-  <div class="head"><h2>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}} <span class="count">{{.Count}}</span></h2>{{with .Kind}}<span class="muted small">{{.}}</span>{{end}}</div>
-  {{range .Tasks}}{{if .Name}}<h3>{{template "dot" .State}} <a href="{{.URL}}">{{.Name}}</a></h3>{{end}}
-  {{template "prlist" .List}}{{end}}
-</section>{{else}}<p class="quiet-line">No open pull request{{if .Older}} in {{.Window}}{{end}}.</p>{{end}}
-</div>
-
-<section class="panel" id="merged">
+<section class="prsec" id="merged">
   <div class="head"><h2>Recently merged by others <span class="count">{{len .Merged.Rows}}</span></h2><span class="muted small">merged in {{.Window}} (at most the last 30 days) in the repos you work in; newest first</span></div>
   {{if .Merged.Rows}}<ul class="prs">{{range .Merged.Rows}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul>{{else}}<p class="quiet-line">Nothing merged lately.</p>{{end}}
-  {{if and .MergedOlder (not .All)}}<p class="quiet-line"><a href="/prs?all=1">{{.MergedOlder}} older · show</a></p>{{end}}
+  {{if and .MergedOlder (not .All)}}<p class="quiet-line"><a href="{{.AllURL}}">{{.MergedOlder}} older · show</a></p>{{end}}
 </section>
 </div>
 <aside class="panel mine" id="mine">
   <div class="head"><h2>Your merged PRs <span class="count">{{len .Mine}}</span></h2><span class="muted small">the last {{len .Mine}}{{with .Account}} by {{.}}{{end}}</span></div>
-  {{if .Mine}}<ul class="prs">{{range .Mine}}<li><a class="t" href="{{.URL}}" target="_blank" rel="noopener noreferrer" title="{{.Title}}">{{.Title}}</a><span class="muted small">{{template "prref" .}} · merged {{ago .MergedAt}}{{if .ReleaseKnown}}{{if .ReleasedIn}} · released in <b class="rel">{{.ReleasedIn}}</b>{{else}} · not released yet{{end}}{{end}}</span></li>{{end}}</ul>{{else}}<p class="quiet-line">{{if .Account}}None merged lately.{{else}}The PR sync has not learned your GitHub account yet.{{end}}</p>{{end}}
+  {{if .Mine}}<ul class="prs">{{range .Mine}}<li><a class="t" href="{{.URL}}" target="_blank" rel="noopener noreferrer" title="{{.Title}}">{{.Title}}</a><div class="mm">{{template "prref" .}}{{template "prstate" .}}<span>{{ago .MergedAt}}</span>{{if .ReleaseKnown}}{{if .ReleasedIn}}<span>released in <b class="rel">{{.ReleasedIn}}</b></span>{{else}}<span>not released yet</span>{{end}}{{end}}</div></li>{{end}}</ul>{{else}}<p class="quiet-line">{{if .Account}}None merged lately.{{else}}The PR sync has not learned your GitHub account yet.{{end}}</p>{{end}}
 </aside>
 </div>
 {{end}}

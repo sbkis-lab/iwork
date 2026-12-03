@@ -168,9 +168,15 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   being asked ("waiting on alice, bob 3d"); nobody asked and no person has
   reviewed ("open 3d, no reviewer"); or approved but not merged. The last two
   need the PR to have waited the "open without review" days of Settings
-  (default 2). The PRs page lists those, then
-  every open PR under the live task that links it and that task's project, and
-  ends with Recently merged. Todos carry their kind, which
+  (default 2). The PRs page is one column, read
+  top to bottom: Waiting for your review; Your open PRs, every open PR the
+  operator's gh account wrote plus those a live task of theirs links, in one
+  list, the ones needing them first (with the reason) and the rest by latest
+  activity, each with its task and project at the end of its meta line;
+  Reviewed by you; and Recently merged. "Group by project" sorts Your open PRs
+  under a heading per project (`?group=project`, remembered in the browser).
+  A column on the right lists the operator's own last merged PRs and the
+  release that holds each. Todos carry their kind, which
   one click sets, and a gated todo shows what it waits for first: dimmed
   while waiting, highlighted once ready, with "it happened" for a manual
   gate. Ready follow-ups are in Now's inbox; a project keeps its waiting
@@ -180,7 +186,7 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   no limit). PRs opened longer ago than that are left out of the PRs page, the
   sidebar badge, Now's "PRs need attention" counter and the PR rows of the inbox,
   and the badge and counter say how many they leave out ("+2 older"). Every list
-  it trims ends with "N older · show", which opens them in place; the page's
+  it trims, Your open PRs too, ends with "N older · show", which opens them in place; the page's
   `?all=1` shows every list whole, and Recently merged lists merges within the
   window up to 30 days, its older ones behind `?all=1`.
 - **One PR row, and its actions.** Every PR is listed by one template, the row:
@@ -194,7 +200,8 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   the rest on a muted second line that opens on click, the time since it last
   moved in a column of its own and its buttons in the last column, so PR rows
   line up with each other and with the inbox. The PRs page keeps a stacked PR right under
-  its base and pairs together. Buttons act through the server's `gh` as its
+  its base and pairs together. Until a sync has learned a gh account, Your open
+  PRs lists every open PR that does not wait for a review. Buttons act through the server's `gh` as its
   account, and each call is on the Tools page:
 
   | Button | When | Runs |

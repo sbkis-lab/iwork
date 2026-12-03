@@ -43,11 +43,14 @@
     <div class="l1">{{if .Under}}<span class="stk" aria-hidden="true">&#8627;</span>{{end}}<a class="prtitle" href="{{.URL}}" target="_blank" rel="noopener noreferrer" title="{{.Title}}">{{.Title}}</a></div>
     <div class="l2"><div class="meta clamp" data-key="pm-{{.View}}-{{.DomID}}">{{template "prref" .PullRequest}}{{with .Why}}<span class="why w-{{$.Level}}"{{with $.Note}} title="{{.}}"{{end}}>{{.}}</span>{{end}}{{template "prstate" .PullRequest}}
       {{- if eq .State "merged"}}<span class="prmerged">merged {{ago .MergedAt}}{{with .MergedBy}} by {{.}}{{end}}{{if .ReleaseKnown}}{{if .ReleasedIn}} · released in <b>{{.ReleasedIn}}</b>{{else}} · not released yet{{end}}{{end}}</span>{{end}}
-      {{- with .Author}}<span>by {{.}}</span>{{end}}{{template "prpeople" .}}{{template "prrel" .}}{{if eq .View "inbox"}}{{template "practive" .PullRequest}}{{end}}{{if .HasTask}}<a class="chip" href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{end}}</div></div>
+      {{- with .Author}}<span>by {{.}}</span>{{end}}{{template "prpeople" .}}{{template "prrel" .}}{{if eq .View "inbox"}}{{template "practive" .PullRequest}}{{end}}{{if and .HasTask (ne .View "open") (ne .View "opengrp")}}{{template "prtask" .}}{{end}}</div>{{if and .HasTask (or (eq .View "open") (eq .View "opengrp"))}}{{template "prtask" .}}{{end}}</div>
   </div>
   {{with .UpdatedAt}}<time class="pr-time" title="last activity on GitHub: {{.}}">{{dur .}}</time>{{end}}
   {{template "practs" .}}
 </div>{{end}}
+
+{{/* The task that links a PR; on the open list it sits after the meta line, which cuts off before it does, with its project unless a heading names it. */}}
+{{define "prtask"}}<a class="chip" href="/t/{{.TaskID}}" title="{{with .ProjectName}}{{.}} › {{end}}{{.TaskName}}">{{if eq .View "open"}}{{with .ProjectName}}{{.}} › {{end}}{{end}}{{.TaskName}}</a>{{end}}
 
 {{define "prpeople"}}{{if or .Asked .Said .Bots .Assigned}}<span class="pr-in">
   {{- with .Asked}}<span title="Asked to review, not answered yet">waiting on {{$.AskedList}}</span>{{end}}
@@ -65,6 +68,9 @@
 {{define "practs"}}{{if .Actions}}<div class="pr-acts">{{range .Actions}}<details class="pc" id="pc-{{$.DomID}}-{{.Key}}"{{if eq $.Open .Key}} open{{end}}><summary class="mini{{if .Quiet}} quiet{{end}}">{{.Label}}</summary><form method="post" action="/prs/{{$.Repo}}/{{$.Number}}/{{.Key}}" hx-post="/prs/{{$.Repo}}/{{$.Number}}/{{.Key}}" hx-target="closest .prrow" hx-swap="outerHTML"><input type="hidden" name="confirm" value="1"><input type="hidden" name="method" value="{{.Method}}"><input type="hidden" name="view" value="{{$.View}}"><span class="pc-q">{{.Ask}}</span> <button class="mini">{{.Confirm}}</button> <button type="button" class="mini quiet pc-cancel">cancel</button></form></details>{{end}}</div>{{end}}{{end}}
 
 {{define "prlist"}}<ul class="prs">{{range .Rows}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul>{{template "prolder" .}}{{end}}
+
+{{/* The groups of the operator's open PRs: a muted heading per project when grouped, else one list. */}}
+{{define "prgroups"}}{{range .}}{{if .Name}}<h3 class="prgh">{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}} <span class="count">{{len .Rows}}</span></h3>{{end}}<ul class="prs">{{range .Rows}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul>{{end}}{{end}}
 
 {{define "prolder"}}{{with .Older}}<details class="older" id="older-{{$.Key}}"><summary class="quiet-line">{{len .}} older · show</summary><ul class="prs">{{range .}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul></details>{{end}}{{end}}
 

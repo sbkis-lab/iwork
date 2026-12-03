@@ -31,8 +31,8 @@ type prRels struct {
 
 // prTask is a task that links a PR.
 type prTask struct {
-	ID, Name string
-	Active   bool
+	ID, Name, ProjectID, ProjectName string
+	Active                           bool
 }
 
 // prSaid is what a reviewer last did on a PR.
@@ -53,6 +53,8 @@ type prRow struct {
 	Pairs   []prRel
 	// Under says the row sits under the PR it is stacked on.
 	Under bool
+	// ProjectID and ProjectName are the project of the task that links the PR.
+	ProjectID, ProjectName string
 	// Asked are the people whose review is pending, Said what people's latest
 	// reviews were, Bots what the bots' were; Assigned are its assignees.
 	Asked    []string
@@ -119,7 +121,7 @@ func (c *prRowCtx) row(p PullRequest, view string) prRow {
 	key := strings.ToLower(p.Ref().String())
 	if r.TaskID == "" {
 		if ts := c.tasks[key]; len(ts) > 0 {
-			r.TaskID, r.TaskName = ts[0].ID, ts[0].Name
+			r.TaskID, r.TaskName, r.ProjectID, r.ProjectName = ts[0].ID, ts[0].Name, ts[0].ProjectID, ts[0].ProjectName
 		}
 	}
 	if rel, ok := c.rels[key]; ok {
@@ -238,8 +240,8 @@ func (pp prPeople) waitingOn(p PullRequest) []PRReviewer {
 // ones first and the newest link first.
 func (s *Store) prTasks(ctx context.Context) map[string][]prTask {
 	out := map[string][]prTask{}
-	rows, err := s.db.QueryContext(ctx, `SELECT l.repo, l.number, t.id, t.name, t.status = 'active' FROM task_prs l JOIN tasks t ON t.id = l.task_id
-		WHERE l.unlinked_at IS NULL ORDER BY t.status = 'active' DESC, l.linked_at DESC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT l.repo, l.number, t.id, t.name, coalesce(t.project_id, ''), coalesce(p.name, ''), t.status = 'active' FROM task_prs l JOIN tasks t ON t.id = l.task_id
+		LEFT JOIN projects p ON p.id = t.project_id WHERE l.unlinked_at IS NULL ORDER BY t.status = 'active' DESC, l.linked_at DESC`)
 	if err != nil {
 		return out
 	}
@@ -247,7 +249,7 @@ func (s *Store) prTasks(ctx context.Context) map[string][]prTask {
 	for rows.Next() {
 		var r PRRef
 		var t prTask
-		if rows.Scan(&r.Repo, &r.Number, &t.ID, &t.Name, &t.Active) == nil {
+		if rows.Scan(&r.Repo, &r.Number, &t.ID, &t.Name, &t.ProjectID, &t.ProjectName, &t.Active) == nil {
 			k := strings.ToLower(r.String())
 			out[k] = append(out[k], t)
 		}
@@ -558,14 +560,14 @@ func (p *prSyncer) runGH(ctx context.Context, op string, args []string) error {
 	return err
 }
 
-var prViews = map[string]bool{"page": true, "attn": true, "review": true, "inbox": true, "task": true, "project": true}
+var prViews = map[string]bool{"page": true, "attn": true, "open": true, "opengrp": true, "review": true, "inbox": true, "task": true, "project": true}
 
 // prRowFor is a PR's row as the page draws it in a view, with the reason it
 // is there when the view is a list of those needing the operator.
 func (s *Server) prRowFor(ctx context.Context, rc *prRowCtx, p PullRequest, view string) prRow {
 	row := rc.row(p, view)
 	switch view {
-	case "attn":
+	case "attn", "open", "opengrp":
 		if a, ok := attentionOf(p, time.Now(), s.store.PRSettings(ctx)); ok {
 			row.Why, row.Level, row.Note = a.Why, a.Level, a.Note
 		}

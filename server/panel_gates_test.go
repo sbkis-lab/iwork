@@ -122,7 +122,7 @@ func TestPanelShowsPRs(t *testing.T) {
 	if strings.Index(band, ">checks failing<") > strings.Index(band, ">approved<") {
 		t.Fatal("failing checks come first")
 	}
-	if _, prs := c.do("GET", "/prs", nil, nil); !strings.Contains(prs, "approved, not merged") || !strings.Contains(prs, "Staff page") || !strings.Contains(prs, "Not linked to a live task") {
+	if _, prs := c.do("GET", "/prs", nil, nil); !strings.Contains(prs, "approved, not merged") || !strings.Contains(prs, "Staff page") || !strings.Contains(prs, "billing › feat-x") {
 		t.Fatal("the PRs page misses a PR")
 	}
 }

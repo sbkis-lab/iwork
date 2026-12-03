@@ -138,7 +138,7 @@ func TestThePRWindowIsAppliedEverywhere(t *testing.T) {
 		t.Errorf("the inbox rows are the window's, and older ones are behind a line that shows them in place:\n%s", inbox)
 	}
 	_, page := c.do("GET", "/prs", nil, nil)
-	if !inOrder(page, "id=\"reviews\"", "api#4", "1 older · show", "api#5", "id=\"attention\"", "api#1", "2 older · show", "api#2", "api#3") ||
+	if !inOrder(page, "id=\"reviews\"", "api#4", "1 older · show", "api#5", "id=\"open\"", "api#1", "2 older · show", "api#2", "api#3") ||
 		!strings.Contains(page, "opened in the last 5 days") {
 		t.Errorf("the PRs page: a line under each list:\n%s", page)
 	}

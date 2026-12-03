@@ -696,27 +696,147 @@ func (s *Server) apiSwitch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"items": items})
 }
 
-type prGroup struct {
-	Name, URL, Kind string
-	Tasks           []prTaskGroup
-	Count           int
-}
-
-type prTaskGroup struct {
-	Name, URL, State string
-	List             prList
-}
-
 // mergedShown caps the Recently merged list, which GitHub's merges can fill.
 const (
 	mergedShown    = 40
 	mergedShownAll = 100
 )
 
-// uiPRs lists the PRs waiting for the operator's review, those needing
-// attention, every open PR under the live task that links it and that task's
-// project, and what merged lately. Each list leaves out the PRs opened before
-// the window, with a line that shows them; ?all=1 shows every list whole.
+// prOpenGroup is a run of the operator's open PRs under one heading; the
+// ungrouped list is one group with no name.
+type prOpenGroup struct {
+	Name, URL string
+	Rows      []prRow
+}
+
+// prOpen is the Your open PRs list: every open PR the operator wrote or a
+// live task of theirs links, the ones needing them first, with those the
+// window leaves out in a fold at the end.
+type prOpen struct {
+	Groups, Older []prOpenGroup
+	Shown, Need   int
+	Grouped       bool
+}
+
+func (o prOpen) OlderCount() (n int) {
+	for _, g := range o.Older {
+		n += len(g.Rows)
+	}
+	return n
+}
+
+// prsPageURL is the PRs page with the choices a link must keep.
+func prsPageURL(all, grouped bool) string {
+	var q []string
+	if all {
+		q = append(q, "all=1")
+	}
+	if grouped {
+		q = append(q, "group=project")
+	}
+	if len(q) == 0 {
+		return "/prs"
+	}
+	return "/prs?" + strings.Join(q, "&")
+}
+
+// yourOpenPRs lists the open PRs that are the operator's. Those that need them
+// come first, by the order of their reasons and then by latest activity, and
+// the rest follow by latest activity; a stacked PR sits under its base. The
+// task that links a PR, with its project, is on the row; grouped, the rows sit
+// under their project's heading instead.
+func (s *Server) yourOpenPRs(ctx context.Context, b *board, mine []PullRequest, grouped, all bool) prOpen {
+	now := time.Now()
+	type item struct {
+		row  prRow
+		need bool
+		sev  int
+		at   string
+	}
+	view := "open"
+	if grouped {
+		view = "opengrp"
+	}
+	items := make([]item, len(mine))
+	for i, p := range mine {
+		it := item{row: b.Rows.row(p, view), at: cmp.Or(p.UpdatedAt, p.CreatedAt)}
+		if a, ok := attentionOf(p, now, b.Set); ok {
+			it.row.Why, it.row.Level, it.row.Note = a.Why, a.Level, a.Note
+			it.need, it.sev = true, a.severity
+		}
+		items[i] = it
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		x, y := items[i], items[j]
+		switch {
+		case x.need != y.need:
+			return x.need
+		case x.need && x.sev != y.sev:
+			return x.sev < y.sev
+		}
+		return x.at > y.at
+	})
+	days := b.Set.WindowDays
+	if all {
+		days = 0
+	}
+	recent, older := windowSplit(items, days, func(it item) string { return it.row.CreatedAt })
+	rowsOf := func(its []item) []prRow {
+		out := make([]prRow, len(its))
+		for i, it := range its {
+			out[i] = it.row
+		}
+		return out
+	}
+	out := prOpen{Grouped: grouped, Shown: len(recent)}
+	for _, it := range recent {
+		if it.need {
+			out.Need++
+		}
+	}
+	out.Groups, out.Older = openGroups(rowsOf(recent), grouped), openGroups(rowsOf(older), grouped)
+	return out
+}
+
+// openGroups arranges rows, already in order, as one list or, grouped, as one
+// per project in the order their first rows come, the PRs of no project last.
+func openGroups(rows []prRow, grouped bool) []prOpenGroup {
+	if len(rows) == 0 {
+		return nil
+	}
+	if !grouped {
+		return []prOpenGroup{{Rows: arrangeRows(rows)}}
+	}
+	var out []prOpenGroup
+	at := map[string]int{}
+	var none []prRow
+	for _, r := range rows {
+		if r.ProjectID == "" {
+			none = append(none, r)
+			continue
+		}
+		i, ok := at[r.ProjectID]
+		if !ok {
+			i = len(out)
+			at[r.ProjectID] = i
+			out = append(out, prOpenGroup{Name: r.ProjectName, URL: "/p/" + r.ProjectID})
+		}
+		out[i].Rows = append(out[i].Rows, r)
+	}
+	if len(none) > 0 {
+		out = append(out, prOpenGroup{Name: "No project", Rows: none})
+	}
+	for i := range out {
+		out[i].Rows = arrangeRows(out[i].Rows)
+	}
+	return out
+}
+
+// uiPRs lists the PRs waiting for the operator's review, every open PR of
+// theirs in one list, those they reviewed, and what merged lately. Each list
+// leaves out the PRs opened before the window, with a line that shows them;
+// ?all=1 shows every list whole, and ?group=project sorts Your open PRs under
+// their projects.
 func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	b, err := s.board(ctx)
@@ -725,80 +845,57 @@ func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rc := b.Rows
-	linked := s.store.livePRTasks(ctx)
-	byTask := map[string][]PullRequest{}
-	var loose, reviewed []PullRequest
+	accounts := s.store.ghAccounts(ctx)
+	var mine, reviewed []PullRequest
 	for _, p := range b.Open {
-		t, isLinked := linked[strings.ToLower(p.Ref().String())]
+		linked := false
+		for _, t := range rc.tasks[strings.ToLower(p.Ref().String())] {
+			linked = linked || t.Active
+		}
 		switch {
 		case p.WaitingForYou:
-		case isLinked:
-			byTask[t.ID] = append(byTask[t.ID], p)
-		case p.Yours != nil && p.Yours.State != "" && !strings.EqualFold(p.Author, b.Account):
+		// Until a sync has learned an account no PR can be told as theirs, and the
+		// inbox counts them all.
+		case linked || len(accounts) == 0 || strings.EqualFold(p.Author, b.Account) || accounts[strings.ToLower(p.Author)]:
+			mine = append(mine, p)
+		case p.Yours != nil && p.Yours.State != "":
 			reviewed = append(reviewed, p)
-		default:
-			loose = append(loose, p)
 		}
 	}
 	sort.SliceStable(reviewed, func(i, j int) bool { return reviewed[i].Yours.ReviewedAt > reviewed[j].Yours.ReviewedAt })
 	all := r.URL.Query().Get("all") == "1"
+	_, explicit := r.URL.Query()["group"]
+	grouped := r.URL.Query().Get("group") == "project"
 	days := b.Set.WindowDays
 	if all {
 		days = 0
 	}
 	opened := func(p PullRequest) string { return p.CreatedAt }
-	list := func(key string, prs []PullRequest, view string) prList {
-		recent, older := windowSplit(newestFirst(prs, opened), days, opened)
-		return prList{Key: key, Rows: arrangeRows(rc.rows(recent, view)), Older: arrangeRows(rc.rows(older, view))}
+	recent, olderReviewed := windowSplit(newestFirst(reviewed, opened), days, opened)
+	reviewedList := prList{Key: "reviewed", Rows: arrangeRows(rc.rows(recent, "page")), Older: arrangeRows(rc.rows(olderReviewed, "page"))}
+	reviews := prList{Key: "reviews", Rows: attentionRows(b.Reviews)}
+	if all {
+		reviews.Rows = attentionRows(append(append([]prAttention(nil), b.Reviews...), b.ReviewsOlder...))
+	} else {
+		reviews.Older = attentionRows(b.ReviewsOlder)
 	}
-	attnList := func(key string, recent, older []prAttention, by func(a prAttention) string) prList {
-		rows := func(as []prAttention) []prRow {
-			out := make([]prRow, len(as))
-			for i, a := range newestFirst(as, by) {
-				out[i] = a.Row
-			}
-			return out
-		}
-		if all {
-			return prList{Key: key, Rows: rows(append(append([]prAttention(nil), recent...), older...))}
-		}
-		return prList{Key: key, Rows: rows(recent), Older: rows(older)}
-	}
-	var groups []prGroup
-	add := func(g prGroup, tasks []unit) {
-		for _, t := range tasks {
-			if prs := byTask[t.ID]; t.Kind == "task" && len(prs) > 0 {
-				tg := prTaskGroup{Name: t.Name, URL: t.URL(), State: t.State, List: list("t-"+t.ID, prs, "page")}
-				if n := len(tg.List.Rows); n+len(tg.List.Older) > 0 {
-					g.Tasks = append(g.Tasks, tg)
-					g.Count += n
-				}
-			}
-		}
-		if len(g.Tasks) > 0 {
-			groups = append(groups, g)
-		}
-	}
-	for _, p := range b.Projects {
-		add(prGroup{Name: p.Name, URL: p.URL(), Kind: "project"}, p.Tasks)
-	}
-	for _, t := range b.Loose {
-		add(prGroup{Name: t.Name, URL: t.URL(), Kind: "task"}, []unit{t})
-	}
-	if len(loose) > 0 {
-		l := list("loose", loose, "page")
-		groups = append(groups, prGroup{Name: "Not linked to a live task", Tasks: []prTaskGroup{{List: l}}, Count: len(l.Rows)})
-	}
-	older := b.PROlder()
 	merged := s.recentlyMerged(ctx, rc, b.Set, all)
-	// A review request is read by what moved last: a new push or comment
-	// matters more than when it was opened.
+	s.render(w, r, "prs", pageData{"Title": "Pull requests", "Reviews": reviews, "Yours": s.yourOpenPRs(ctx, b, mine, grouped, all),
+		"Reviewed": reviewedList, "Account": b.Account, "Merged": merged.List, "MergedOlder": merged.Older,
+		"Mine": merged.Mine, "Open": len(b.Open), "All": all, "Older": b.PROlder(), "Window": b.Set.WindowLabel(), "Sync": s.store.PRSyncStatus(),
+		"GroupExplicit": explicit, "Grouped": grouped, "NoneURL": prsPageURL(all, false), "ProjectURL": prsPageURL(all, true),
+		"AllURL": prsPageURL(true, grouped), "WindowURL": prsPageURL(false, grouped), "board": b})
+}
+
+// attentionRows are the rows of PRs waiting for a review, the one that moved
+// last first: a new push or comment matters more than when it was opened.
+func attentionRows(as []prAttention) []prRow {
 	active := func(a prAttention) string { return cmp.Or(a.UpdatedAt, a.CreatedAt) }
-	s.render(w, r, "prs", pageData{"Title": "Pull requests", "Reviews": attnList("reviews", b.Reviews, b.ReviewsOlder, active),
-		"Attention": attnList("attention", b.Attention, b.AttentionOlder, func(a prAttention) string { return a.CreatedAt }),
-		"Reviewed":  list("reviewed", reviewed, "page"), "Account": b.Account, "Groups": groups, "Merged": merged.List, "MergedOlder": merged.Older,
-		"Mine": merged.Mine, "Open": len(b.Open),
-		"All": all, "Older": older, "Window": b.Set.WindowLabel(), "Sync": s.store.PRSyncStatus(), "board": b})
+	out := make([]prRow, len(as))
+	for i, a := range newestFirst(as, active) {
+		out[i] = a.Row
+	}
+	return out
 }
 
 type mergedPRs struct {
