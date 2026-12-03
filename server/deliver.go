@@ -297,8 +297,11 @@ func notRunning(t deliveryTarget) *refusal {
 	return &refusal{http.StatusConflict, "the agent is not running in its window; open it with " + hint}
 }
 
-var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "fish": true, "dash": true, "ksh": true, "csh": true, "tcsh": true,
-	"nu": true, "nushell": true, "elvish": true, "xonsh": true, "pwsh": true, "login": true}
+// agentCommand is what tmux reports as a pane's command while an agent runs
+// in it: Claude Code shows as its version ("2.1.334") or claude, Codex as
+// codex, either as node when started through node. A shell, an editor or
+// anything else the window was reused for is never typed into.
+var agentCommand = regexp.MustCompile(`^(claude|codex|node|[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9a-z.]+)?)$`)
 
 // tmuxRunner runs tmux with stdin and returns what it printed; the tests stand
 // in for it.
@@ -340,7 +343,7 @@ func tmuxTool() ToolSpec {
 // submits it: Enter sent at once can land inside the paste.
 var pasteSettle = 150 * time.Millisecond
 
-// checkPane refuses unless the pane still runs something that is not a shell.
+// checkPane refuses unless the pane still runs the agent.
 func (s *Server) checkPane(ctx context.Context, t deliveryTarget) error {
 	if !paneRe.MatchString(t.Pane) {
 		return &refusal{http.StatusConflict, "this session has no tmux window to type into"}
@@ -350,7 +353,7 @@ func (s *Server) checkPane(ctx context.Context, t deliveryTarget) error {
 		return &refusal{http.StatusServiceUnavailable, "tmux is not installed on this machine, so nothing can be typed into the agent's window"}
 	}
 	cmd := strings.ToLower(strings.TrimLeft(strings.TrimSpace(string(out)), "-"))
-	if err != nil || cmd == "" || shells[cmd] {
+	if err != nil || !agentCommand.MatchString(cmd) {
 		return notRunning(t)
 	}
 	return nil

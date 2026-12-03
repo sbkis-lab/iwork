@@ -270,7 +270,8 @@ func TestAQueuedAnswerCanBeCancelled(t *testing.T) {
 func TestNothingIsTypedIntoAPaneThatRunsAShell(t *testing.T) {
 	r := newAnswerRig(t)
 	r.agent("feat-shell", "s-s", "%5", "waiting", q1)
-	for _, cmd := range []string{"zsh", "-bash", "fish", ""} {
+	// A window reused for an editor or a database client is no agent either.
+	for _, cmd := range []string{"zsh", "-bash", "fish", "", "nvim", "psql", "pnpm", "caffeinate"} {
 		r.tmux.command = cmd
 		r.tmux.reset()
 		rr := hxDo(t, r.c, "POST", "/s/s-s/answers", url.Values{"a1": {"rm -rf /"}}, hx)
