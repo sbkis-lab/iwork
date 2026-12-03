@@ -19,7 +19,7 @@
     <td>{{if .ProjectID}}<a href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}</td>
     <td>{{if .TaskID}}<a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{end}}</td>
     <td class="muted small" title="{{.UpdatedAt}}">{{ago .UpdatedAt}}</td>
-    <td class="small">{{if .ByAgent}}{{if .ByURL}}<a href="{{.ByURL}}">{{.By}}</a>{{else}}{{.By}}{{end}} <span class="muted">{{.ByRole}}</span>{{else}}<span class="muted">you</span>{{end}}</td>
+    <td class="small">{{if .ByAgent}}{{if .ByURL}}<a href="{{.ByURL}}">{{.By}}</a>{{else}}{{.By}}{{end}} <span class="muted">{{.ByRole}}</span>{{else}}<span class="muted" title="No session was recorded: written from the panel or a terminal, or brought over from the files of the iwork before the server">you or imported</span>{{end}}</td>
     <td class="muted small">{{bytes .Size}}</td>
   </tr>{{end}}</tbody>
 </table>

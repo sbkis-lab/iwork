@@ -139,7 +139,7 @@ func TestDocListAPIAndPage(t *testing.T) {
 
 	_, out := c.do("GET", "/api/docs?scope=everything", nil, nil)
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) != 4 || field(lines[0], 4) != "notes/plan.md" || field(lines[0], 5) != "you" || field(lines[0], 2) != "billing" {
+	if len(lines) != 4 || field(lines[0], 4) != "notes/plan.md" || field(lines[0], 5) != "you-or-imported" || field(lines[0], 2) != "billing" {
 		t.Fatalf("everything, newest first: %q", out)
 	}
 	if l := lines[3]; field(l, 3) != "feat-x" || field(l, 5) != "task:feat-x" || field(l, 1) != "brief" {

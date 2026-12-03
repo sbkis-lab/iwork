@@ -1104,7 +1104,7 @@ func (s *Server) listAllDocs(w http.ResponseWriter, r *http.Request) {
 	}
 	var b strings.Builder
 	for _, e := range es {
-		who := "you"
+		who := "you-or-imported"
 		if e.ByAgent() {
 			who = e.ByRole + ":" + e.By
 		}
