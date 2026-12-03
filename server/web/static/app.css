@@ -701,6 +701,9 @@ ul.ib { list-style: none; margin: 0; padding: 0; }
 .meta .ck-pending::before { color: var(--wait); }
 .meta .ck:has(+ .ckf)::after { content: ":"; margin: 0 5px 0 0; }
 .meta .yr, .meta .badge.working, .meta .badge.back { color: var(--text); }
+/* A merged PR keeps its purple tag in the quiet line: it is how one is told
+   apart from an open one at a glance. */
+.meta .badge.pr-merged { padding: 0 6px; border-radius: 8px; background: color-mix(in srgb, var(--check) 15%, transparent); color: var(--check); font-size: 11px; line-height: 16px; }
 .meta .prmerged b { color: var(--text); font-weight: 600; }
 .meta .pr-in { display: inline; }
 .meta .why { display: inline; margin-right: 10px; padding: 0 7px; border-radius: 9px; font-size: 11px; font-weight: 600; line-height: 17px; background: color-mix(in srgb, currentColor 14%, transparent); }
