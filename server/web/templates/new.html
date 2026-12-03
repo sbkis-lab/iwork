@@ -8,7 +8,9 @@
 {{with .Assigned}}<p class="ok">{{len $.Todos}} todo{{if ne (len $.Todos) 1}}s{{end}} assigned to <a href="/t/{{.ID}}">{{.Name}}</a>.</p>{{end}}
 {{with .AssignError}}<p class="error">Todos not assigned: {{.}}</p>{{end}}
 {{if .Output}}<pre class="text">{{.Output}}</pre>{{end}}
+{{with .Action}}<p class="note">Proposed by the assistant. <a href="/?a={{.ThreadID}}#act-{{.ID}}">Back to the conversation</a></p>{{end}}
 <form method="post" action="/new" class="stack">
+  {{with .Action}}<input type="hidden" name="action" value="{{.ID}}">{{end}}
   <label>Project
     <select name="project"><option value="">none</option>{{range .Projects}}<option{{if eq2 .Name $.Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select>
   </label>
@@ -25,7 +27,7 @@
         <label class="choice"><input type="checkbox" name="repo" value="{{.}}"{{if index $.Chosen .}} checked{{end}}> {{.}}</label>{{end}}
       </div>
     </div>
-    <label class="small">Not listed? <input name="repos" placeholder="repo or @group, by name"></label>
+    <label class="small">Not listed? <input name="repos" placeholder="repo or @group, by name" value="{{.ExtraRepos}}"></label>
     {{else}}
     <input name="repos" required placeholder="rent-api rent-frontend-v2 or @group" value="{{with .Req}}{{range .Repos}}{{.}} {{end}}{{end}}">
     {{end}}

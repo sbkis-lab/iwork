@@ -482,6 +482,10 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("GET /next", s.uiNext)
 	m.HandleFunc("GET /prs", s.uiPRs)
 	m.HandleFunc("GET /api/switch", s.apiSwitch)
+	m.HandleFunc("POST /assistant", s.uiAssistantSend)
+	m.HandleFunc("GET /assistant/{id}", s.uiAssistantConv)
+	m.HandleFunc("POST /assistant/{id}/stop", s.uiAssistantStop)
+	m.HandleFunc("POST /assistant/actions/{id}/{action}", s.uiAssistantAction)
 }
 
 func (s *Server) uiTools(w http.ResponseWriter, r *http.Request) {
@@ -640,7 +644,8 @@ func (s *Server) uiOverview(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "overview", pageData{"Title": "Now", "board": b, "Inbox": s.inbox(ctx, b, waiting), "Waiting": waiting, "Working": working, "Idle": idle,
 		"Active": cards, "ActiveSpan": span, "ActiveMore": more, "Decisions": decisions, "Todos": todos, "Activity": activity,
 		"Revised": s.revisedEntries(ctx, 12), "Tab": tab, "Decide": b.Decide, "Ready": b.Ready, "Attention": b.Attention,
-		"AllTools": b.Tools, "NeedTools": b.NeedTools, "Queue": queueGroups(b.Queue), "QueueCount": len(b.Queue), "QueueProjects": b.All, "Poll": "60s"})
+		"AllTools": b.Tools, "NeedTools": b.NeedTools, "Queue": queueGroups(b.Queue), "QueueCount": len(b.Queue), "QueueProjects": b.All, "Poll": "60s",
+		"Assistant": s.assistantView(ctx, r.URL.Query().Get("a"))})
 }
 
 // decideTodos are the open decide todos, a project's or every one, that are
@@ -1496,6 +1501,13 @@ func (s *Server) uiSaveTemplate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) uiNew(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	data := pageData{"Selected": r.URL.Query().Get("project")}
+	var chosen []string
+	if id, err := strconv.ParseInt(r.URL.Query().Get("action"), 10, 64); err == nil {
+		if a, err := s.store.Action(ctx, id); err == nil && a.Task != nil {
+			data["Req"], data["Selected"], data["Action"] = a.Task.request(), a.Task.Project, a
+			chosen = a.Task.Repos
+		}
+	}
 	if todos := s.chosenTodos(ctx, r.URL.Query()["todo"]); len(todos) > 0 {
 		data["Todos"] = todos
 		data["Req"] = SpawnRequest{Brief: todoBrief(todos)}
@@ -1509,7 +1521,7 @@ func (s *Server) uiNew(w http.ResponseWriter, r *http.Request) {
 			data["Selected"] = shared
 		}
 	}
-	s.render(w, r, "new", s.newTaskPage(ctx, data, nil))
+	s.render(w, r, "new", s.newTaskPage(ctx, data, chosen))
 }
 
 // chosenTodos are the open todos picked in a queue, by row id.
@@ -1562,6 +1574,24 @@ func (s *Server) newTaskPage(ctx context.Context, data pageData, chosen []string
 		picked[c] = true
 	}
 	data["Chosen"] = picked
+	// What the choices do not list (a proposal's repos, a typed one) goes in
+	// the free-text field, so nothing chosen is lost.
+	offered := map[string]bool{}
+	for _, r := range data["Repos"].([]string) {
+		offered[r] = true
+	}
+	if gs, ok := data["Groups"].([]RepoGroup); ok {
+		for _, g := range gs {
+			offered["@"+g.Name] = true
+		}
+	}
+	var extra []string
+	for _, c := range chosen {
+		if !offered[c] {
+			extra = append(extra, c)
+		}
+	}
+	data["ExtraRepos"] = strings.Join(extra, " ")
 	return data
 }
 
@@ -1616,12 +1646,24 @@ func (s *Server) uiSpawn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	todos := s.chosenTodos(ctx, r.Form["todo"])
+	var action *AssistantAction
+	if id, err := strconv.ParseInt(r.FormValue("action"), 10, 64); err == nil {
+		if a, err := s.store.Action(ctx, id); err == nil {
+			action = &a
+		}
+	}
 	out, err := s.Spawn(ctx, req)
 	data := pageData{"Selected": req.Project, "Req": req, "Output": out, "Todos": todos}
+	if action != nil {
+		data["Action"] = *action
+	}
 	if err != nil {
 		data["Error"] = err.Error()
 	} else {
 		data["Done"] = true
+		if action != nil {
+			_ = s.store.DecideAction(ctx, action.ID, "started", clipResult(out))
+		}
 		if len(todos) > 0 {
 			data["Assigned"], data["AssignError"] = s.assignToSpawned(ctx, req.Branch, todos)
 		}

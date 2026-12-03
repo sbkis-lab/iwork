@@ -106,6 +106,7 @@
 
   document.addEventListener("htmx:afterSettle", function (e) {
     var t = e.detail.elt;
+    syncAsk();
     if (keepY !== null && t.id === "main") {
       if (window.scrollY !== keepY) window.scrollTo(0, keepY);
       keepY = null;
@@ -124,9 +125,54 @@
     markLong(document);
     pinTiles(document);
     applyNav(document);
+    syncAsk();
     if (document.querySelector(".fullbody")) window.scrollTo(0, document.body.scrollHeight);
   });
 
+
+  // The assistant on Now: Enter sends, Shift+Enter is a new line, and the box
+  // is off while a turn runs.
+  var askBusy = false;
+  function syncAsk() {
+    var q = document.getElementById("as-q");
+    var conv = document.getElementById("as-conv");
+    if (!q) return;
+    var busy = !!(conv && conv.dataset.running);
+    if (busy !== askBusy || q.disabled !== busy) {
+      q.disabled = busy || q.hasAttribute("data-off");
+      if (askBusy && !busy) q.focus();
+    }
+    askBusy = busy;
+  }
+  document.addEventListener("keydown", function (e) {
+    var q = e.target;
+    if (q.id !== "as-q" || e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    if (q.value.trim() && q.form.requestSubmit) q.form.requestSubmit();
+  });
+  document.addEventListener("submit", function (e) {
+    if (e.target.id !== "as-form") return;
+    var s = e.submitter;
+    if (s && s.getAttribute("formaction")) return;
+    var q = document.getElementById("as-q");
+    if (!q.value.trim()) {
+      e.preventDefault();
+      return;
+    }
+    setTimeout(function () { q.readOnly = true; if (s) s.disabled = true; }, 0);
+  });
+  function ask(text) {
+    var f = document.createElement("form");
+    f.method = "post";
+    f.action = "/assistant";
+    var i = document.createElement("input");
+    i.type = "hidden";
+    i.name = "prompt";
+    i.value = text;
+    f.appendChild(i);
+    document.body.appendChild(f);
+    f.submit();
+  }
 
   // Links to other sites (GitHub, previews) open beside the panel, not in place
   // of it; this covers the ones inside rendered markdown too.
@@ -414,7 +460,7 @@
 
   // Popups close when the reader clicks elsewhere.
   document.addEventListener("click", function (e) {
-    document.querySelectorAll("details.sibmenu[open], details.np[open]").forEach(function (d) {
+    document.querySelectorAll("details.sibmenu[open], details.np[open], details.as-threads[open]").forEach(function (d) {
       if (!d.contains(e.target)) d.open = false;
     });
     var side = document.getElementById("side");
@@ -496,7 +542,10 @@
       .then(function (d) {
         if (seq !== swSeq) return;
         swItems = d.items || [];
-        if (q) swItems.push({ kind: "search", label: "Search everything for “" + q + "”", url: "/search?q=" + encodeURIComponent(q) });
+        if (q) {
+          swItems.push({ kind: "search", label: "Search everything for “" + q + "”", url: "/search?q=" + encodeURIComponent(q) });
+          swItems.unshift({ kind: "ask", label: "Ask iwork: " + q, ask: q });
+        }
         swAt = 0;
         swRender();
       })
@@ -524,6 +573,7 @@
       li.setAttribute("role", "option");
       li.setAttribute("aria-selected", i === swAt ? "true" : "false");
       if (it.kind === "project" || it.kind === "task") li.appendChild(el("span", "dot d-" + (it.state || "none")));
+      if (it.kind === "ask") li.classList.add("sw-ask");
       li.appendChild(el("span", "l", it.label));
       if (it.needs) li.appendChild(el("span", "nb", String(it.needs)));
       if (it.sub) li.appendChild(el("span", "s", it.sub));
@@ -539,7 +589,8 @@
     var it = swItems[i];
     if (!it) return;
     swClose();
-    if (it.external) window.open(it.url, "_blank", "noopener");
+    if (it.ask) ask(it.ask);
+    else if (it.external) window.open(it.url, "_blank", "noopener");
     else location.href = it.url;
   }
   if (sw) {

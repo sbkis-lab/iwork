@@ -3,7 +3,7 @@ set -euo pipefail
 
 SELF_PATH="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/$(basename "${BASH_SOURCE[0]:-$0}")"
 IWORK_CONFIG_FILE="${IWORK_CONFIG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/iwork/config}"
-IWORK_CONFIG_VARS=(IWORK_REPO_DIR IWORK_TASKS_DIR IWORK_PROJECTS_DIR IWORK_TMUX_SESSION IWORK_PROJECTS_TMUX_SESSION IWORK_REPOS_TMUX_SESSION IWORK_EDITOR IWORK_NO_TMUX IWORK_NO_CONTEXT IWORK_DETACH IWORK_BIG IWORK_ASSUME_YES IWORK_PROJECT IWORK_SHOW_LOG_LINES IWORK_SESSION_MARKERS IWORK_UPDATE_CLAUDE IWORK_UPDATE_CODEX IWORK_RESUME_CLAUDE IWORK_RESUME_CODEX IWORK_AGENT IWORK_AGENT_ARGS_CLAUDE IWORK_AGENT_ARGS_CODEX IWORK_MASTER_REMOTE_CONTROL IWORK_SERVER_URL IWORK_SERVER_TOKEN IWORK_SERVER_DB IWORK_SERVER_BIN IWORK_SERVER_AUTOSTART IWORK_PR_SYNC IWORK_PR_SYNC_INTERVAL IWORK_PR_SYNC_DAYS IWORK_GH IWORK_CONTEXT_WINDOWS IWORK_CODEX_DIR)
+IWORK_CONFIG_VARS=(IWORK_REPO_DIR IWORK_TASKS_DIR IWORK_PROJECTS_DIR IWORK_TMUX_SESSION IWORK_PROJECTS_TMUX_SESSION IWORK_REPOS_TMUX_SESSION IWORK_EDITOR IWORK_NO_TMUX IWORK_NO_CONTEXT IWORK_DETACH IWORK_BIG IWORK_ASSUME_YES IWORK_PROJECT IWORK_SHOW_LOG_LINES IWORK_SESSION_MARKERS IWORK_UPDATE_CLAUDE IWORK_UPDATE_CODEX IWORK_RESUME_CLAUDE IWORK_RESUME_CODEX IWORK_AGENT IWORK_AGENT_ARGS_CLAUDE IWORK_AGENT_ARGS_CODEX IWORK_MASTER_REMOTE_CONTROL IWORK_SERVER_URL IWORK_SERVER_TOKEN IWORK_SERVER_DB IWORK_SERVER_BIN IWORK_SERVER_AUTOSTART IWORK_PR_SYNC IWORK_PR_SYNC_INTERVAL IWORK_PR_SYNC_DAYS IWORK_GH IWORK_CONTEXT_WINDOWS IWORK_CODEX_DIR IWORK_CLAUDE IWORK_ASSISTANT_MODEL IWORK_ASSISTANT_TOOLS)
 
 # Names that arrived from the environment rather than the config file, filled
 # in by load_config and read only by 'iwork config'.
@@ -179,6 +179,9 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork task [show [<task>] | list]
        iwork whoami
        iwork guide
+       iwork propose task --branch <branch> -r <repo|@group> ... [-p <project>]
+                     [--from <task|branch>] -m "<first prompt>" [--brief-file <file>]
+       iwork propose project <project> [--goal "<one line>"]
 
        iwork server [build | start | stop | restart | status | url | install | rename]
        iwork migrate [--dry-run] [-p <project>]...
@@ -7395,12 +7398,32 @@ HOOK_PROJECT_ID=""
 HOOK_ROLE=""
 HOOK_DIR=""
 
+# The folder iworkd runs the assistant on Now in, by its marker.
+assistant_dir_from_cwd() {
+  local dir="$PWD"
+
+  while [[ -n "$dir" && "$dir" != "/" ]]; do
+    if [[ -f "$dir/.iwork/assistant" ]]; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+    dir="${dir%/*}"
+  done
+  return 1
+}
+
 # Who the session is for, from the marker where it runs: a task folder is a
-# task agent, a project workspace is the master.
+# task agent, a project workspace is the master, the assistant's folder the
+# assistant on Now, which belongs to no task or project.
 hook_identify() {
   local dir=""
 
   HOOK_TASK="" HOOK_TASK_ID="" HOOK_PROJECT="" HOOK_PROJECT_ID="" HOOK_ROLE="" HOOK_DIR=""
+  if dir="$(assistant_dir_from_cwd)"; then
+    HOOK_DIR="$dir"
+    HOOK_ROLE="assistant"
+    return 0
+  fi
   if dir="$(task_dir_from_cwd 2>/dev/null)" && [[ -f "$dir/.iwork/task" ]]; then
     HOOK_DIR="$dir"
     HOOK_ROLE="task"
@@ -7446,6 +7469,7 @@ hook_session_start() {
 
   if [[ -n "$HOOK_SESSION_ID" ]]; then
     if ! hook_register_session; then
+      [[ "$HOOK_ROLE" != "assistant" ]] || return 0
       # A 404 is a marker from another server or a database since replaced.
       if [[ "$SERVER_STATUS" == "404" ]]; then
         who="task '$HOOK_TASK'"
@@ -7460,6 +7484,8 @@ hook_session_start() {
       return 0
     fi
   fi
+  # iworkd hands the assistant its instructions with every turn.
+  [[ "$HOOK_ROLE" != "assistant" ]] || return 0
 
   server_request GET "/api/render/$template?$(hook_scope_query)" || return 0
   printf '%s\n' "$SERVER_BODY"
@@ -7486,6 +7512,7 @@ hook_session_end() {
 # moment a reminder to write it down is unambiguously worth its noise.
 hook_pre_compact() {
   hook_identify || return 0
+  [[ "$HOOK_ROLE" != "assistant" ]] || return 0
 
   if [[ "$HOOK_ROLE" == "master" ]]; then
     echo "iwork: this context (master of project '$HOOK_PROJECT') is about to be compacted."
@@ -7534,8 +7561,11 @@ codex_rollout_path() {
 # The working/waiting state iwork already shows on tmux windows, reported to the
 # server as well, so the panel shows it on every machine.
 hook_register_session() {
+  local scope=""
+
+  [[ "$HOOK_ROLE" == "assistant" ]] || scope="$(hook_scope_query)"
   server_post /api/sessions "id=$HOOK_SESSION_ID" "agent=$HOOK_AGENT" "role=$HOOK_ROLE" \
-    "$(hook_scope_query)" "pid=$(hook_agent_pid)" "pane=${TMUX_PANE:-}" "transcript=$HOOK_TRANSCRIPT"
+    ${scope:+"$scope"} "pid=$(hook_agent_pid)" "pane=${TMUX_PANE:-}" "transcript=$HOOK_TRANSCRIPT"
 }
 
 hook_agent_state() {
@@ -7633,6 +7663,7 @@ hook_post_tool_use() {
 
   # Every tool call outside iwork's folders ends here, before any python3.
   hook_identify || return 0
+  [[ "$HOOK_ROLE" != "assistant" ]] || return 0
   what="$(printf '%s' "$input" | hook_tool_payload 2>/dev/null || true)"
   [[ -n "$what" ]] || return 0
 
@@ -9144,6 +9175,10 @@ d = json.load(sys.stdin)
 s = d.get("server") or {}
 print("server:  %s (id %s), iwork %s, schema v%s" % (s.get("name"), s.get("id"), d.get("version"), d.get("schema_version")))
 ' 2>/dev/null || printf '%s\n' "$SERVER_BODY"
+  if assistant_dir_from_cwd >/dev/null; then
+    echo "role:    the assistant on the panel's Now page, in no task or project"
+    return 0
+  fi
   if resolve_scope "" 2>/dev/null; then
     [[ -z "$RESOLVED_TASK_ID" ]] || echo "task:    $RESOLVED_TASK (id $RESOLVED_TASK_ID)"
     [[ -z "$RESOLVED_PROJECT_ID" ]] || echo "project: $RESOLVED_PROJECT (id $RESOLVED_PROJECT_ID)"
@@ -9154,6 +9189,82 @@ print("server:  %s (id %s), iwork %s, schema v%s" % (s.get("name"), s.get("id"),
 cmd_guide() {
   require_config
   server_request GET /api/templates/agent-guide || die_server
+  printf '%s\n' "$SERVER_BODY"
+}
+
+propose_usage() {
+  cat <<'EOF'
+usage: iwork propose task --branch <branch> -r <repo|@group> ... [-p <project>]
+                          [--from <task|branch>] -m "<first prompt>" [--brief-file <file>]
+       iwork propose project <project> [--goal "<one line>"]
+
+For the assistant on the panel's Now page: stores the task or project as a
+card in its conversation. Nothing starts until the operator presses Start.
+EOF
+}
+
+# The assistant's one way to start work: a proposal the operator starts from
+# the panel. It names its conversation through IWORK_ASSISTANT_THREAD, which
+# iworkd sets for the Claude Code it runs.
+cmd_propose() {
+  local kind="${1:-}"
+  local branch=""
+  local project=""
+  local from=""
+  local message=""
+  local brief_file=""
+  local name=""
+  local goal=""
+  local repos=()
+  local form=()
+
+  shift || true
+  case "$kind" in
+    task|project) ;;
+    ""|-h|--help) propose_usage; return 0 ;;
+    *) die "iwork propose takes task or project, not '$kind' (run 'iwork propose -h')" ;;
+  esac
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -b|--branch) [[ $# -ge 2 ]] || die "expected a branch after $1"; branch="$2"; shift 2 ;;
+      -r|--repos)
+        shift
+        while [[ $# -gt 0 && "$1" != -* ]]; do
+          repos+=("$1")
+          shift
+        done
+        ;;
+      -p|--project) [[ $# -ge 2 ]] || die "expected a project name after $1"; project="$2"; validate_project_name "$project"; shift 2 ;;
+      --from) [[ $# -ge 2 ]] || die "expected a task or branch after $1"; from="$2"; shift 2 ;;
+      -m|--message) [[ $# -ge 2 ]] || die "expected a prompt after $1"; message="$2"; shift 2 ;;
+      --brief-file) [[ $# -ge 2 ]] || die "expected a file after $1"; brief_file="$2"; shift 2 ;;
+      --goal) [[ $# -ge 2 ]] || die "expected a goal after $1"; goal="$2"; shift 2 ;;
+      -h|--help) propose_usage; return 0 ;;
+      -*) die "unknown option '$1' (run 'iwork propose -h')" ;;
+      *)
+        [[ "$kind" == "project" && -z "$name" ]] || die "unexpected '$1' (run 'iwork propose -h')"
+        name="$1"
+        shift
+        ;;
+    esac
+  done
+  [[ -n "${IWORK_ASSISTANT_THREAD:-}" ]] ||
+    die "only the assistant on the panel's Now page proposes work; to start a task yourself, run 'iwork <branch> -r <repos>'"
+
+  form=("thread=$IWORK_ASSISTANT_THREAD" "kind=$kind")
+  if [[ "$kind" == "task" ]]; then
+    [[ -n "$branch" ]] || die "name the branch: --branch <prefix/slug>"
+    validate_branch "$branch"
+    (( ${#repos[@]} > 0 )) || die "name the repos: -r <repo|@group> ..."
+    [[ -z "$brief_file" || -f "$brief_file" ]] || die "no such file: $brief_file"
+    form+=("branch=$branch" "repos=${repos[*]}" "project=$project" "from=$from" "message=$message")
+    [[ -z "$brief_file" ]] || form+=("brief@$brief_file")
+  else
+    [[ -n "$name" ]] || die "name the project: iwork propose project <name>"
+    validate_project_name "$name"
+    form+=("name=$name" "goal=$goal")
+  fi
+  server_post /api/assistant/actions "${form[@]}" || die_server "could not propose it"
   printf '%s\n' "$SERVER_BODY"
 }
 
@@ -9189,6 +9300,7 @@ cmd_template() {
       echo "  task-context, project-context: the CLAUDE.md / AGENTS.md iwork writes"
       echo "  task-session, master-session:  what a session is told as it starts"
       echo "  agent-guide:                   what 'iwork guide' prints"
+      echo "  assistant:                     what the assistant on the panel's Now page is told"
       ;;
     *) die "unknown 'iwork template' subcommand: $sub" ;;
   esac
@@ -9207,6 +9319,9 @@ SERVER_EXTRA_ARGS=()
 [[ "$IWORK_GH" == "gh" ]] || SERVER_EXTRA_ARGS+=(--gh "$IWORK_GH")
 [[ -z "${IWORK_CONTEXT_WINDOWS:-}" ]] || SERVER_EXTRA_ARGS+=(--context-windows "$IWORK_CONTEXT_WINDOWS")
 [[ -z "${IWORK_CODEX_DIR:-}" ]] || SERVER_EXTRA_ARGS+=(--codex-dir "$IWORK_CODEX_DIR")
+[[ -z "${IWORK_CLAUDE:-}" ]] || SERVER_EXTRA_ARGS+=(--claude "$IWORK_CLAUDE")
+[[ -z "${IWORK_ASSISTANT_MODEL:-}" ]] || SERVER_EXTRA_ARGS+=(--assistant-model "$IWORK_ASSISTANT_MODEL")
+[[ -z "${IWORK_ASSISTANT_TOOLS:-}" ]] || SERVER_EXTRA_ARGS+=(--assistant-tools "$IWORK_ASSISTANT_TOOLS")
 
 # Starts this machine's server in the background and waits for it to answer.
 # A schema upgrade (backup, then migrations) runs before it listens, so on a
@@ -9530,7 +9645,8 @@ Settings (iwork config set ...): IWORK_SERVER_URL, IWORK_SERVER_TOKEN,
 IWORK_SERVER_DB, IWORK_SERVER_BIN, IWORK_SERVER_AUTOSTART; and the PR sync,
 which the server runs as whoever 'gh' is logged in as here: IWORK_PR_SYNC,
 IWORK_PR_SYNC_INTERVAL, IWORK_PR_SYNC_DAYS, IWORK_GH. 'iwork pr sync' shows how
-it is going. Moving project files from an older iwork in: 'iwork migrate'
+it is going. The assistant on the panel's Now page runs Claude Code:
+IWORK_CLAUDE, IWORK_ASSISTANT_MODEL, IWORK_ASSISTANT_TOOLS (docs/server.md). Moving project files from an older iwork in: 'iwork migrate'
 (docs/migrate.md).
 EOF
 }
@@ -10202,6 +10318,7 @@ if [[ "${2:-}" != "-r" ]]; then
     todos) shift; cmd_todos "$@"; exit 0 ;;
     pr) shift; cmd_pr "$@"; exit 0 ;;
     gate) shift; cmd_gate "$@"; exit 0 ;;
+    propose) shift; cmd_propose "$@"; exit $? ;;
   esac
 fi
 

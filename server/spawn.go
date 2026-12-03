@@ -32,22 +32,8 @@ func (s *Server) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	if !s.config.AllowSpawn || s.config.IworkBin == "" {
 		return "", errors.New("starting tasks is off on this server (iworkd serve --allow-spawn --iwork <path>)")
 	}
-	if !branchRe.MatchString(req.Branch) || strings.Contains(req.Branch, "..") {
-		return "", errors.New("invalid branch name")
-	}
-	if len(req.Repos) == 0 {
-		return "", errors.New("name at least one repo")
-	}
-	for _, r := range req.Repos {
-		if !repoRe.MatchString(r) {
-			return "", errors.New("invalid repo name: " + r)
-		}
-	}
-	if req.From != "" && (!branchRe.MatchString(req.From) || strings.Contains(req.From, "..")) {
-		return "", errors.New("invalid base")
-	}
-	if req.Project != "" && !ValidName(req.Project) {
-		return "", errors.New("invalid project")
+	if err := req.validate(); err != nil {
+		return "", err
 	}
 	args := []string{"--detach"}
 	if req.Message != "" {
@@ -98,6 +84,49 @@ func (s *Server) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	}
 	_ = s.store.RecordToolRun(ctx, run)
 	return string(out), err
+}
+
+func (r SpawnRequest) validate() error {
+	if !branchRe.MatchString(r.Branch) || strings.Contains(r.Branch, "..") {
+		return errors.New("invalid branch name")
+	}
+	if len(r.Repos) == 0 {
+		return errors.New("name at least one repo")
+	}
+	for _, repo := range r.Repos {
+		if !repoRe.MatchString(repo) {
+			return errors.New("invalid repo name: " + repo)
+		}
+	}
+	if r.From != "" && (!branchRe.MatchString(r.From) || strings.Contains(r.From, "..")) {
+		return errors.New("invalid base")
+	}
+	if r.Project != "" && !ValidName(r.Project) {
+		return errors.New("invalid project")
+	}
+	return nil
+}
+
+// command is the iwork command line that starts the task by hand, for a
+// server that may not start it itself.
+func (r SpawnRequest) command() string {
+	parts := []string{"iwork", "--detach"}
+	if r.Message != "" {
+		parts = append(parts, "-m", shellQuote(r.Message))
+	}
+	if strings.TrimSpace(r.Brief) != "" {
+		parts = append(parts, "--brief", "<brief-file>")
+	}
+	parts = append(parts, r.Branch)
+	if r.From != "" {
+		parts = append(parts, "--from", r.From)
+	}
+	parts = append(parts, "-r")
+	parts = append(parts, r.Repos...)
+	if r.Project != "" {
+		parts = append(parts, "-p", r.Project)
+	}
+	return strings.Join(parts, " ")
 }
 
 func lastLine(s string) string {

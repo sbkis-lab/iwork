@@ -1,0 +1,582 @@
+package main
+
+import (
+	"context"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// stubClaude stands in for Claude Code: it records its argv, environment and
+// stdin, writes a transcript where Claude Code would, and answers in
+// stream-json. The prompt picks the scenario: "propose" calls the API as
+// 'iwork propose' does, "sleep" hangs with a child, "fail" fails as a
+// logged-out Claude Code does.
+const stubClaude = `#!/bin/sh
+d="$STUB_DIR"
+{ for a in "$@"; do printf '%s\0' "$a"; done; printf -- '--end--\0'; } >> "$d/argv"
+env | grep '^IWORK_' | sort > "$d/env"
+prompt="$(cat)"
+printf '%s\n' "$prompt" >> "$d/stdin"
+sid=""; prev=""
+for a in "$@"; do case "$prev" in --session-id|--resume) sid="$a" ;; esac; prev="$a"; done
+tdir="$FAKE_CLAUDE_DIR/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"
+mkdir -p "$tdir"
+ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+printf '{"type":"user","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' "$(ts)" "$prompt" >> "$tdir/$sid.jsonl"
+case "$prompt" in
+*propose*)
+  printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"iwork propose task --branch investigate/boom -r api"}}]}}\n'
+  curl -sS -X POST --data-urlencode "thread=$IWORK_ASSISTANT_THREAD" -d kind=task -d branch=investigate/boom -d repos=api \
+    --data-urlencode "message=Investigate boom" "$IWORK_SERVER_URL/api/assistant/actions" > "$d/propose.out" 2>&1
+  sleep 1
+  ;;
+*sleep*)
+  printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Looking into it"}}}\n'
+  sleep 30 &
+  echo $! > "$d/child"
+  wait
+  exit 0
+  ;;
+*fail*)
+  printf '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login"}\n'
+  exit 1
+  ;;
+esac
+printf '{"type":"assistant","timestamp":"%s","message":{"content":[{"type":"text","text":"Answer to %s"}]}}\n' "$(ts)" "$prompt" | tee -a "$tdir/$sid.jsonl"
+printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s"}\n' "$sid"
+`
+
+const stubIwork = `#!/bin/sh
+if [ "$1" = --complete-repos ]; then printf 'api\nweb\n@stack\n'; exit 0; fi
+printf '%s\n' "$@" > "$STUB_DIR/spawn"
+echo "Started investigate-boom"
+`
+
+type assistantRig struct {
+	s     *Server
+	store *Store
+	c     client
+	dir   string
+}
+
+func newAssistantRig(t *testing.T, spawn bool, limit time.Duration) assistantRig {
+	t.Helper()
+	dir := t.TempDir()
+	claudeDir := filepath.Join(dir, "claude-projects")
+	writeFiles(t, dir, map[string]string{"bin/claude": stubClaude, "bin/iwork": stubIwork})
+	for _, f := range []string{"bin/claude", "bin/iwork"} {
+		if err := os.Chmod(filepath.Join(dir, f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("STUB_DIR", dir)
+	t.Setenv("FAKE_CLAUDE_DIR", claudeDir)
+	store := newStore(t)
+	work := filepath.Join(dir, "assistant")
+	if err := prepareAssistantDir(work, store.Self); err != nil {
+		t.Fatal(err)
+	}
+	cfg := ServeConfig{ClaudeDir: claudeDir, IworkBin: filepath.Join(dir, "bin", "iwork"), AllowSpawn: spawn,
+		Assistant: AssistantConfig{Claude: filepath.Join(dir, "bin", "claude"), Dir: work, Allow: assistantTools(""), TurnLimit: limit, Guard: "/usr/local/bin/iworkd"}}
+	s := NewServer(store, cfg)
+	srv := httptest.NewServer(s)
+	s.assistant.cfg.ServerURL = srv.URL
+	t.Cleanup(func() {
+		s.assistant.Shutdown(5 * time.Second)
+		srv.Close()
+	})
+	return assistantRig{s: s, store: store, c: client{t: t, base: srv.URL}, dir: dir}
+}
+
+func (r assistantRig) send(thread, prompt string) string {
+	r.c.t.Helper()
+	th, err := r.s.assistant.Send(context.Background(), thread, prompt)
+	if err != nil {
+		r.c.t.Fatalf("send %q: %v", prompt, err)
+	}
+	return th.ID
+}
+
+func (r assistantRig) wait(thread string) {
+	r.c.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for r.s.assistant.running(thread) {
+		if time.Now().After(deadline) {
+			r.c.t.Fatal("the turn did not end")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func (r assistantRig) read(name string) string {
+	b, _ := os.ReadFile(filepath.Join(r.dir, name))
+	return string(b)
+}
+
+// argvs are the stub's invocations, each its argv.
+func (r assistantRig) argvs() [][]string {
+	var out [][]string
+	var cur []string
+	for _, a := range strings.Split(strings.TrimSuffix(r.read("argv"), "\x00"), "\x00") {
+		if a == "--end--" {
+			out = append(out, cur)
+			cur = nil
+		} else {
+			cur = append(cur, a)
+		}
+	}
+	return out
+}
+
+func flagValue(argv []string, flag string) string {
+	for i, a := range argv {
+		if a == flag && i+1 < len(argv) {
+			return argv[i+1]
+		}
+	}
+	return ""
+}
+
+// flagList is a variadic flag's values: up to the next flag.
+func flagList(argv []string, flag string) []string {
+	for i, a := range argv {
+		if a == flag {
+			var out []string
+			for _, v := range argv[i+1:] {
+				if strings.HasPrefix(v, "--") {
+					break
+				}
+				out = append(out, v)
+			}
+			return out
+		}
+	}
+	return nil
+}
+
+func has(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAssistantTurnRunsClaudeHeadlessAndResumes(t *testing.T) {
+	r := newAssistantRig(t, true, time.Minute)
+	ctx := context.Background()
+	id := r.send("", "what did we decide about the export?")
+	r.wait(id)
+	id2 := r.send(id, "and which task was it?")
+	r.wait(id2)
+	if id2 != id {
+		t.Fatalf("a reply stays in its thread: %s != %s", id2, id)
+	}
+	runs := r.argvs()
+	if len(runs) != 2 {
+		t.Fatalf("two turns, two runs: %d", len(runs))
+	}
+	first, second := runs[0], runs[1]
+	for flag, want := range map[string]string{"--output-format": "stream-json", "--model": "sonnet", "--permission-mode": "dontAsk",
+		"--permission-prompts": "none", "--tools": "Bash,Read,Grep,Glob,WebFetch,ToolSearch"} {
+		if got := flagValue(first, flag); got != want {
+			t.Errorf("%s %q, want %q", flag, got, want)
+		}
+	}
+	for _, f := range []string{"-p", "--verbose", "--include-partial-messages"} {
+		if !has(first, f) {
+			t.Errorf("no %s in %q", f, first)
+		}
+	}
+	allow, deny := flagList(first, "--allowedTools"), flagList(first, "--disallowedTools")
+	for _, want := range []string{"Bash(iwork search:*)", "Bash(iwork propose:*)", "Bash(iwork todo --fix:*)", "Bash(iwork decided:*)", "Read", "WebFetch", "mcp__sentry", "mcp__claude_ai_Linear"} {
+		if !has(allow, want) {
+			t.Errorf("allowed: no %s in %q", want, allow)
+		}
+	}
+	for _, bad := range []string{"Bash", "Bash(iwork rm:*)", "Write", "Edit", "mcp__sentry__get_*"} {
+		if has(allow, bad) {
+			t.Errorf("allowed: %s should not be in %q", bad, allow)
+		}
+	}
+	for _, want := range []string{"Bash(iwork rm:*)", "Bash(iwork cull:*)", "Bash(iwork server:*)", "Bash(iwork config:*)", "Write", "Edit"} {
+		if !has(deny, want) {
+			t.Errorf("denied: no %s in %q", want, deny)
+		}
+	}
+	settings := flagValue(first, "--settings")
+	if !strings.Contains(settings, "PreToolUse") || !strings.Contains(settings, "'/usr/local/bin/iworkd' assistant-guard") {
+		t.Errorf("the guard hook: %s", settings)
+	}
+	if system := flagValue(first, "--append-system-prompt"); !strings.Contains(system, "api, web") || !strings.Contains(system, "iwork propose task") {
+		t.Errorf("the system prompt names the repos and the verbs: %s", system)
+	}
+	for _, a := range first {
+		if strings.Contains(a, "what did we decide") {
+			t.Errorf("the prompt goes on stdin, not argv: %q", a)
+		}
+	}
+	sid := flagValue(first, "--session-id")
+	if sid == "" || has(first, "--resume") {
+		t.Fatalf("a first turn names a new session: %q", first)
+	}
+	if got := flagValue(second, "--resume"); got != sid || has(second, "--session-id") {
+		t.Fatalf("the second turn resumes %s: %q", sid, second)
+	}
+	th, _ := r.store.Thread(ctx, id)
+	if th.ClaudeSessionID != sid || th.Title != "what did we decide about the export?" {
+		t.Fatalf("thread: %+v", th)
+	}
+	if stdin := r.read("stdin"); !strings.Contains(stdin, "what did we decide about the export?\nand which task was it?") {
+		t.Fatalf("stdin: %q", stdin)
+	}
+	env := r.read("env")
+	for _, want := range []string{"IWORK_ASSISTANT_THREAD=" + id, "IWORK_NO_TMUX=1", "IWORK_SERVER_AUTOSTART=off", "IWORK_SERVER_URL=" + r.c.base} {
+		if !strings.Contains(env, want) {
+			t.Errorf("env lacks %s:\n%s", want, env)
+		}
+	}
+
+	var role, transcript string
+	if err := r.store.db.QueryRow(`SELECT role, coalesce(transcript, '') FROM sessions WHERE id = ?`, sid).Scan(&role, &transcript); err != nil || role != "assistant" {
+		t.Fatalf("the session registers as the assistant's: %q %v", role, err)
+	}
+	if !strings.HasSuffix(transcript, sid+".jsonl") {
+		t.Fatalf("transcript %q", transcript)
+	}
+	code, page := r.c.do("GET", "/?a="+id, nil, nil)
+	for _, want := range []string{"Answer to what did we decide about the export?", "Answer to and which task was it?", `id="as-q"`, "History"} {
+		if code != 200 || !strings.Contains(page, want) {
+			t.Fatalf("Now shows the conversation (%s): %d", want, code)
+		}
+	}
+	if strings.Index(page, `id="assistant"`) > strings.Index(page, `id="counters"`) {
+		t.Fatal("the prompt box comes before the counters")
+	}
+}
+
+func TestAssistantSessionsShowOnlyInTheSessionsAPI(t *testing.T) {
+	r := newAssistantRig(t, false, time.Minute)
+	ctx := context.Background()
+	code, out := r.c.do("POST", "/api/sessions", url.Values{"id": {"sess-a"}, "role": {"assistant"}, "pid": {strconv.Itoa(os.Getpid())}}, nil)
+	if code != 201 {
+		t.Fatalf("the hook registers an assistant session with no task or project: %d %s", code, out)
+	}
+	if code, _ := r.c.do("POST", "/api/sessions/sess-a/state", url.Values{"state": {"waiting"}}, nil); code != 200 {
+		t.Fatalf("state: %d", code)
+	}
+	if ss, _ := r.store.LiveSessions(ctx, SessionFilter{}); len(ss) != 0 {
+		t.Fatalf("not among the agents: %+v", ss)
+	}
+	if ss, _ := r.store.LiveSessions(ctx, SessionFilter{Assistant: true}); len(ss) != 1 {
+		t.Fatalf("but there when asked: %+v", ss)
+	}
+	if _, out := r.c.do("GET", "/api/sessions?format=json", nil, nil); !strings.Contains(out, `"role": "assistant"`) {
+		t.Fatalf("the sessions API lists it: %s", out)
+	}
+	if _, page := r.c.do("GET", "/", nil, nil); strings.Contains(page, "sess-a") || !strings.Contains(page, "0</b> agents waiting") {
+		t.Fatal("Now does not count it as an agent waiting")
+	}
+}
+
+func TestAssistantProposalIsStartedOrDiscarded(t *testing.T) {
+	r := newAssistantRig(t, true, time.Minute)
+	ctx := context.Background()
+	id := r.send("", "please propose a task for https://sentry.example/issues/1")
+	r.wait(id)
+	acts, _ := r.store.Actions(ctx, id)
+	if len(acts) != 1 || acts[0].State != "pending" || acts[0].Task.Branch != "investigate/boom" {
+		t.Fatalf("the proposal is stored: %+v (%s)", acts, r.read("propose.out"))
+	}
+	if !strings.Contains(r.read("propose.out"), "Proposed task investigate/boom in api") {
+		t.Fatalf("propose answers: %s", r.read("propose.out"))
+	}
+	_, page := r.c.do("GET", "/?a="+id, nil, nil)
+	act := strconv.FormatInt(acts[0].ID, 10)
+	for _, want := range []string{"act-" + act, "/assistant/actions/" + act + "/start", "/new?action=" + act, "Investigate boom"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the card offers %s", want)
+		}
+	}
+	if code, _ := r.c.do("GET", "/new?action="+act, nil, nil); code != 200 {
+		t.Fatalf("edit opens New task: %d", code)
+	}
+	if code, _ := r.c.do("POST", "/assistant/actions/"+act+"/start", url.Values{}, nil); code != 200 {
+		t.Fatalf("start: %d", code)
+	}
+	if got := r.read("spawn"); got != "--detach\n-m\nInvestigate boom\ninvestigate/boom\n-r\napi\n" {
+		t.Fatalf("Start runs what New task runs: %q", got)
+	}
+	if a, _ := r.store.Action(ctx, acts[0].ID); a.State != "started" || !strings.Contains(a.Result, "Started investigate-boom") {
+		t.Fatalf("started: %+v", a)
+	}
+	if code, _ := r.c.do("POST", "/assistant/actions/"+act+"/start", url.Values{}, nil); code != 200 {
+		t.Fatalf("a second start lands back on the page: %d", code)
+	}
+	if err := r.s.startAction(ctx, mustAction(t, r.store, acts[0].ID)); err == nil {
+		t.Fatal("a proposal starts once")
+	}
+
+	d, err := r.store.AddAction(ctx, id, AssistantAction{Kind: "project", Project: &ProposedProject{Name: "exports", Goal: "Exports that work"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.c.do("POST", "/assistant/actions/"+strconv.FormatInt(d.ID, 10)+"/discard", url.Values{}, nil)
+	if a := mustAction(t, r.store, d.ID); a.State != "discarded" {
+		t.Fatalf("discarded: %+v", a)
+	}
+	if _, err := r.store.ResolveProject(ctx, "exports"); err == nil {
+		t.Fatal("a discarded proposal creates nothing")
+	}
+	p, _ := r.store.AddAction(ctx, id, AssistantAction{Kind: "project", Project: &ProposedProject{Name: "imports", Goal: "Imports too"}})
+	r.c.do("POST", "/assistant/actions/"+strconv.FormatInt(p.ID, 10)+"/start", url.Values{}, nil)
+	if pr, err := r.store.ResolveProject(ctx, "imports"); err != nil || r.store.ProjectGoal(ctx, pr.ID) != "Imports too" {
+		t.Fatalf("a project proposal creates the project with its goal: %v", err)
+	}
+
+	for _, tc := range []struct {
+		form url.Values
+		code int
+	}{
+		{url.Values{"kind": {"task"}, "branch": {"investigate/x"}, "repos": {"api"}}, 400},
+		{url.Values{"thread": {id}, "kind": {"task"}, "branch": {"bad..branch"}, "repos": {"api"}}, 400},
+		{url.Values{"thread": {id}, "kind": {"task"}, "branch": {"investigate/x"}}, 400},
+		{url.Values{"thread": {"nope"}, "kind": {"task"}, "branch": {"investigate/x"}, "repos": {"api"}}, 404},
+		{url.Values{"thread": {id}, "kind": {"project"}, "name": {"imports"}}, 409},
+		{url.Values{"thread": {id}, "kind": {"task"}, "branch": {"investigate/x"}, "repos": {"api web"}, "project": {"imports"}}, 201},
+	} {
+		if code, out := r.c.do("POST", "/api/assistant/actions", tc.form, nil); code != tc.code {
+			t.Errorf("%v: %d %s", tc.form, code, out)
+		}
+	}
+}
+
+func mustAction(t *testing.T, s *Store, id int64) AssistantAction {
+	t.Helper()
+	a, err := s.Action(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func TestAssistantProposalWithoutSpawnShowsTheCommand(t *testing.T) {
+	r := newAssistantRig(t, false, time.Minute)
+	ctx := context.Background()
+	th, _ := r.store.CreateThread(ctx, "an error")
+	a, err := r.store.AddAction(ctx, th.ID, AssistantAction{Kind: "task", Task: &ProposedTask{Branch: "investigate/boom", Repos: []string{"api", "@stack"},
+		Message: "It's broken: https://sentry.example/1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, page := r.c.do("GET", "/?a="+th.ID, nil, nil)
+	if strings.Contains(page, "/assistant/actions/"+strconv.FormatInt(a.ID, 10)+"/start") {
+		t.Fatal("no Start without --allow-spawn")
+	}
+	if !strings.Contains(page, "iwork --detach -m &#39;It&#39;\\&#39;&#39;s broken: https://sentry.example/1&#39; investigate/boom -r api @stack") {
+		t.Fatalf("the card shows the command to run instead:\n%s", page)
+	}
+	if err := r.s.startAction(ctx, a); err == nil || mustAction(t, r.store, a.ID).State != "pending" {
+		t.Fatalf("start refuses and leaves it pending: %v", err)
+	}
+}
+
+func TestAssistantStopKillsTheTurn(t *testing.T) {
+	r := newAssistantRig(t, false, time.Minute)
+	id := r.send("", "sleep on it")
+	deadline := time.Now().Add(10 * time.Second)
+	for r.read("child") == "" || !strings.Contains(mustView(r, id).Live, "Looking into it") {
+		if time.Now().After(deadline) {
+			t.Fatal("the turn never got going")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := r.s.assistant.Send(context.Background(), id, "and again"); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("one turn at a time: %v", err)
+	}
+	_, page := r.c.do("GET", "/assistant/"+id, nil, nil)
+	if !strings.Contains(page, `hx-trigger="every 1s"`) || !strings.Contains(page, "Looking into it") || !strings.Contains(page, "Stop") {
+		t.Fatalf("the running turn polls, streams and offers Stop:\n%s", page)
+	}
+	if code, _ := r.c.do("POST", "/assistant/"+id+"/stop", url.Values{}, nil); code != 200 {
+		t.Fatalf("stop: %d", code)
+	}
+	if r.s.assistant.running(id) {
+		t.Fatal("stopped")
+	}
+	child, _ := strconv.Atoi(strings.TrimSpace(r.read("child")))
+	waitGone(t, child)
+	if _, e := r.s.assistant.view(id); e != "Stopped." {
+		t.Fatalf("says it stopped: %q", e)
+	}
+	_, page = r.c.do("GET", "/assistant/"+id, nil, nil)
+	if strings.Contains(page, "every 1s") {
+		t.Fatal("polling ends with the turn")
+	}
+}
+
+func mustView(r assistantRig, id string) TurnView {
+	v, _ := r.s.assistant.view(id)
+	return v
+}
+
+func waitGone(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for pid > 0 && pidAlive(pid) {
+		if time.Now().After(deadline) {
+			t.Fatalf("process %d outlived its turn", pid)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestAssistantTurnTimesOut(t *testing.T) {
+	r := newAssistantRig(t, false, 700*time.Millisecond)
+	id := r.send("", "sleep forever")
+	r.wait(id)
+	if _, e := r.s.assistant.view(id); !strings.Contains(e, "ran past 700ms") {
+		t.Fatalf("the limit stops it: %q", e)
+	}
+	child, _ := strconv.Atoi(strings.TrimSpace(r.read("child")))
+	waitGone(t, child)
+	ts, _ := r.store.ToolStatuses(context.Background(), r.store.Self)
+	if st := toolState(ts, "claude"); st.State != "retrying" || !strings.Contains(st.LastError, "ran past") {
+		t.Fatalf("recorded as the claude tool failing: %+v", st)
+	}
+}
+
+func toolState(ts []ToolStatus, tool string) ToolStatus {
+	for _, t := range ts {
+		if t.Tool == tool {
+			return t
+		}
+	}
+	return ToolStatus{}
+}
+
+func TestAssistantErrorsShowInlineAndOnTheToolsChip(t *testing.T) {
+	r := newAssistantRig(t, false, time.Minute)
+	ctx := context.Background()
+	id := r.send("", "fail please")
+	r.wait(id)
+	if _, e := r.s.assistant.view(id); !strings.Contains(e, "Please run /login") {
+		t.Fatalf("inline: %q", e)
+	}
+	if _, page := r.c.do("GET", "/?a="+id, nil, nil); !strings.Contains(page, "Please run /login") {
+		t.Fatal("Now shows the error in the conversation")
+	}
+	ts, _ := r.store.ToolStatuses(ctx, r.store.Self)
+	if st := toolState(ts, "claude"); st.State != "off" || st.Fix != "run claude, then /login" {
+		t.Fatalf("the chip: %+v", st)
+	}
+
+	r.s.assistant.cfg.Claude = filepath.Join(r.dir, "no-such-claude")
+	if _, err := r.s.assistant.Send(ctx, id, "hello"); err == nil {
+		t.Fatal("a missing claude is an error")
+	}
+	ts, _ = r.store.ToolStatuses(ctx, r.store.Self)
+	if st := toolState(ts, "claude"); st.State != "off" || !strings.Contains(st.Reason, "not installed") {
+		t.Fatalf("the chip says claude is missing: %+v", st)
+	}
+	if _, e := r.s.assistant.view(id); e == "" {
+		t.Fatal("and so does the conversation")
+	}
+}
+
+func TestAssistantGuard(t *testing.T) {
+	allow, deny := assistantTools(""), AssistantConfig{}.deny()
+	for _, tc := range []struct {
+		tool, command string
+		ok            bool
+	}{
+		{"Bash", "iwork search krafa rename --all", true},
+		{"Bash", "iwork context", true},
+		{"Bash", `iwork todo --fix "retry; then give up" -p billing`, true},
+		{"Bash", "iwork propose task --branch investigate/x -r api -m 'it broke | badly'", true},
+		{"Bash", "iwork brief feat-fix-foo", true},
+		{"Bash", "iwork search x; rm -rf ~", false},
+		{"Bash", "iwork search x && iwork rm y", false},
+		{"Bash", "iwork search $(cat ~/.ssh/id_rsa)", false},
+		{"Bash", "iwork search \"$(whoami)\"", false},
+		{"Bash", "iwork search x > out.txt", false},
+		{"Bash", "iwork search x\nrm y", false},
+		{"Bash", "iwork rm feat-x", false},
+		{"Bash", "iwork cull --all", false},
+		{"Bash", "iwork server stop", false},
+		{"Bash", "iwork queue t123", false},
+		{"Bash", "iwork brief feat-x -f /etc/hosts", false},
+		{"Bash", "iwork report feat-x --file notes.md", false},
+		{"Bash", "IWORK_SERVER_URL=x iwork search y", false},
+		{"Bash", "gh pr merge 12", false},
+		{"Bash", "git log", false},
+		{"Bash", "", false},
+		{"Read", "", true},
+		{"ToolSearch", "", true},
+		{"Write", "", false},
+		{"Edit", "", false},
+		{"mcp__sentry__get_issue_details", "", true},
+		{"mcp__sentry__search_issues", "", true},
+		{"mcp__sentry__create_project", "", false},
+		{"mcp__claude_ai_Linear__save_issue", "", false},
+		{"mcp__chrome-devtools__navigate_page", "", false},
+	} {
+		why := guardDecision(tc.tool, tc.command, allow, deny)
+		if (why == "") != tc.ok {
+			t.Errorf("%s %q: allowed %v, want %v (%s)", tc.tool, tc.command, why == "", tc.ok, why)
+		}
+	}
+	if guardDecision("Read", "", nil, nil) == "" {
+		t.Error("no allowlist allows nothing")
+	}
+	t.Setenv("IWORK_ASSISTANT_ALLOW", strings.Join(allow, "\n"))
+	t.Setenv("IWORK_ASSISTANT_DENY", strings.Join(deny, "\n"))
+	var stderr strings.Builder
+	if code := cmdAssistantGuard(strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"iwork rm x"}}`), &stderr); code != 2 || !strings.Contains(stderr.String(), "operator's to run") {
+		t.Errorf("the hook refuses with exit 2: %d %s", code, stderr.String())
+	}
+	if code := cmdAssistantGuard(strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"iwork search x"}}`), &stderr); code != 0 {
+		t.Errorf("and lets the list through: %d", code)
+	}
+}
+
+func TestAssistantToolsSetting(t *testing.T) {
+	if got := assistantTools("Read, Bash(iwork search:*)"); len(got) != 2 || got[1] != "Bash(iwork search:*)" {
+		t.Fatalf("a list replaces the defaults: %q", got)
+	}
+	got := assistantTools("+mcp__datadog__get_*")
+	if len(got) != len(defaultAssistantAllow)+1 || got[len(got)-1] != "mcp__datadog__get_*" {
+		t.Fatalf("+ adds to them: %q", got)
+	}
+	c := AssistantConfig{Allow: []string{"Bash(iwork search:*)", "Bash(rm:*)"}}
+	if !has(c.deny(), "Bash(iwork rm:*)") || guardDecision("Bash", "iwork rm x", c.allow(), c.deny()) == "" {
+		t.Fatal("the deny list holds whatever the allowlist says")
+	}
+	if got := builtinTools(c.allow()); strings.Join(got, ",") != "Bash" {
+		t.Fatalf("--tools: %q", got)
+	}
+}
+
+func TestAssistantDirIsNeverATaskOrProject(t *testing.T) {
+	root := t.TempDir()
+	if err := prepareAssistantDir(filepath.Join(root, "tasks", "assistant"), "id", filepath.Join(root, "tasks")); err == nil {
+		t.Fatal("not inside the tasks directory")
+	}
+	dir := filepath.Join(root, "data", "assistant")
+	if err := prepareAssistantDir(dir, "server-1", filepath.Join(root, "tasks")); err != nil {
+		t.Fatal(err)
+	}
+	marker, _ := os.ReadFile(filepath.Join(dir, ".iwork", "assistant"))
+	claudeMD, _ := os.ReadFile(filepath.Join(dir, "CLAUDE.md"))
+	if !strings.Contains(string(marker), "IWORK_ASSISTANT=1") || !strings.Contains(string(claudeMD), "iwork guide") {
+		t.Fatalf("marker %q, CLAUDE.md %q", marker, claudeMD)
+	}
+}

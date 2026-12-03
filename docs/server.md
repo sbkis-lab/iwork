@@ -70,7 +70,7 @@ local), so keep the database out of them too.
 
 ## What agents are given
 
-Five templates, rendered by the server so every machine gives its agents the
+Six templates, rendered by the server so every machine gives its agents the
 same text:
 
 | Template | Becomes |
@@ -80,6 +80,7 @@ same text:
 | `task-session` | what a task agent's session is told as it starts, before its context |
 | `master-session` | the same for a master: its role and its commands |
 | `agent-guide` | `iwork guide` ([agents.md](agents.md)) |
+| `assistant` | what the assistant on Now is told with every turn; it also has `.Repos` and `.Groups`, what `-r` takes on this machine |
 
 The defaults are compiled in. Edit one in the panel (Templates) or with
 `iwork template set <name> -f <file>`; `iwork template reset <name>` goes back to
@@ -169,7 +170,7 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   (`repo#N` or title) and open todos (handle or text). N goes to the next
   thing waiting on the operator (agents waiting longest first, then ready
   follow-ups, then decide todos), G then P to the page's project.
-- **Now.** Counters that filter one inbox: agents waiting, PRs needing
+- **Now.** The assistant's prompt box (below). Counters that filter one inbox: agents waiting, PRs needing
   attention, ready follow-ups, tools that need fixing and one line for the
   decide todos, the longest wait first, failing tools and failing checks on
   top. Beside it the projects and tasks active in the last two days. Below,
@@ -208,6 +209,85 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
 - **Also:** todos across projects, search (full text, ignoring accents), Claude
   memories (read-only), templates, and a form that starts a task on this
   machine (`--allow-spawn`, which `iwork server start` sets).
+
+## The assistant on Now
+
+A prompt box heads Now. What is typed there goes to iwork itself, not to a
+task or a project: "investigate this error <link>, use Datadog too" becomes a
+proposed `investigate/<slug>` task in the right repos; "did we ever do
+anything about X?" is answered from iwork's memory, with task, project and PR
+links.
+
+- **What runs.** Each turn is the operator's own Claude Code, started by
+  iworkd: `claude -p --output-format stream-json --verbose
+  --include-partial-messages --model <IWORK_ASSISTANT_MODEL>
+  --append-system-prompt <the assistant template> --permission-mode dontAsk
+  --permission-prompts none --tools <its built-ins> --settings <the guard hook>
+  --allowedTools <allowlist> --disallowedTools <deny list>`, with the prompt on
+  stdin, `--session-id` on a conversation's first turn and `--resume` after.
+  It runs in `<data dir>/assistant` (`--assistant-dir`), a folder marked
+  `.iwork/assistant` that is never a task or a project: the hooks register its
+  sessions in the role `assistant`, which no inbox, sidebar or agent list
+  shows; `GET /api/sessions` without a scope lists them. iworkd records the
+  session itself too, so the hooks are not required.
+- **One turn at a time** per conversation, ten minutes at most
+  (`--assistant-turn-limit`), in a process group of its own: Stop, the limit
+  and the server shutting down end the turn and everything it started. A
+  failed turn says why in the conversation and is recorded as the tool
+  `claude` (not installed, not logged in, rate limited), so the top bar's chip
+  shows it.
+- **The panel.** Enter sends, Shift+Enter is a new line. While a turn runs the
+  box is off, a Stop button shows, and the conversation (read from the
+  session's transcript, with the reply streaming in) refreshes every second.
+  History lists the recent conversations of this machine; New closes the one
+  open. Cmd-K offers "Ask iwork: <what you typed>" first, which opens Now with
+  it sent.
+- **Proposals.** The assistant never starts anything. `iwork propose task
+  --branch <b> -r <repos> [-p <project>] [--from <base>] -m "<first prompt>"
+  [--brief-file <f>]` and `iwork propose project <name> [--goal "..."]` put a
+  card in the conversation (it finds the conversation through
+  `IWORK_ASSISTANT_THREAD`, which iworkd sets). Start does exactly what New
+  task does (it needs `--allow-spawn`; without it the card shows the `iwork`
+  command to run); Edit opens New task filled in; Discard drops it. A project
+  card creates the project, with its goal as `PROJECT.md`.
+
+**What it may do.** Three layers hold it to an allowlist: Claude Code's own
+rules in `dontAsk` mode (anything not allowed is refused, whatever
+`defaultMode` the operator's settings have), `--tools` (no Write or Edit
+exist for it), and a PreToolUse hook, `iworkd assistant-guard`, that refuses
+any call outside the list even when the operator's own settings allow it (an
+`allow` of `Bash(gh pr *)` in `~/.claude/settings.json` does not reach it).
+The guard also refuses a Bash command that chains, pipes, redirects or
+substitutes outside quotes. The default allowlist, in Claude Code's syntax
+(`cmd:*` is the command alone or with arguments; `*` in an MCP name is any
+text):
+
+```
+Bash(iwork search:*)  Bash(iwork context:*)  Bash(iwork todos:*)  Bash(iwork pr -p:*)
+Bash(iwork queue)  Bash(iwork queue -a)  Bash(iwork task show:*)  Bash(iwork task list:*)
+Bash(iwork project list:*)  Bash(iwork project show:*)  Bash(iwork project agents:*)
+Bash(iwork doc ls:*)  Bash(iwork doc cat:*)  Bash(iwork brief:*)  Bash(iwork report:*)
+Bash(iwork whoami:*)  Bash(iwork guide:*)  Bash(iwork --complete-repos:*)
+Bash(iwork todo --fix:*)  Bash(iwork todo --improve:*)  Bash(iwork todo --check:*)
+Bash(iwork todo --decide:*)  Bash(iwork decided:*)  Bash(iwork propose:*)
+Read  Grep  Glob  WebFetch  ToolSearch
+mcp__sentry__get_*  mcp__sentry__search_*  mcp__sentry__find_*
+mcp__claude_ai_Datadog__get_*  mcp__claude_ai_Datadog__search_*  mcp__claude_ai_Datadog__list_*
+mcp__claude_ai_Datadog__analyze_*  mcp__claude_ai_Datadog__aggregate_*  mcp__claude_ai_Datadog__load_*
+mcp__claude_ai_Linear__get_*  mcp__claude_ai_Linear__list_*
+mcp__claude_ai_Slack__slack_read_*  mcp__claude_ai_Slack__slack_search_*
+```
+
+Refused whatever the allowlist says: Write, Edit, MultiEdit, NotebookEdit,
+`iwork rm`, `cull`, `park`, `server`, `migrate`, `export`, `install-hooks`,
+`setup`, `config`, `template`, `project delete`, and `iwork brief` or `report`
+with `-f`. Any other Bash command is refused because it is not on the list.
+
+MCP tools are named `mcp__<server>__<tool>`, the server as Claude Code shows it
+(`claude mcp list`; a claude.ai connector "Datadog" is `claude_ai_Datadog`).
+For another server, or one named differently on this machine, add its read
+tools: `iwork config set IWORK_ASSISTANT_TOOLS '+mcp__grafana__get_*,mcp__grafana__search_*'`,
+then restart the server.
 
 ## Upgrades
 
@@ -302,6 +382,9 @@ Rules for changing either:
 | `IWORK_PR_SYNC_INTERVAL` | `90s` | `--pr-sync-interval`: how often; at least 30s |
 | `IWORK_PR_SYNC_DAYS` | `10` | `--pr-sync-days`: the account's PRs opened in this many days |
 | `IWORK_GH` | `gh` | `--gh`: the `gh` it runs |
+| `IWORK_CLAUDE` | `claude` on PATH, else where its installers put it | `--claude`: the Claude Code the assistant on Now runs |
+| `IWORK_ASSISTANT_MODEL` | `sonnet` | `--assistant-model`: the model it runs on |
+| `IWORK_ASSISTANT_TOOLS` | the list below | `--assistant-tools`: its allowlist; `+` in front adds to the default instead of replacing it |
 
 ## Security
 
@@ -360,3 +443,4 @@ writes.
 | `GET`, `PUT`, `DELETE /api/templates/{name}`, `GET /api/render/{name}` | templates; one rendered for a task or project |
 | `GET`, `PUT`, `DELETE /api/repo-groups/{name}` | `@groups`, shared by every machine |
 | `GET /api/events` | Server-Sent Events, one per row of `changes` |
+| `POST /api/assistant/actions` `thread kind` | `iwork propose`: a `task` (`branch repos project from message brief`, checked as New task checks them) or a `project` (`name goal`) proposed in a conversation of the assistant on Now; 201 |

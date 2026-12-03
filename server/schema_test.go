@@ -474,6 +474,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 	writeTools(t, s)
 	writeBranches(t, s, tasks)
 	writeTaken(t, s, sc)
+	writeAssistant(t, s)
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -645,6 +646,34 @@ func writeTaken(t *testing.T, s *Store, sc Scope) {
 	}
 	if res, err := s.TakeTodos(ctx, sc.TaskID, sc.SessionID, []string{d.Handle}, false); err != nil || res.Applied != 1 {
 		t.Fatalf("take: %+v %v", res, err)
+	}
+}
+
+// writeAssistant fills what schema v8 added: a conversation, its session in
+// the assistant role, a pending proposal and a discarded one.
+func writeAssistant(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	th, err := s.CreateThread(ctx, "why does the export fail?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartSession(ctx, NewSession{ID: "sess-a", Role: "assistant", Transcript: "/tmp/a.jsonl"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TouchThread(ctx, th.ID, "sess-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddAction(ctx, th.ID, AssistantAction{Kind: "task", Task: &ProposedTask{Branch: "investigate/export", Repos: []string{"api"},
+		Message: "Why does the export fail?"}}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.AddAction(ctx, th.ID, AssistantAction{Kind: "project", Project: &ProposedProject{Name: "exports", Goal: "Exports that work"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DecideAction(ctx, p.ID, "discarded", ""); err != nil {
+		t.Fatal(err)
 	}
 }
 

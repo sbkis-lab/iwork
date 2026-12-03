@@ -30,6 +30,7 @@ type ServeConfig struct {
 	ContextWindows string
 	IworkBin       string
 	AllowSpawn     bool
+	Assistant      AssistantConfig
 }
 
 type Server struct {
@@ -39,6 +40,7 @@ type Server struct {
 	mux        *http.ServeMux
 	streams    context.Context
 	EndStreams context.CancelFunc
+	assistant  *assistant
 }
 
 func NewServer(store *Store, cfg ServeConfig) *Server {
@@ -46,6 +48,10 @@ func NewServer(store *Store, cfg ServeConfig) *Server {
 	s.streams, s.EndStreams = context.WithCancel(context.Background())
 	if cfg.IworkBin != "" {
 		_ = store.RegisterTool(context.Background(), iworkTool(cfg))
+	}
+	s.assistant = newAssistant(s, cfg.Assistant)
+	if cfg.Assistant.Claude != "" || cfg.Assistant.Dir != "" {
+		_ = store.RegisterTool(context.Background(), claudeTool(cfg.Assistant))
 	}
 	s.routes()
 	return s
@@ -213,6 +219,8 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/repo-groups/{name}", s.deleteRepoGroup)
 
 	m.HandleFunc("GET /api/events", s.eventStream)
+
+	m.HandleFunc("POST /api/assistant/actions", s.proposeAction)
 	s.uiRoutes()
 }
 
@@ -1186,7 +1194,7 @@ func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	f := SessionFilter{ProjectID: sc.ProjectID}
+	f := SessionFilter{ProjectID: sc.ProjectID, Assistant: sc.ProjectID == "" && sc.TaskID == ""}
 	if sc.ProjectID == "" {
 		f.TaskID = sc.TaskID
 	}
@@ -1244,7 +1252,13 @@ func agentsJSON(sc Scope, ss []Session) map[string]any {
 }
 
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
-	sc, _, _, ok := s.requireScope(w, r)
+	var sc Scope
+	ok := true
+	if r.FormValue("role") == "assistant" {
+		sc, _, _, ok = s.scope(w, r)
+	} else {
+		sc, _, _, ok = s.requireScope(w, r)
+	}
 	if !ok {
 		return
 	}

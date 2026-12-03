@@ -1886,6 +1886,83 @@ test_hook_session_start_silent_when_irrelevant() {
     "$(hook_fire "$SB_TASKS/feat-plain" '')"
 }
 
+# The assistant on Now runs Claude Code in a folder marked .iwork/assistant: its
+# session registers as the assistant's, with no task or project, and gets no
+# task context, compaction nudge or PR logging.
+test_hook_registers_the_assistant_role() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  mkdir -p "$SB/assistant/.iwork"
+  printf 'IWORK_ASSISTANT=1\n' > "$SB/assistant/.iwork/assistant"
+  local WANT_SESSION_ID="sess-asst" WANT_CLAUDE_PID="$$"
+
+  assert_eq "SessionStart prints nothing for the assistant" "" \
+    "$(hook_fire "$SB/assistant" '{"hook_event_name":"SessionStart","transcript_path":"/tmp/a.jsonl"}')"
+  local sessions
+  sessions="$(sbcurl -s "$SB_SERVER_URL/api/sessions?format=json")"
+  assert_contains "it registers" '"session": "sess-asst"' "$sessions"
+  assert_contains "in the assistant role" '"role": "assistant"' "$sessions"
+  assert_no_grep_str "it is no agent of a project" "sess-asst" "$(iw_in "$SB_TASKS/feat-one" project agents 2>&1)"
+  assert_eq "no compaction nudge" "" "$(hook_fire "$SB/assistant" '{"hook_event_name":"PreCompact"}')"
+  assert_contains "whoami names the role" "the assistant on the panel's Now page" "$(iw_in "$SB/assistant" whoami 2>&1)"
+  hook_fire "$SB/assistant" '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"gh pr create"},"tool_response":"https://github.com/o/backend/pull/9"}' >/dev/null
+  assert_no_grep_str "and no PR logged from it" "pull/9" "$(sbcurl -s "$SB_SERVER_URL/api/log?all=1")"
+  hook_fire "$SB/assistant" '{"hook_event_name":"Stop"}' >/dev/null
+  assert_contains "its state is reported" '"state": "waiting"' "$(sbcurl -s "$SB_SERVER_URL/api/sessions?format=json")"
+  hook_fire "$SB/assistant" '{"hook_event_name":"SessionEnd","reason":"other"}' >/dev/null
+  assert_no_grep_str "and it ends" "sess-asst" "$(sbcurl -s "$SB_SERVER_URL/api/sessions?format=json")"
+}
+
+# A conversation with the assistant, as the panel's prompt box starts one.
+assistant_thread() {
+  sbcurl -s -o /dev/null -w '%{redirect_url}' -X POST --data-urlencode "prompt=$1" "$SB_SERVER_URL/assistant" |
+    sed -n 's/.*[?&]a=\([^&#]*\).*/\1/p'
+}
+
+test_propose_is_the_assistants() {
+  mk_repo backend
+  local out
+  out="$(iw propose task --branch investigate/boom -r backend -m "look" 2>&1)"
+  assert_contains "refused outside the assistant" "only the assistant" "$out"
+  assert_contains "with what to run instead" "iwork <branch> -r <repos>" "$out"
+  assert_contains "usage" "iwork propose project" "$(iw propose -h 2>&1)"
+  assert_contains "a kind it does not know" "task or project" "$(IWORK_ASSISTANT_THREAD=x iw propose thing 2>&1)"
+}
+
+test_propose_stores_a_card_for_the_operator() {
+  mk_repo backend
+  mk_repo web
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local thread out page
+  thread="$(assistant_thread "what is this error?")"
+  assert_ok "the prompt box starts a conversation" test -n "$thread"
+  printf '# Brief\n\nThe stack trace points at the exporter.\n' > "$SB/brief.md"
+
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch investigate/boom -r backend web -p myproj \
+    -m "Why does the export fail? https://sentry.example/issues/1" --brief-file "$SB/brief.md" 2>&1)"
+  assert_contains "a task is proposed" "Proposed task investigate/boom in backend web (project myproj)" "$out"
+  assert_contains "and the agent is told nothing starts yet" "nothing starts until the operator presses Start" "$out"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose project exports --goal "Exports that work" 2>&1)"
+  assert_contains "a project is proposed" "Proposed project exports" "$out"
+
+  page="$(sbcurl -s "$SB_SERVER_URL/?a=$thread")"
+  assert_contains "Now shows the task card" "investigate/boom" "$page"
+  assert_contains "with its first prompt" "Why does the export fail?" "$page"
+  assert_contains "and its brief" "The stack trace points at the exporter." "$page"
+  assert_contains "and the project card" "Exports that work" "$page"
+  assert_contains "with Edit" "/new?action=" "$page"
+  assert_contains "and Discard" "/discard" "$page"
+
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch "bad..branch" -r backend -m x 2>&1)"
+  assert_contains "a bad branch is refused" "bad..branch" "$out"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch investigate/x -m x 2>&1)"
+  assert_contains "repos are required" "name the repos" "$out"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose project myproj 2>&1)"
+  assert_contains "an existing project is refused" "already exists" "$out"
+  out="$(IWORK_ASSISTANT_THREAD=no-such-thread iw propose project other 2>&1)"
+  assert_contains "an unknown conversation is refused" "not found" "$out"
+}
+
 test_hook_autologs_a_pr() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
@@ -5532,7 +5609,7 @@ start_iworkd() {
   HOME="$SB_HOME" IWORK_SERVER_TOKEN="$token" "$IWORKD_BIN" serve --db "$SB/iwork.db" --addr 127.0.0.1:0 --addr-file "$SB/iworkd.addr" \
     --state-dir "$SB_HOME/.local/share/iwork" \
     --projects-dir "$SB_PROJECTS" --tasks-dir "$SB_TASKS" --claude-dir "$SB_HOME/.claude/projects" \
-    --pr-sync off --gh "$SB/no-gh" "$@" \
+    --pr-sync off --gh "$SB/no-gh" --claude "$SB/bin/claude" "$@" \
     </dev/null >"$SB/iworkd.log" 2>&1 &
   SB_IWORKD_PID=$!
   while [[ ! -s "$SB/iworkd.addr" ]] && (( waited < 50 )); do

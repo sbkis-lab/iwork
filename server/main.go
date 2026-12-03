@@ -31,11 +31,14 @@ Usage:
                 [--projects-dir <d>] [--tasks-dir <d>] [--claude-dir <d>] [--codex-dir <d>] [--context-windows <m=n,...>]
                 [--iwork <path>] [--allow-spawn] [--min-client-api N]
                 [--pr-sync on|off] [--pr-sync-interval 90s] [--pr-sync-days 10] [--gh <path>]
+                [--claude <path>] [--assistant-dir <d>] [--assistant-model sonnet] [--assistant-tools <list>]
+                [--assistant-turn-limit 10m]
   iworkd import --db <file> --projects-dir <d> [--tasks-dir <d>] [--project <p>]...
                 [--dry-run] [--write-markers]
   iworkd verify --db <file> --projects-dir <d> [--tasks-dir <d>] [--project <p>]...
   iworkd export --db <file> --out <dir> [--project <p>]...
   iworkd version
+  iworkd assistant-guard     the assistant's PreToolUse hook (run by Claude Code)
 
 'iwork server' and 'iwork migrate' run these with the paths from the iwork
 config. The token can also come from IWORK_SERVER_TOKEN.
@@ -166,6 +169,8 @@ func main() {
 		err = cmdVerify(os.Args[2:])
 	case "export":
 		err = cmdExport(os.Args[2:])
+	case "assistant-guard":
+		os.Exit(cmdAssistantGuard(os.Stdin, os.Stderr))
 	case "version", "--version":
 		fmt.Println(version)
 	case "-h", "--help", "help":
@@ -199,6 +204,11 @@ func cmdServe(args []string) error {
 	prInterval := fs.String("pr-sync-interval", "90s", "how often to sync pull requests (at least 30s)")
 	prDays := fs.Int("pr-sync-days", 10, "sync the pull requests opened in this many recent days")
 	ghBin := fs.String("gh", envOr("IWORK_GH", "gh"), "the gh binary the PR sync runs")
+	claudeBin := fs.String("claude", envOr("IWORK_CLAUDE", "claude"), "the claude binary the assistant on Now runs")
+	assistantDir := fs.String("assistant-dir", "", "the assistant's folder (default <state-dir>/assistant)")
+	assistantModel := fs.String("assistant-model", envOr("IWORK_ASSISTANT_MODEL", "sonnet"), "the model the assistant runs on")
+	assistantToolList := fs.String("assistant-tools", os.Getenv("IWORK_ASSISTANT_TOOLS"), "the assistant's allowlist, in Claude Code's permission syntax (+ adds to the default)")
+	turnLimit := fs.String("assistant-turn-limit", "10m", "how long one assistant turn may run")
 	_ = fs.Parse(args)
 
 	syncOn, err := onOff(*prSync)
@@ -208,6 +218,10 @@ func cmdServe(args []string) error {
 	interval, err := parseInterval(*prInterval)
 	if err != nil {
 		return fmt.Errorf("--pr-sync-interval: %w", err)
+	}
+	limit, err := parseInterval(*turnLimit)
+	if err != nil {
+		return fmt.Errorf("--assistant-turn-limit: %w", err)
 	}
 
 	host := *addr
@@ -246,9 +260,22 @@ func cmdServe(args []string) error {
 		}
 	}()
 	_, _ = store.Reap(ctx)
+	assistantCfg := AssistantConfig{Claude: findClaude(*claudeBin), Dir: expandHome(*assistantDir), Model: *assistantModel,
+		Allow: assistantTools(*assistantToolList), TurnLimit: limit, ServerURL: "http://" + ln.Addr().String()}
+	if assistantCfg.Dir == "" {
+		assistantCfg.Dir = filepath.Join(expandHome(*stateDir), "assistant")
+	}
+	if self, err := os.Executable(); err == nil {
+		assistantCfg.Guard = self
+	}
+	if err := prepareAssistantDir(assistantCfg.Dir, store.Self, expandHome(*tasksDir), expandHome(*projectsDir)); err != nil {
+		fmt.Fprintln(os.Stderr, "iworkd: the assistant is off:", err)
+		assistantCfg.Dir = ""
+	}
 	handler := NewServer(store, ServeConfig{
 		Token: *token, TasksDir: expandHome(*tasksDir), ProjectsDir: expandHome(*projectsDir),
 		ClaudeDir: expandHome(*claudeDir), CodexDir: expandHome(*codexDir), ContextWindows: *contextWindows, IworkBin: *iworkBin, AllowSpawn: *allowSpawn, MinClientAPI: *minClient,
+		Assistant: assistantCfg,
 	})
 	// Requests do not inherit ctx, so a signal lets in-flight writes finish.
 	// Open event streams would hold Shutdown until its timeout; they end as it starts.
@@ -267,8 +294,10 @@ func cmdServe(args []string) error {
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
-	// The store closes only after in-flight writes have finished.
+	// The store closes only after in-flight writes have finished, and after
+	// the assistant's turns have been stopped and recorded.
 	<-done
+	handler.assistant.Shutdown(8 * time.Second)
 	select {
 	case err := <-fatal:
 		return err

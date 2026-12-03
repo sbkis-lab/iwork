@@ -104,8 +104,10 @@ func (s *Store) StartSession(ctx context.Context, n NewSession) error {
 			return err
 		}
 		n.TaskID = ""
+	case "assistant":
+		n.TaskID, n.ProjectID = "", ""
 	default:
-		return invalidf("role is task or master")
+		return invalidf("role is task, master or assistant")
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		now := s.at()
@@ -190,6 +192,9 @@ type SessionFilter struct {
 	ProjectID string
 	TaskID    string
 	ServerID  string
+	// Assistant includes the sessions of the assistant on Now, which belong to
+	// no task or project and are shown nowhere else.
+	Assistant bool
 }
 
 // LiveSessions are the ones that started and have not ended. This server's
@@ -197,6 +202,9 @@ type SessionFilter struct {
 // and marked unknown once that server stops reporting.
 func (s *Store) LiveSessions(ctx context.Context, f SessionFilter) ([]Session, error) {
 	where := []string{"x.ended_at IS NULL"}
+	if !f.Assistant {
+		where = append(where, "x.role != 'assistant'")
+	}
 	var args []any
 	if f.ProjectID != "" {
 		where = append(where, "x.project_id = ?")

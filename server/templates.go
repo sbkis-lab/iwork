@@ -18,7 +18,7 @@ import (
 //go:embed templates/*.md
 var templateFS embed.FS
 
-var TemplateNames = []string{"task-context", "project-context", "task-session", "master-session", "agent-guide"}
+var TemplateNames = []string{"task-context", "project-context", "task-session", "master-session", "agent-guide", "assistant"}
 
 func validTemplate(name string) bool {
 	for _, n := range TemplateNames {
@@ -34,6 +34,9 @@ type TemplateData struct {
 	Project *Project
 	Goal    string
 	Server  ServerInfo
+	// Repos and Groups are what '-r' takes on this machine, for the assistant.
+	Repos  []string
+	Groups []RepoGroup
 }
 
 func DefaultTemplate(name string) (string, error) {
@@ -121,6 +124,8 @@ func templateSamples(name string) []TemplateData {
 		return forTask
 	case "project-context", "master-session":
 		return []TemplateData{forProject}
+	case "assistant":
+		return []TemplateData{{Server: server, Repos: []string{"sample-repo"}, Groups: []RepoGroup{{Name: "stack", Repos: "sample-repo other-repo"}}}, {Server: server}}
 	}
 	return append(forTask, forProject)
 }
@@ -146,13 +151,29 @@ func (s *Store) Render(ctx context.Context, name string, task *Task, project *Pr
 	if err != nil {
 		return "", err
 	}
-	t, err := parseTemplate(name, body)
-	if err != nil {
-		return "", invalidf("template %s does not parse: %v", name, err)
-	}
 	data := TemplateData{Task: task, Project: project}
 	if project != nil {
 		data.Goal = s.ProjectGoal(ctx, project.ID)
+	}
+	return s.execTemplate(ctx, name, body, data)
+}
+
+// RenderAssistant is the assistant's instructions, with the repos tasks can
+// be started in.
+func (s *Store) RenderAssistant(ctx context.Context, repos []string) (string, error) {
+	body, _, err := s.Template(ctx, "assistant", "")
+	if err != nil {
+		return "", err
+	}
+	data := TemplateData{Repos: repos}
+	data.Groups, _ = s.RepoGroups(ctx)
+	return s.execTemplate(ctx, "assistant", body, data)
+}
+
+func (s *Store) execTemplate(ctx context.Context, name, body string, data TemplateData) (string, error) {
+	t, err := parseTemplate(name, body)
+	if err != nil {
+		return "", invalidf("template %s does not parse: %v", name, err)
 	}
 	data.Server, _ = s.Server(ctx, s.Self)
 	var b bytes.Buffer
