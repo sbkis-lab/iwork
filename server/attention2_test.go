@@ -539,3 +539,26 @@ func TestTheInboxShowsQuestionsAndCommandsToCopy(t *testing.T) {
 		t.Errorf("each can be closed from the row:\n%s", row)
 	}
 }
+
+// Turns that ended before classification was on are read when the server
+// starts, so they stop counting as waiting without a new turn.
+func TestCatchUpReadsTheTurnsThatEndedUnread(t *testing.T) {
+	ctx := context.Background()
+	r := newAttnRig(t, true)
+	r.answer(`{"kind":"report","summary":"pushed the fix; the master watches the PR"}`)
+	p := r.transcript(r.claudeDir, "old.jsonl", cUser("fix it", tsAt(1)), cAssistant(longReport, tsAt(2)))
+	r.task("feat-old", "s-old", "claude", p, "waiting")
+	if _, err := r.store.db.ExecContext(ctx, `DELETE FROM session_attention WHERE session_id = 's-old'`); err != nil {
+		t.Fatal(err)
+	}
+	r.s.catchUpTurns(ctx)
+	eventually(t, "the catch-up classification", func() bool { return r.of("s-old").Attn.Kind == "report" })
+	if r.of("s-old").Needs() {
+		t.Error("a report is not waiting on the operator")
+	}
+	r.s.catchUpTurns(ctx)
+	time.Sleep(150 * time.Millisecond)
+	if len(r.runs()) != 1 {
+		t.Errorf("a turn already read is not read again: %d runs", len(r.runs()))
+	}
+}

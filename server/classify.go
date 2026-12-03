@@ -447,6 +447,35 @@ func (s *Server) turnEnded(ctx context.Context, id string) {
 	}
 }
 
+// catchUpTurns reads the turns that ended while nothing classified them, such
+// as every waiting session when this server first runs with classification:
+// without it they would count as waiting on the operator until their next turn.
+func (s *Server) catchUpTurns(ctx context.Context) {
+	if !s.classifier.on() || !s.store.ClassifySettings(ctx).Enabled {
+		return
+	}
+	rows, err := s.store.db.QueryContext(ctx, `SELECT x.id FROM sessions x
+		WHERE x.ended_at IS NULL AND x.state = 'waiting' AND x.server_id = ? AND coalesce(x.role, '') != 'assistant'
+		AND NOT EXISTS (SELECT 1 FROM session_attention a WHERE a.session_id = x.id AND a.layer = 'turn')`, s.store.Self)
+	if err != nil {
+		return
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		s.turnEnded(ctx, id)
+	}
+}
+
 // saidItself is whether the agent's own signal decides the session whatever
 // its last message says, so reading the message would be wasted: it waits on
 // something no pull request ends, or asked the operator this turn.

@@ -288,6 +288,7 @@ func cmdServe(args []string) error {
 	// Open event streams would hold Shutdown until its timeout; they end as it starts.
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	srv.RegisterOnShutdown(handler.EndStreams)
+	go handler.catchUpTurns(handler.streams)
 
 	done := make(chan struct{})
 	go func() {
