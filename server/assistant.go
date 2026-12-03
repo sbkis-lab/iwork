@@ -51,6 +51,7 @@ var defaultAssistantAllow = []string{
 	"Bash(iwork context:*)",
 	"Bash(iwork todos:*)",
 	"Bash(iwork pr -p:*)",
+	"Bash(iwork pr --review:*)",
 	"Bash(iwork queue)",
 	"Bash(iwork queue -a)",
 	"Bash(iwork task show:*)",

@@ -339,7 +339,9 @@ ul.prs { list-style: none; padding: 0; margin: 0; }
 .ck-pending { color: var(--wait); }
 .rv-review_required { color: var(--muted); }
 .why { font-size: 11.5px; font-weight: 600; }
-.w-fail, .w-changes { color: var(--danger); } .w-approved { color: var(--work); } .w-stale { color: var(--wait); }
+.w-fail, .w-changes { color: var(--danger); } .w-approved { color: var(--work); } .w-stale, .w-review { color: var(--wait); }
+.yr { font-size: 10.5px; font-weight: 600; padding: 0 5px; border-radius: 4px; background: var(--wait-soft); color: var(--wait); white-space: nowrap; }
+.rv-commented, .rv-dismissed { color: var(--muted); }
 .panel.ready-band { border-color: color-mix(in srgb, var(--work) 50%, var(--line)); box-shadow: inset 3px 0 0 var(--work); }
 .panel.ready-band h2 { color: var(--work); }
 .panel.attention { box-shadow: inset 3px 0 0 var(--danger); }

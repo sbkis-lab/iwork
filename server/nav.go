@@ -156,6 +156,10 @@ type board struct {
 	Tools     []ToolStatus
 	NeedTools []ToolStatus
 	Attention []prAttention
+	// Reviews wait for the review of Account, the GitHub login this
+	// machine's gh runs as.
+	Reviews   []prAttention
+	Account   string
 	Queue     []Todo
 	OpenTodos int
 }
@@ -182,6 +186,8 @@ func (s *Server) board(ctx context.Context) (*board, error) {
 	b.Ready, _ = st.ReadyFollowUps(ctx, "", "")
 	b.Tools, _ = st.ToolStatuses(ctx, "")
 	b.NeedTools = toolsNeedingYou(b.Tools)
+	b.Account = st.GHAccount(ctx)
+	b.Reviews = s.reviewsWaiting(ctx, b.Account)
 	b.Attention = s.prsNeedingAttention(ctx)
 	b.Queue, _ = st.Queue(ctx, QueueFilter{})
 	b.OpenTodos = st.OpenTodoCount(ctx)
@@ -251,6 +257,10 @@ func (b *board) quiet(u unit) bool {
 	return u.Needs == 0 && len(u.Tasks) == 0 && u.LastAt < b.now.Add(-quietAfter).UTC().Format(time.RFC3339)
 }
 
+// PRCount is the PRs that need the operator: those to look at and those
+// waiting for their review.
+func (b *board) PRCount() int { return len(b.Attention) + len(b.Reviews) }
+
 // NeedsYou is everything that waits on the operator, as Now's badge counts it.
 func (b *board) NeedsYou() int {
 	return countState(b.Sessions, "waiting") + len(b.Decide) + len(b.Ready) + len(b.NeedTools)
@@ -319,7 +329,7 @@ func shown(us []unit, n int) int {
 // nav is the sidebar for a page: projectID and taskID are the page's, marked
 // current and opened.
 func (b *board) nav(path, projectID, taskID string) navView {
-	v := navView{Path: path, NowCount: b.NeedsYou(), Queue: len(b.Queue), PRs: len(b.Attention), Todos: b.OpenTodos}
+	v := navView{Path: path, NowCount: b.NeedsYou(), Queue: len(b.Queue), PRs: b.PRCount(), Todos: b.OpenTodos}
 	for _, p := range b.Projects {
 		p.Current = p.ID == projectID
 		p.Here = p.Current && taskID == ""
@@ -610,13 +620,20 @@ func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 	linked := s.store.livePRTasks(ctx)
 	byTask := map[string][]PullRequest{}
 	var loose []PullRequest
+	var reviewed []PullRequest
 	for _, p := range open {
-		if t, ok := linked[strings.ToLower(p.Ref().String())]; ok {
+		t, isLinked := linked[strings.ToLower(p.Ref().String())]
+		switch {
+		case p.WaitingForYou:
+		case isLinked:
 			byTask[t.ID] = append(byTask[t.ID], p)
-		} else {
+		case p.Yours != nil && p.Yours.State != "" && !strings.EqualFold(p.Author, b.Account):
+			reviewed = append(reviewed, p)
+		default:
 			loose = append(loose, p)
 		}
 	}
+	sort.SliceStable(reviewed, func(i, j int) bool { return reviewed[i].Yours.ReviewedAt > reviewed[j].Yours.ReviewedAt })
 	var groups []prGroup
 	add := func(g prGroup, tasks []unit) {
 		for _, t := range tasks {
@@ -638,6 +655,6 @@ func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 	if len(loose) > 0 {
 		groups = append(groups, prGroup{Name: "Not linked to a live task", Tasks: []prTaskGroup{{PRs: loose}}, Count: len(loose)})
 	}
-	s.render(w, r, "prs", pageData{"Title": "Pull requests", "Attention": b.Attention, "Groups": groups, "Open": len(open),
+	s.render(w, r, "prs", pageData{"Title": "Pull requests", "Attention": b.Attention, "Reviews": b.Reviews, "Reviewed": reviewed, "Account": b.Account, "Groups": groups, "Open": len(open),
 		"Sync": s.store.PRSyncStatus(), "board": b})
 }

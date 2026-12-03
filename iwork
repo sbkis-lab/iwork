@@ -8103,6 +8103,10 @@ task's branch by itself; 'gh pr create' in a task links its PR as well.
 
   iwork pr                        this task's PRs: state, checks, review
   iwork pr -p <project>           every PR the project's tasks link
+  iwork pr --review               the PRs waiting for your review (open, not
+                                  drafts, asking the GitHub account gh runs as
+                                  on this machine): repo#N, title, author, since
+                                  when it asked, checks, URL; asked longest ago first
   iwork pr <url|owner/repo#N|repo#N>
                                   link one to this task; the next sync fills it in
   iwork pr rm <url|owner/repo#N|repo#N>
@@ -8123,6 +8127,7 @@ cmd_pr() {
   local ref=""
   local hint=""
   local label=""
+  local review=""
   local short='^([A-Za-z0-9_.-]+)#[0-9]+$'
 
   while [[ $# -gt 0 ]]; do
@@ -8133,6 +8138,7 @@ cmd_pr() {
         validate_project_name "$proj"
         shift 2
         ;;
+      --review) review=1; shift ;;
       -h|--help) pr_usage; return 0 ;;
       -*) die "unknown option '$1' (run 'iwork pr -h')" ;;
       rm|sync)
@@ -8147,6 +8153,20 @@ cmd_pr() {
         ;;
     esac
   done
+
+  if [[ -n "$review" ]]; then
+    [[ -z "$ref$proj$sub" ]] || die "usage: iwork pr --review"
+    require_config
+    server_supports pr-review || die_server_predates "pr --review"
+    server_request GET "/api/prs?review=1" || pr_refused
+    if [[ -z "$SERVER_BODY" ]]; then
+      echo "No pull request is waiting for your review."
+    else
+      echo "Waiting for your review:"
+      printf '%s\n' "$SERVER_BODY" | sed 's/^/  /'
+    fi
+    return 0
+  fi
 
   if [[ "$sub" == "sync" ]]; then
     [[ -z "$ref$proj" ]] || die "usage: iwork pr sync"

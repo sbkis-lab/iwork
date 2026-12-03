@@ -106,14 +106,36 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
 ## Pull requests and todo gates
 
 - **The sync.** Every `IWORK_PR_SYNC_INTERVAL`, iworkd runs `gh api graphql`
-  as whoever `gh` is logged in as on its machine: one query for the PRs that
-  account opened in the last `IWORK_PR_SYNC_DAYS` days (paged), with the PRs a
-  live task links or a waiting todo names added to it by alias. It records
+  as whoever `gh` is logged in as on its machine: three searches, each paged
+  and one query a page (the PRs that account opened in the last
+  `IWORK_PR_SYNC_DAYS` days, the open ones with `user-review-requested:@me`, and
+  those `reviewed-by:@me` updated in the window), then the PRs a live task
+  links or a waiting todo names that no search found, by alias, forty to a
+  query. A PR several searches find is kept once. It records
   each PR's state, draft, branches, checks (the status rollup of its last
-  commit), review decision and merge commit in `pull_requests`. No names are in
+  commit), review decision and merge commit in `pull_requests`, and in
+  `pr_reviewers` each user login it asks for review (with the time of the
+  newest request event among the last thirty; a team's request has no login and
+  is left out) and each reviewer's latest review (approved, changes requested,
+  commented or dismissed, with its time; a pending one is left out). The rows of
+  a PR are replaced whole with it. No names are in
   the code: the account is `gh`'s. Without `gh`, or logged out, the sync is off
   and `/api/health` and `iwork pr sync` say why. With several machines on one
   database each syncs its own account; a PR is one row, written whole.
+- **Waiting for your review.** A PR is waiting for the review of a login when
+  it is open, not a draft, and that login is among its requested reviewers:
+  GitHub drops you from them once you review and adds you back on a
+  re-request, so no more is needed. The database is shared and machines may
+  run different accounts, so nothing stores whose review it is: each server
+  reads it against the login its own `gh` runs as (`tool_status.account` of
+  the `gh` tool, learned by the sync, empty until it has run). Now's inbox has
+  a "review requested" row for each, oldest request first, that links to
+  GitHub and counts in "PRs need attention"; the PRs page lists them first;
+  a PR chip or badge shows "your review"; and open PRs you reviewed that no
+  longer ask you show your latest verdict. Someone else's PR is never "needing
+  attention" (checks, stale), which is for those opened by a `gh` account of the
+  database or linked to a live task. `iwork pr --review` (`GET /api/prs?review=1`,
+  advertised as `pr-review`) lists them.
 - **In the panel.** A task's PRs head its sidebar and a project's are listed
   in its own, each with its state, checks and review. Now's inbox has the PRs
   needing attention: checks failing, changes requested, approved but not
@@ -267,7 +289,7 @@ off unless added (`+WebFetch`). The default allowlist, in Claude Code's syntax
 text):
 
 ```
-Bash(iwork search:*)  Bash(iwork context:*)  Bash(iwork todos:*)  Bash(iwork pr -p:*)
+Bash(iwork search:*)  Bash(iwork context:*)  Bash(iwork todos:*)  Bash(iwork pr -p:*)  Bash(iwork pr --review:*)
 Bash(iwork queue)  Bash(iwork queue -a)  Bash(iwork task show:*)  Bash(iwork task list:*)
 Bash(iwork project list:*)  Bash(iwork project show:*)  Bash(iwork project agents:*)
 Bash(iwork doc ls:*)  Bash(iwork doc cat:*)  Bash(iwork brief:*)  Bash(iwork report:*)
@@ -433,7 +455,7 @@ writes.
 | `GET`, `POST /api/todos`, `POST /api/todos/{handle}/{done\|drop\|reopen\|queue\|unqueue}` | todos; `GET` lists open ones of a scope (`project=`, or `task=` and `only_task=1` for the task's own and those assigned to it, or `all=1`), narrowed by `kind=` and `state=` (`in-progress`, `queued`, `waiting`, `ready`, `open`, or `all` for those closed in the last week too), each with its `state`; `format=text` groups them for `iwork todos` (advertised as `todo-list`). Exact handle, then prefix, also among those assigned to the task; 409 lists candidates for `nth`. `POST` takes `kind` (`fix`, `improve`, `check`, `decide`; none is unsorted, which stays valid) and `after` (a gate as written; `gate_repo=<owner/name>` names the owner of a `repo#N` in it) |
 | `POST /api/todos/{handle}/kind` `kind`, `POST /api/todos/{handle}/open-gate` | sort a todo (`unsorted` or empty clears it); open its gate by hand. Queuing or assigning a todo whose gate is shut is a 409 |
 | `POST /api/todos/{handle}/gate` `after` | give an open todo a gate, replace it, or clear it (empty `after`); same parsing as `after` on create, and `gate_repo`. A new gate starts shut, or open at once if its PR has merged or its date passed; it takes the todo out of the queue. 409 for a todo a task is working on. Advertised as `todo-set-gate` in `X-Iwork-Features` |
-| `GET /api/prs` | pull requests: every one synced, or with `task=` and `only_task=1` a task's links, or with `project=` its tasks'; `state=` narrows. Links not synced yet are included |
+| `GET /api/prs` | pull requests: every one synced, or with `task=` and `only_task=1` a task's links, or with `project=` its tasks'; `state=` narrows. Links not synced yet are included. Each carries its `reviewers`, and `waiting_for_you` and `you` for this server's `gh` account. `review=1` lists only those waiting for that account's review, the oldest request first (`format=text` gives `iwork pr --review`'s lines; 409 until a sync has learned the account) |
 | `POST /api/prs/{link\|unlink}` `task pr` | `pr` is a URL, `owner/repo#N` or `repo#N` (`repo=<owner/name>` is the caller's guess at its owner); `by=agent\|operator`, else who sent it. 201 for a new link |
 | `GET /api/prs/sync` | the PR sync: on or off and why, the `gh` account, last success, last error |
 | `GET /api/queue` | the work queue, oldest first: every project's, or the scope's; `assigned=1` adds the todos tasks are working on |

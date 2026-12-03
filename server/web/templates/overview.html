@@ -4,7 +4,7 @@
   <button type="button" class="ctr{{if .Waiting}} hot{{end}}" data-f="agent" aria-pressed="false"><b>{{len .Waiting}}</b> agent{{if ne (len .Waiting) 1}}s{{end}} waiting</button>
   <button type="button" class="ctr" data-f="decide" aria-pressed="false"><b>{{len .Decide}}</b> decision{{if ne (len .Decide) 1}}s{{end}} for you</button>
   <button type="button" class="ctr" data-f="ready" aria-pressed="false"><b>{{len .Ready}}</b> ready follow-up{{if ne (len .Ready) 1}}s{{end}}</button>
-  <button type="button" class="ctr" data-f="pr" aria-pressed="false"><b>{{len .Attention}}</b> PR{{if ne (len .Attention) 1}}s{{end}} need{{if eq (len .Attention) 1}}s{{end}} attention</button>
+  <button type="button" class="ctr" data-f="pr" aria-pressed="false"><b>{{.PRNeeds}}</b> PR{{if ne .PRNeeds 1}}s{{end}} need{{if eq .PRNeeds 1}}s{{end}} attention</button>
   <a class="ctr" href="#queue"><b>{{.QueueCount}}</b> queued</a>
   {{with .NeedTools}}<button type="button" class="ctr bad" data-f="tool" aria-pressed="false"><b>{{len .}}</b> failing tool{{if ne (len .) 1}}s{{end}}</button>{{end}}
 </div>

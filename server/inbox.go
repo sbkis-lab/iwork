@@ -49,6 +49,9 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 		}
 		out = append(out, it)
 	}
+	for _, p := range b.Reviews {
+		out = append(out, inboxItem{Kind: "pr", Chip: "review requested", Tone: "wait", Since: p.Since, PR: p})
+	}
 	for _, a := range waiting {
 		sum := s.lastSaid(ctx, a.ID)
 		if sum == "" {

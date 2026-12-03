@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -301,5 +302,74 @@ func TestBackgroundWorkIsNotWaitingOnYou(t *testing.T) {
 	}
 	if _, nav := c.do("GET", "/nav?path=/", nil, nil); !strings.Contains(nav, `title="2 waiting on you"`) {
 		t.Error("the sidebar does not count background work as waiting")
+	}
+}
+
+func TestReviewsWaitingShowOnNowThePRsPageAndThroughTheAPI(t *testing.T) {
+	ctx := context.Background()
+	s, c := newTestServer(t, ServeConfig{})
+	clockAt(s, time.Now().UTC())
+	if code, out := c.do("GET", "/api/prs?review=1", nil, nil); code != 409 || !strings.Contains(out, "does not know which GitHub account") {
+		t.Fatalf("before a sync has learned the account: %d %s", code, out)
+	}
+	now := time.Now().UTC()
+	ts := func(d time.Duration) string { return now.Add(-d).Format(time.RFC3339) }
+	pr := func(n int, author, checks string, created time.Duration, rs ...PRReviewer) PullRequest {
+		return PullRequest{Repo: "acme/api", Number: n, Title: "PR number " + strconv.Itoa(n), URL: "https://github.com/acme/api/pull/" + strconv.Itoa(n),
+			Author: author, State: "open", Checks: checks, Review: "none", CreatedAt: ts(created), UpdatedAt: ts(created), Reviewers: rs}
+	}
+	if _, err := s.UpsertPRs(ctx, []PullRequest{
+		pr(1, "someone", "failure", 96*time.Hour, PRReviewer{Login: "me", Requested: true, RequestedAt: ts(72 * time.Hour)}),
+		pr(2, "someone", "success", 30*time.Hour, PRReviewer{Login: "me", Requested: true, RequestedAt: ts(5 * time.Hour)}, PRReviewer{Login: "bob", Requested: true}),
+		pr(3, "me", "failure", 10*time.Hour),
+		pr(4, "someone", "success", 50*time.Hour, PRReviewer{Login: "me", State: "approved", ReviewedAt: ts(20 * time.Hour)}),
+		pr(5, "bob", "success", 50*time.Hour, PRReviewer{Login: "bob", Requested: true}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetToolAccount(ctx, "gh", "me"); err != nil {
+		t.Fatal(err)
+	}
+	task, _ := s.CreateTask(ctx, NewTask{Name: "feat-x", Branch: "feat-x"})
+	if _, err := s.LinkPR(ctx, task.ID, PRRef{"acme/api", 2}, "agent"); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out := c.do("GET", "/api/prs?review=1", nil, nil)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if code != 200 || len(lines) != 2 || !strings.HasPrefix(lines[0], "acme/api#1  PR number 1  by someone  requested ") || !strings.Contains(lines[0], "  checks failing  https://github.com/acme/api/pull/1") ||
+		!strings.HasPrefix(lines[1], "acme/api#2  ") || !strings.Contains(lines[1], "checks pass") {
+		t.Fatalf("what waits for me, asked longest ago first: %d %q", code, out)
+	}
+	_, js := c.do("GET", "/api/prs?review=1&format=json", nil, map[string]string{"Accept": "application/json"})
+	var got struct {
+		Account string        `json:"account"`
+		PRs     []PullRequest `json:"prs"`
+	}
+	if err := json.Unmarshal([]byte(js), &got); err != nil || got.Account != "me" || len(got.PRs) != 2 || !got.PRs[0].WaitingForYou || got.PRs[0].Reviewers[0].Login != "me" {
+		t.Fatalf("json: %v %s", err, js)
+	}
+	if _, all := c.do("GET", "/api/prs", nil, nil); !strings.Contains(all, "acme/api#2  open, checks pass, waiting for your review") {
+		t.Fatalf("the plain list says which wait: %s", all)
+	}
+
+	_, now2 := c.do("GET", "/", nil, nil)
+	inbox := now2[strings.Index(now2, `id="inbox"`):strings.Index(now2, `id="active"`)]
+	if !inOrder(inbox, "checks failing", "api#3", "review requested", "api#1", "review requested", "api#2", "feat-x") {
+		t.Errorf("each PR waiting for the review is an inbox row, the oldest request first, after checks failing, which come first:\n%s", inbox)
+	}
+	if strings.Count(inbox, "k-pr") != 3 || strings.Contains(inbox, "api#5") {
+		t.Errorf("someone else's PRs are not nagged about:\n%s", inbox)
+	}
+	if !strings.Contains(now2, "<b>3</b> PRs need attention") {
+		t.Errorf("the counter counts them")
+	}
+	if !strings.Contains(now2, `<span class="yr">your review</span>`) {
+		t.Errorf("a PR chip of a waiting PR says so")
+	}
+
+	_, page := c.do("GET", "/prs", nil, nil)
+	if !inOrder(page, "Waiting for your review", "api#1", "api#2", "Needing attention", "api#3", "Reviewed by you", "api#4", "you: approved") {
+		t.Errorf("the PRs page:\n%s", page)
 	}
 }

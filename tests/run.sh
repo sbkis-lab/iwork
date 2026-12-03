@@ -1254,6 +1254,50 @@ JSON
   assert_fails "linking needs a task" iw_in "$SB" pr -p myproj acme/backend#12
 }
 
+test_pr_review_lists_what_waits_for_your_review() {
+  local out waited=0
+
+  out="$(iw_in "$SB" pr --review 2>&1)" && bad "pr --review before any sync should fail"
+  assert_contains "before a sync it says the account is not known" "does not know which GitHub account" "$out"
+  assert_fails "it takes no PR or project" iw_in "$SB" pr --review -p myproj
+
+  cat > "$SB/gh-stub" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "${0%/*}/gh.log"
+cat "${0%/*}/gh-answer.json"
+STUB
+  chmod +x "$SB/gh-stub"
+  cat > "$SB/gh-answer.json" <<'JSON'
+{"data": {"viewer": {"login": "stub-account"},
+ "search": {"pageInfo": {"hasNextPage": false}, "nodes": [
+  {"number": 41, "title": "Rate limit the export", "url": "https://github.com/acme/backend/pull/41", "isDraft": false, "state": "OPEN",
+   "createdAt": "2026-12-01T09:00:00Z", "updatedAt": "2026-12-01T09:00:00Z", "mergedAt": null, "headRefName": "someone/rate-limit", "baseRefName": "main",
+   "author": {"login": "someone"}, "repository": {"nameWithOwner": "acme/backend"}, "mergeCommit": null, "reviewDecision": "REVIEW_REQUIRED",
+   "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]},
+   "reviewRequests": {"nodes": [{"requestedReviewer": {"login": "Stub-Account"}}, {"requestedReviewer": {}}]},
+   "latestReviews": {"nodes": []},
+   "timelineItems": {"nodes": [{"createdAt": "2026-12-02T10:00:00Z", "requestedReviewer": {"login": "stub-account"}}]}},
+  {"number": 42, "title": "Draft of something", "url": "https://github.com/acme/backend/pull/42", "isDraft": true, "state": "OPEN",
+   "createdAt": "2026-12-01T09:00:00Z", "updatedAt": "2026-12-01T09:00:00Z", "mergedAt": null, "headRefName": "someone/draft", "baseRefName": "main",
+   "author": {"login": "someone"}, "repository": {"nameWithOwner": "acme/backend"}, "mergeCommit": null, "reviewDecision": null,
+   "commits": {"nodes": []},
+   "reviewRequests": {"nodes": [{"requestedReviewer": {"login": "stub-account"}}]}, "latestReviews": {"nodes": []}, "timelineItems": {"nodes": []}}]}}}
+JSON
+  stop_iworkd
+  start_iworkd "" --pr-sync on --gh "$SB/gh-stub" || { bad "could not restart iworkd"; return 0; }
+  while ! sbcurl -s "$SB_SERVER_URL/api/prs/sync" | grep -q "last synced" && (( waited < 50 )); do
+    command sleep 0.1
+    waited=$((waited + 1))
+  done
+  out="$(iw_in "$SB" pr --review 2>&1)"
+  assert_contains "the heading" "Waiting for your review:" "$out"
+  assert_contains "the PR, its title, author, checks and address" "acme/backend#41  Rate limit the export  by someone  requested " "$out"
+  assert_contains "with its checks and URL" "checks pass  https://github.com/acme/backend/pull/41" "$out"
+  assert_no_grep_str "a draft is not waiting" "#42" "$out"
+  assert_grep "the sync asked GitHub for the requests" "user-review-requested:@me" "$SB/gh.log"
+  assert_grep "and for what the account reviewed" "reviewed-by:@me" "$SB/gh.log"
+}
+
 test_stale_lock_does_not_wedge_capture() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1

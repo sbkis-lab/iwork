@@ -71,6 +71,9 @@ var templateFuncs = template.FuncMap{
 	"prChecks": func(c string) string {
 		return map[string]string{"success": "checks pass", "failure": "checks fail", "pending": "checks running"}[c]
 	},
+	"prVerdict": func(r string) string {
+		return map[string]string{"approved": "approved", "changes_requested": "changes requested", "commented": "commented", "dismissed": "dismissed"}[r]
+	},
 	"prReview": func(r string) string {
 		return map[string]string{"approved": "approved", "changes_requested": "changes requested", "review_required": "review required"}[r]
 	},
@@ -643,7 +646,7 @@ func (s *Server) uiOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	s.render(w, r, "overview", pageData{"Title": "Now", "board": b, "Inbox": s.inbox(ctx, b, waiting), "Waiting": waiting, "Working": working, "Idle": idle,
 		"Active": cards, "ActiveSpan": span, "ActiveMore": more, "Decisions": decisions, "Todos": todos, "Activity": activity,
-		"Revised": s.revisedEntries(ctx, 12), "Tab": tab, "Decide": b.Decide, "Ready": b.Ready, "Attention": b.Attention,
+		"Revised": s.revisedEntries(ctx, 12), "Tab": tab, "Decide": b.Decide, "Ready": b.Ready, "Attention": b.Attention, "PRNeeds": b.PRCount(),
 		"AllTools": b.Tools, "NeedTools": b.NeedTools, "Queue": queueGroups(b.Queue), "QueueCount": len(b.Queue), "QueueProjects": b.All, "Poll": "60s",
 		"Assistant": s.assistantView(ctx, r.URL.Query().Get("a"))})
 }
@@ -664,8 +667,10 @@ func (s *Server) decideTodos(ctx context.Context, projectID string) []Todo {
 type prAttention struct {
 	PullRequest
 	Why string
-	// Level is fail, changes, approved or stale, the order of the band.
+	// Level is fail, changes, approved or stale, the order of the band; or
+	// review, for a PR waiting for the operator's review, which has Since.
 	Level    string
+	Since    string
 	severity int
 }
 
@@ -680,8 +685,14 @@ func (s *Server) prsNeedingAttention(ctx context.Context) []prAttention {
 		return nil
 	}
 	tasks := s.store.livePRTasks(ctx)
+	accounts := s.store.ghAccounts(ctx)
 	var out []prAttention
 	for _, p := range prs {
+		_, linked := tasks[strings.ToLower(p.Ref().String())]
+		// Someone else's PR is here to be reviewed, not to be nagged about.
+		if p.WaitingForYou || (len(accounts) > 0 && !linked && !accounts[strings.ToLower(p.Author)]) {
+			continue
+		}
 		a := prAttention{PullRequest: p}
 		created, _ := time.Parse(time.RFC3339, p.CreatedAt)
 		switch {
@@ -702,6 +713,26 @@ func (s *Server) prsNeedingAttention(ctx context.Context) []prAttention {
 		out = append(out, a)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].severity < out[j].severity })
+	return out
+}
+
+// reviewsWaiting are the open PRs waiting for login's review, the one asked
+// longest ago first, with the live task that links each, when one does.
+func (s *Server) reviewsWaiting(ctx context.Context, login string) []prAttention {
+	prs, err := s.store.ReviewRequests(ctx, login)
+	if err != nil {
+		return nil
+	}
+	tasks := s.store.livePRTasks(ctx)
+	var out []prAttention
+	for _, p := range prs {
+		since := p.RequestedAt(login)
+		a := prAttention{PullRequest: p, Level: "review", Since: since, Why: "requested " + dur(since) + " ago"}
+		if t, ok := tasks[strings.ToLower(p.Ref().String())]; ok {
+			a.TaskID, a.TaskName = t.ID, t.Name
+		}
+		out = append(out, a)
+	}
 	return out
 }
 

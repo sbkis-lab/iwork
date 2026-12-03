@@ -9,7 +9,7 @@ import (
 // What this server can do beyond its API version, in X-Iwork-Features: an
 // older server ignores form fields it does not know, so the CLI asks before
 // sending a todo a kind or a gate it would silently drop.
-const serverFeatures = "todo-kinds,todo-gates,prs,todo-set-gate,todo-take,todo-list"
+const serverFeatures = "todo-kinds,todo-gates,prs,todo-set-gate,todo-take,todo-list,pr-review"
 
 // actor is who a write is attributed to: an agent when a session sent it, else
 // the operator (the panel or a terminal).
@@ -38,9 +38,55 @@ func prLine(p PullRequest) string {
 	return line
 }
 
+// reviewLine is a PR waiting for login's review: where, what, by whom, since
+// when it asks, how its checks stand, and its address.
+func reviewLine(p PullRequest, login string) string {
+	checks := "no checks"
+	switch p.Checks {
+	case "success":
+		checks = "checks pass"
+	case "failure":
+		checks = "checks failing"
+	case "pending":
+		checks = "checks running"
+	}
+	return fmt.Sprintf("%s  %s  by %s  requested %s  %s  %s", p.Ref(), p.Title, p.Author, localStamp(p.RequestedAt(login)), checks, prURL(p))
+}
+
+// listReviewRequests is the PRs waiting for the review of the GitHub account
+// this machine's gh runs as, the one asked longest ago first.
+func (s *Server) listReviewRequests(w http.ResponseWriter, r *http.Request) {
+	login := s.store.GHAccount(r.Context())
+	if login == "" {
+		writeText(w, http.StatusConflict, "this server does not know which GitHub account it syncs as yet: the PR sync is off or has not run (see 'iwork pr sync')")
+		return
+	}
+	prs, err := s.store.ReviewRequests(r.Context(), login)
+	if err != nil {
+		fail(w, err, "pull requests")
+		return
+	}
+	if wantsJSON(r) {
+		if prs == nil {
+			prs = []PullRequest{}
+		}
+		writeJSON(w, map[string]any{"api_version": apiVersion, "account": login, "prs": prs})
+		return
+	}
+	var b strings.Builder
+	for _, p := range prs {
+		b.WriteString(reviewLine(p, login) + "\n")
+	}
+	writeText(w, http.StatusOK, b.String())
+}
+
 // listPRs is every PR the syncs have seen, or with a task or project, the
-// ones linked to it.
+// ones linked to it; with review=1, those waiting for this machine's account.
 func (s *Server) listPRs(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("review") == "1" {
+		s.listReviewRequests(w, r)
+		return
+	}
 	sc, _, _, ok := s.scope(w, r)
 	if !ok {
 		return
