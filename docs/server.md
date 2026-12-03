@@ -192,7 +192,7 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
   (`repo#N` or title) and open todos (handle or text). N goes to the next
   thing waiting on the operator (agents waiting longest first, then ready
   follow-ups, then decide todos), G then P to the page's project.
-- **Now.** The assistant's prompt box (below). Counters that filter one inbox: agents waiting, PRs needing
+- **Now.** A prompt box that opens the assistant's drawer (below). Counters that filter one inbox: agents waiting, PRs needing
   attention, ready follow-ups, tools that need fixing and one line for the
   decide todos, the longest wait first, failing tools and failing checks on
   top. Beside it the projects and tasks active in the last two days. Below,
@@ -234,8 +234,8 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
 
 ## The assistant on Now
 
-A prompt box heads Now. What is typed there goes to iwork itself, not to a
-task or a project: "investigate this error <link>, use Datadog too" becomes a
+A prompt box heads Now, and an Ask button sits in the top bar of every page.
+What is typed there goes to iwork itself, not to a task or a project: "investigate this error <link>, use Datadog too" becomes a
 proposed `investigate/<slug>` task in the right repos; "did we ever do
 anything about X?" is answered from iwork's memory, with task, project and PR
 links.
@@ -258,12 +258,34 @@ links.
   failed turn says why in the conversation and is recorded as the tool
   `claude` (not installed, not logged in, rate limited), so the top bar's chip
   shows it.
-- **The panel.** Enter sends, Shift+Enter is a new line. While a turn runs the
-  box is off, a Stop button shows, and the conversation (read from the
-  session's transcript, with the reply streaming in) refreshes every second.
-  History lists the recent conversations of this machine; New closes the one
-  open. Cmd-K offers "Ask iwork: <what you typed>" first, which opens Now with
-  it sent.
+- **The drawer.** The conversation is a drawer that slides in from the right
+  over any page (full width on a phone) and closes with Esc or its close
+  button; the page underneath keeps its scroll. Nothing keeps a conversation
+  across page loads, and the URL never names one: every page opens with the
+  drawer shut and empty. Enter in the prompt box on Now (or Ask there), Cmd-K's
+  "Ask iwork: <what you typed>" and Cmd/Ctrl+Enter in the switcher open the
+  drawer and send, as a new conversation; the top bar's Ask opens it as it is.
+  In the drawer the messages sit above the box (Enter sends, Shift+Enter is a
+  new line, it grows to eight lines), with the model picker, which the browser
+  remembers, and Send, or Stop while a turn runs. The list follows the newest
+  message unless you scroll up, when a "Jump to latest" button shows. History
+  lists the recent conversations of this machine and reopens one in the
+  drawer; New starts a fresh one. Nothing reloads the page: sending and the
+  proposal buttons are background requests.
+- **Streaming.** A running turn streams to the drawer over server-sent events
+  (`GET /assistant/<thread>/stream`, the same mechanism as the panel's
+  `/api/events`): `snapshot` with the text said so far when the stream opens
+  (so a reconnect resumes where the turn is), `delta` for text as Claude
+  produces it, `block` when a text block ends, `doing` for the tool it is in,
+  and `done` when the turn ends, with its error if it failed. On `done` the
+  drawer reads the finished conversation from the session's transcript once
+  (`GET /assistant/<thread>`). The stream ends with the turn, the client or the
+  server.
+- **Reading it.** Your messages are bubbles on the right; the assistant's
+  answers are prose. The tool calls between two answers fold into one quiet
+  line ("Looked at 6 things") that opens to the calls and their short
+  results; a call the guard refused stays visible in that list and is counted
+  on the line.
 - **Reading a session.** `iwork session tail <task|project>` gives the assistant
   the last messages a session said, for "what did the reviews master say about
   PR X" when nothing was recorded. It is read-only, user and assistant text
@@ -275,8 +297,10 @@ links.
   card in the conversation (it finds the conversation through
   `IWORK_ASSISTANT_THREAD`, which iworkd sets). Start does exactly what New
   task does (it needs `--allow-spawn`; without it the card shows the `iwork`
-  command to run); Edit opens New task filled in; Discard drops it. A project
-  card creates the project, with its goal as `PROJECT.md`.
+  command to run) and the card then offers "open the task"; Edit opens New
+  task filled in; Discard drops it. Start and Discard act in the drawer
+  without leaving the page. A project card creates the project, with its goal
+  as `PROJECT.md`.
 
 **What it may do.** Three layers hold it to an allowlist: Claude Code's own
 rules in `dontAsk` mode (anything not allowed is refused, whatever
@@ -424,7 +448,7 @@ Rules for changing either:
 | `IWORK_PR_SYNC_DAYS` | `10` | `--pr-sync-days`: the account's PRs opened in this many days |
 | `IWORK_GH` | `gh` | `--gh`: the `gh` it runs |
 | `IWORK_CLAUDE` | `claude` on PATH, else where its installers put it | `--claude`: the Claude Code the assistant on Now runs |
-| `IWORK_ASSISTANT_MODEL` | `claude-sonnet-5-5` | `--assistant-model`: the model it runs on by default; the picker beside Ask also offers Opus 5.5 and Haiku 5.5 for a turn |
+| `IWORK_ASSISTANT_MODEL` | `claude-sonnet-5-5` | `--assistant-model`: the model it runs on by default; the picker in the assistant drawer also offers Opus 5.5 and Haiku 5.5 for a turn |
 | `IWORK_ASSISTANT_TOOLS` | the list below | `--assistant-tools`: its allowlist; `+` in front adds to the default instead of replacing it |
 
 ## Security

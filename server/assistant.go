@@ -571,7 +571,29 @@ type turn struct {
 	live    strings.Builder
 	doing   string
 	stopped bool
-	done    chan struct{}
+	// blocks counts the text blocks that have ended: live is the current one,
+	// and a stream that sees blocks change knows the rest is in the transcript.
+	blocks int
+	wake   chan struct{}
+	done   chan struct{}
+}
+
+// bump wakes the streams watching the turn; t.mu must be held.
+func (t *turn) bump() {
+	close(t.wake)
+	t.wake = make(chan struct{})
+}
+
+// state is what a stream has to tell, with the channel that closes on the
+// next change; it is read in one step so no change falls between the two.
+func (t *turn) state() (TurnView, <-chan struct{}) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.viewLocked(), t.wake
+}
+
+func (t *turn) viewLocked() TurnView {
+	return TurnView{Running: true, Prompt: t.prompt, Live: t.live.String(), Doing: t.doing, Blocks: t.blocks, Started: t.started.UTC().Format(time.RFC3339)}
 }
 
 // TurnView is a running turn as the panel shows it: the text streaming in
@@ -581,6 +603,7 @@ type TurnView struct {
 	Prompt  string
 	Live    string
 	Doing   string
+	Blocks  int
 	Started string
 }
 
@@ -628,7 +651,21 @@ func (a *assistant) view(threadID string) (TurnView, string) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return TurnView{Running: true, Prompt: t.prompt, Live: t.live.String(), Doing: t.doing, Started: t.started.UTC().Format(time.RFC3339)}, ""
+	return t.viewLocked(), ""
+}
+
+// current is a thread's running turn, nil when none runs.
+func (a *assistant) current(threadID string) *turn {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.turns[threadID]
+}
+
+// lastError is why a thread's last turn failed or that it was stopped.
+func (a *assistant) lastError(threadID string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.lastErr[threadID]
 }
 
 func (a *assistant) running(threadID string) bool {
@@ -699,7 +736,7 @@ func (a *assistant) Send(ctx context.Context, threadID, prompt, model string) (A
 		return th, conflictf("%d conversations are already working; wait for one to finish", len(a.turns))
 	}
 	runCtx, cancel := context.WithTimeout(a.base, a.cfg.TurnLimit)
-	t := &turn{cancel: cancel, prompt: prompt, model: model, started: time.Now(), done: make(chan struct{})}
+	t := &turn{cancel: cancel, prompt: prompt, model: model, started: time.Now(), wake: make(chan struct{}), done: make(chan struct{})}
 	a.turns[th.ID] = t
 	delete(a.lastErr, th.ID)
 	a.mu.Unlock()
@@ -834,6 +871,7 @@ func (a *assistant) run(ctx context.Context, th AssistantThread, t *turn, cmd *e
 					case l.Event.Type == "content_block_start" && l.Event.ContentBlock.Type == "tool_use":
 						t.doing = l.Event.ContentBlock.Name
 					}
+					t.bump()
 					t.mu.Unlock()
 				case "assistant":
 					t.mu.Lock()
@@ -841,14 +879,17 @@ func (a *assistant) run(ctx context.Context, th AssistantThread, t *turn, cmd *e
 						switch b.Type {
 						case "text":
 							t.live.Reset()
+							t.blocks++
 						case "tool_use":
 							t.doing = toolLine(b.Name, b.Input)
 						}
 					}
+					t.bump()
 					t.mu.Unlock()
 				case "user":
 					t.mu.Lock()
 					t.doing = ""
+					t.bump()
 					t.mu.Unlock()
 				case "result":
 					sawResult = true

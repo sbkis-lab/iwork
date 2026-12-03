@@ -1,7 +1,12 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -43,6 +48,16 @@ case "$prompt" in
   echo $! > "$d/child"
   wait
   exit 0
+  ;;
+*stream*)
+  gate() { while [ ! -f "$d/$1" ]; do sleep 0.05; done; }
+  printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"alpha"}}}\n'
+  gate step1
+  printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"beta"}}}\n'
+  gate step2
+  printf '{"type":"assistant","message":{"content":[{"type":"text","text":"alphabeta"}]}}\n'
+  printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"gamma"}}}\n'
+  gate step3
   ;;
 *fail*)
   printf '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login"}\n'
@@ -255,14 +270,33 @@ func TestAssistantTurnRunsClaudeHeadlessAndResumes(t *testing.T) {
 	if !strings.HasSuffix(transcript, sid+".jsonl") {
 		t.Fatalf("transcript %q", transcript)
 	}
-	code, page := r.c.do("GET", "/?a="+id, nil, nil)
-	for _, want := range []string{"Answer to what did we decide about the export?", "Answer to and which task was it?", `id="as-q"`, "History"} {
+	code, page := r.c.do("GET", "/assistant/"+id, nil, nil)
+	for _, want := range []string{"Answer to what did we decide about the export?", "Answer to and which task was it?", `data-running=""`, `class="as-bubble"`} {
 		if code != 200 || !strings.Contains(page, want) {
-			t.Fatalf("Now shows the conversation (%s): %d", want, code)
+			t.Fatalf("the drawer shows the conversation (%s): %d", want, code)
+		}
+	}
+	if strings.Contains(page, "<html") {
+		t.Fatal("the conversation is a fragment")
+	}
+	// Nothing in the URL keeps a conversation: Now always opens with none, and
+	// the prompt box there only launches the drawer.
+	for _, path := range []string{"/", "/?a=" + id} {
+		code, page = r.c.do("GET", path, nil, nil)
+		if code != 200 || strings.Contains(page, "Answer to") || strings.Contains(page, "as-thread") {
+			t.Fatalf("GET %s shows no conversation: %d", path, code)
+		}
+		for _, want := range []string{`id="as-drawer"`, `id="as-launch-q"`, `id="ask-open"`} {
+			if !strings.Contains(page, want) {
+				t.Fatalf("GET %s lacks %s", path, want)
+			}
 		}
 	}
 	if strings.Index(page, `id="assistant"`) > strings.Index(page, `id="counters"`) {
 		t.Fatal("the prompt box comes before the counters")
+	}
+	if _, page = r.c.do("GET", "/tools", nil, nil); !strings.Contains(page, `id="as-drawer"`) {
+		t.Fatal("the drawer is on every page")
 	}
 }
 
@@ -302,7 +336,7 @@ func TestAssistantProposalIsStartedOrDiscarded(t *testing.T) {
 	if !strings.Contains(r.read("propose.out"), "Proposed task investigate/boom in api") {
 		t.Fatalf("propose answers: %s", r.read("propose.out"))
 	}
-	_, page := r.c.do("GET", "/?a="+id, nil, nil)
+	_, page := r.c.do("GET", "/assistant/"+id, nil, nil)
 	act := strconv.FormatInt(acts[0].ID, 10)
 	for _, want := range []string{"act-" + act, "/assistant/actions/" + act + "/start", "/new?action=" + act, "Investigate boom"} {
 		if !strings.Contains(page, want) {
@@ -380,7 +414,7 @@ func TestAssistantProposalWithoutSpawnShowsTheCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, page := r.c.do("GET", "/?a="+th.ID, nil, nil)
+	_, page := r.c.do("GET", "/assistant/"+th.ID, nil, nil)
 	if strings.Contains(page, "/assistant/actions/"+strconv.FormatInt(a.ID, 10)+"/start") {
 		t.Fatal("no Start without --allow-spawn")
 	}
@@ -406,8 +440,8 @@ func TestAssistantStopKillsTheTurn(t *testing.T) {
 		t.Fatalf("one turn at a time: %v", err)
 	}
 	_, page := r.c.do("GET", "/assistant/"+id, nil, nil)
-	if !strings.Contains(page, `hx-trigger="every 1s"`) || !strings.Contains(page, "Looking into it") || !strings.Contains(page, "Stop") {
-		t.Fatalf("the running turn polls, streams and offers Stop:\n%s", page)
+	if !strings.Contains(page, `data-running="1"`) || !strings.Contains(page, "Looking into it") || strings.Contains(page, "hx-trigger") {
+		t.Fatalf("the running turn shows what it has said, to be followed by the stream, not polled:\n%s", page)
 	}
 	if code, _ := r.c.do("POST", "/assistant/"+id+"/stop", url.Values{}, nil); code != 200 {
 		t.Fatalf("stop: %d", code)
@@ -421,8 +455,8 @@ func TestAssistantStopKillsTheTurn(t *testing.T) {
 		t.Fatalf("says it stopped: %q", e)
 	}
 	_, page = r.c.do("GET", "/assistant/"+id, nil, nil)
-	if strings.Contains(page, "every 1s") {
-		t.Fatal("polling ends with the turn")
+	if !strings.Contains(page, `data-running=""`) || !strings.Contains(page, "Stopped.") {
+		t.Fatalf("the conversation ends with the turn:\n%s", page)
 	}
 }
 
@@ -474,7 +508,7 @@ func TestAssistantErrorsShowInlineAndOnTheToolsChip(t *testing.T) {
 	if _, e := r.s.assistant.view(id); !strings.Contains(e, "Please run /login") {
 		t.Fatalf("inline: %q", e)
 	}
-	if _, page := r.c.do("GET", "/?a="+id, nil, nil); !strings.Contains(page, "Please run /login") {
+	if _, page := r.c.do("GET", "/assistant/"+id, nil, nil); !strings.Contains(page, "Please run /login") {
 		t.Fatal("Now shows the error in the conversation")
 	}
 	ts, _ := r.store.ToolStatuses(ctx, r.store.Self)
@@ -688,4 +722,192 @@ func TestAssistantGuardJudgesTheWordsBashPasses(t *testing.T) {
 			t.Errorf("%s: allowed=%v, want %v (%s)", cmd, got, ok, guardDecision("Bash", cmd, allow, deny))
 		}
 	}
+}
+
+// sseStream reads a conversation's event stream.
+type sseStream struct {
+	t      *testing.T
+	sc     *bufio.Scanner
+	cancel context.CancelFunc
+}
+
+func (r assistantRig) stream(thread string) sseStream {
+	r.c.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	req, _ := http.NewRequestWithContext(ctx, "GET", r.c.base+"/assistant/"+thread+"/stream", nil)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		cancel()
+		r.c.t.Fatal(err)
+	}
+	r.c.t.Cleanup(func() { cancel(); res.Body.Close() })
+	if ct := res.Header.Get("Content-Type"); res.StatusCode != 200 || ct != "text/event-stream" {
+		r.c.t.Fatalf("the stream: %d %s", res.StatusCode, ct)
+	}
+	return sseStream{t: r.c.t, sc: bufio.NewScanner(res.Body), cancel: cancel}
+}
+
+// next is the next event's name and data, past comments and retry hints.
+func (s sseStream) next() (string, map[string]any) {
+	s.t.Helper()
+	var name string
+	for s.sc.Scan() {
+		line := s.sc.Text()
+		switch {
+		case strings.HasPrefix(line, "event: "):
+			name = strings.TrimPrefix(line, "event: ")
+		case strings.HasPrefix(line, "data: "):
+			var d map[string]any
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &d); err != nil {
+				s.t.Fatalf("event %s: %v", name, err)
+			}
+			return name, d
+		}
+	}
+	s.t.Fatalf("the stream ended before the next event (%v)", s.sc.Err())
+	return "", nil
+}
+
+func (s sseStream) expect(name, key, want string) {
+	s.t.Helper()
+	got, d := s.next()
+	if got != name || (key != "" && fmt.Sprint(d[key]) != want) {
+		s.t.Fatalf("want %s with %s=%q, got %s %v", name, key, want, got, d)
+	}
+}
+
+func TestAssistantStreamFollowsATurnAndResumes(t *testing.T) {
+	r := newAssistantRig(t, false, time.Minute)
+	id := r.send("", "stream it")
+	deadline := time.Now().Add(10 * time.Second)
+	for mustView(r, id).Live != "alpha" {
+		if time.Now().After(deadline) {
+			t.Fatal("the turn never got going")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	step := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(r.dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	first := r.stream(id)
+	first.expect("snapshot", "live", "alpha")
+	step("step1")
+	first.expect("delta", "text", "beta")
+	first.cancel()
+
+	// A reconnect starts over from what the turn has said so far.
+	again := r.stream(id)
+	again.expect("snapshot", "live", "alphabeta")
+	step("step2")
+	again.expect("block", "blocks", "1")
+	if name, d := (func() (string, map[string]any) { n, d := again.next(); return n, d })(); name != "delta" || d["text"] != "gamma" {
+		t.Fatalf("the next block's text follows: %s %v", name, d)
+	}
+	step("step3")
+	for name, _ := again.next(); name != "done"; name, _ = again.next() {
+	}
+	r.wait(id)
+
+	// A turn that is over answers done at once, with why it failed if it did.
+	late := r.stream(id)
+	late.expect("done", "", "")
+}
+
+func TestAssistantStreamOfAnIdleOrUnknownConversation(t *testing.T) {
+	r := newAssistantRig(t, false, time.Minute)
+	if code, _ := r.c.do("GET", "/assistant/nope/stream", nil, nil); code != 404 {
+		t.Fatalf("no such conversation: %d", code)
+	}
+	id := r.send("", "fail please")
+	r.wait(id)
+	r.stream(id).expect("done", "error", "Invalid API key · Please run /login")
+}
+
+func TestAssistantStopEndsTheStream(t *testing.T) {
+	r := newAssistantRig(t, false, time.Minute)
+	id := r.send("", "sleep on it")
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(mustView(r, id).Live, "Looking into it") {
+		if time.Now().After(deadline) {
+			t.Fatal("the turn never got going")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	s := r.stream(id)
+	s.expect("snapshot", "live", "Looking into it")
+	if code, _ := r.c.do("POST", "/assistant/"+id+"/stop", url.Values{}, map[string]string{"X-Iwork-Fetch": "1"}); code != 204 {
+		t.Fatalf("stop: %d", code)
+	}
+	s.expect("done", "error", "Stopped.")
+}
+
+func TestAssistantFoldsToolCallsIntoOneLine(t *testing.T) {
+	items := []TranscriptItem{
+		{Kind: "user", Text: "what is going on?"},
+		{Kind: "assistant", Text: "I will look."},
+		{Kind: "tool", Text: "Bash: iwork search export"},
+		{Kind: "result", Text: "3 hits"},
+		{Kind: "tool", Text: "Read: /etc/hosts"},
+		{Kind: "result", Text: "Refused: /etc/hosts is outside the folders the iwork assistant may read", Err: true},
+		{Kind: "tool", Text: "Grep: boom"},
+		{Kind: "result", Text: "boom.go:1"},
+		{Kind: "assistant", Text: "It is **boom**."},
+	}
+	parts := fold(items)
+	if len(parts) != 4 || parts[3].Item == nil || parts[2].Item != nil || parts[2].Looked != 3 || parts[2].Refused != 1 || len(parts[2].Calls) != 6 {
+		t.Fatalf("one fold between the two answers: %+v", parts)
+	}
+	var b bytes.Buffer
+	v := assistantView{Thread: &AssistantThread{ID: "t1", Title: "x"}, Blocks: interleave(items, nil)}
+	if err := pages["overview"].ExecuteTemplate(&b, "assistantconv", v); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Looked at 3 things", "1 refused", "Refused: /etc/hosts is outside", `class="as-bubble"`, "<strong>boom</strong>"} {
+		if !strings.Contains(b.String(), want) {
+			t.Fatalf("the conversation shows %q:\n%s", want, b.String())
+		}
+	}
+	if strings.Count(b.String(), "<details") != 1 {
+		t.Fatalf("the calls fold into one line:\n%s", b.String())
+	}
+}
+
+func TestAssistantDrawerSendsAndActsWithoutAPageReload(t *testing.T) {
+	r := newAssistantRig(t, true, time.Minute)
+	fetch := map[string]string{"X-Iwork-Fetch": "1"}
+	code, id := r.c.do("POST", "/assistant", url.Values{"prompt": {"please propose a task"}, "thread": {""}}, fetch)
+	id = strings.TrimSpace(id)
+	if code != 200 || len(id) < 8 {
+		t.Fatalf("a fetched send answers with the conversation: %d %q", code, id)
+	}
+	r.wait(id)
+	acts, _ := r.store.Actions(context.Background(), id)
+	if len(acts) != 1 {
+		t.Fatalf("proposal: %+v (%s)", acts, r.read("propose.out"))
+	}
+	if code, out := r.c.do("POST", "/assistant", url.Values{"prompt": {" "}}, fetch); code != 400 || !strings.Contains(out, "ask something") {
+		t.Fatalf("an empty ask is refused: %d %s", code, out)
+	}
+
+	card := strconv.FormatInt(acts[0].ID, 10)
+	code, out := r.c.do("POST", "/assistant/actions/"+card+"/discard", url.Values{}, fetch)
+	if code != 200 || !strings.Contains(out, "s-discarded") || !strings.Contains(out, `id="act-`+card+`"`) || strings.Contains(out, "<html") {
+		t.Fatalf("the card comes back as it now is: %d %s", code, out)
+	}
+
+	// Without the script it is a form post, which lands on Now with nothing open.
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := noFollow.PostForm(r.c.base+"/assistant", url.Values{"prompt": {"again"}, "thread": {id}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 303 || res.Header.Get("Location") != "/" {
+		t.Fatalf("a form post goes back to Now: %d %s", res.StatusCode, res.Header.Get("Location"))
+	}
+	r.wait(id)
 }
