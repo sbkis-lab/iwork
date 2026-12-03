@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -10,11 +11,20 @@ import (
 	"time"
 )
 
-// convBlock is a run of transcript items, or one proposal card where it was
+// convBlock is a run of the conversation, or one proposal card where it was
 // made in the conversation.
 type convBlock struct {
-	Items  []TranscriptItem
+	Parts  []convPart
 	Action *actionView
+}
+
+// convPart is one message, or the tool calls between two messages folded
+// into one line.
+type convPart struct {
+	Item    *TranscriptItem
+	Calls   []TranscriptItem
+	Looked  int
+	Refused int
 }
 
 type actionView struct {
@@ -26,26 +36,21 @@ type actionView struct {
 	TaskURL  string
 }
 
+// assistantView is one conversation as the drawer shows it.
 type assistantView struct {
-	On      bool
-	Models  []modelChoice
-	Threads []AssistantThread
-	Thread  *AssistantThread
-	Blocks  []convBlock
-	Turn    TurnView
-	Error   string
-	Spawn   bool
+	Thread *AssistantThread
+	Blocks []convBlock
+	Turn   TurnView
+	Error  string
 }
 
 const assistantItems = 160
 
+func (s *Server) spawnOn() bool { return s.config.AllowSpawn && s.config.IworkBin != "" }
+
 func (s *Server) assistantView(ctx context.Context, threadID string) assistantView {
 	a := s.assistant
-	v := assistantView{On: a.on(), Models: a.cfg.models(), Spawn: s.config.AllowSpawn && s.config.IworkBin != ""}
-	v.Threads, _ = s.store.Threads(ctx, 12)
-	if threadID == "" {
-		return v
-	}
+	var v assistantView
 	th, err := s.store.Thread(ctx, threadID)
 	if err != nil {
 		return v
@@ -62,7 +67,7 @@ func (s *Server) assistantView(ctx context.Context, threadID string) assistantVi
 	acts, _ := s.store.Actions(ctx, th.ID)
 	views := make([]*actionView, 0, len(acts))
 	for _, act := range acts {
-		views = append(views, s.actionView(act, v.Spawn))
+		views = append(views, s.actionView(act, s.spawnOn()))
 	}
 	v.Blocks = interleave(items, views)
 	return v
@@ -93,7 +98,7 @@ func interleave(items []TranscriptItem, acts []*actionView) []convBlock {
 	var run []TranscriptItem
 	flush := func() {
 		if len(run) > 0 {
-			out = append(out, convBlock{Items: run})
+			out = append(out, convBlock{Parts: fold(run)})
 			run = nil
 		}
 	}
@@ -112,6 +117,48 @@ func interleave(items []TranscriptItem, acts []*actionView) []convBlock {
 		out = append(out, convBlock{Action: acts[next]})
 	}
 	return out
+}
+
+// fold turns the tool calls and results between two messages into one part,
+// so the answer is what the eye lands on.
+func fold(items []TranscriptItem) []convPart {
+	var out []convPart
+	var calls *convPart
+	flush := func() {
+		if calls == nil {
+			return
+		}
+		if calls.Looked == 0 {
+			calls.Looked = len(calls.Calls)
+		}
+		out = append(out, *calls)
+		calls = nil
+	}
+	for i := range items {
+		it := items[i]
+		if it.Kind != "tool" && it.Kind != "result" {
+			flush()
+			out = append(out, convPart{Item: &items[i]})
+			continue
+		}
+		if calls == nil {
+			calls = &convPart{}
+		}
+		calls.Calls = append(calls.Calls, it)
+		switch {
+		case it.Kind == "tool":
+			calls.Looked++
+		case it.Err && strings.HasPrefix(it.Text, "Refused:"):
+			calls.Refused++
+		}
+	}
+	flush()
+	return out
+}
+
+// Summary is the line a folded run of calls shows.
+func (p convPart) Summary() string {
+	return "Looked at " + plural(p.Looked, "thing")
 }
 
 func (s *Server) actionView(a AssistantAction, spawn bool) *actionView {
@@ -133,6 +180,9 @@ func (s *Server) actionView(a AssistantAction, spawn bool) *actionView {
 	return v
 }
 
+// uiAssistantSend starts a turn. The drawer fetches it and gets the
+// conversation's id back; a plain form post lands on Now with nothing open,
+// since no conversation is kept in the URL.
 func (s *Server) uiAssistantSend(w http.ResponseWriter, r *http.Request) {
 	th, err := s.assistant.Send(r.Context(), r.FormValue("thread"), r.FormValue("prompt"), r.FormValue("model"))
 	if err != nil {
@@ -146,29 +196,129 @@ func (s *Server) uiAssistantSend(w http.ResponseWriter, r *http.Request) {
 		writeText(w, http.StatusOK, th.ID)
 		return
 	}
-	to := "/#assistant"
-	if th.ID != "" {
-		to = "/?a=" + th.ID + "#assistant"
-	}
-	http.Redirect(w, r, to, http.StatusSeeOther)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-// uiAssistantConv is the conversation alone, which the page polls while a
-// turn runs.
-func (s *Server) uiAssistantConv(w http.ResponseWriter, r *http.Request) {
-	v := s.assistantView(r.Context(), r.PathValue("id"))
-	if v.Thread == nil {
-		http.Error(w, "no such conversation", http.StatusNotFound)
-		return
-	}
+func (s *Server) renderAssistant(w http.ResponseWriter, name string, data any) {
 	var b bytes.Buffer
-	if err := pages["overview"].ExecuteTemplate(&b, "assistantpoll", v); err != nil {
+	if err := pages["overview"].ExecuteTemplate(&b, name, data); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = b.WriteTo(w)
+}
+
+// uiAssistantConv is one conversation as the drawer shows it, read from the
+// session's transcript.
+func (s *Server) uiAssistantConv(w http.ResponseWriter, r *http.Request) {
+	v := s.assistantView(r.Context(), r.PathValue("id"))
+	if v.Thread == nil {
+		http.Error(w, "no such conversation", http.StatusNotFound)
+		return
+	}
+	s.renderAssistant(w, "assistantconv", v)
+}
+
+const assistantThreadsShown = 20
+
+// uiAssistantThreads is the drawer's History: this machine's recent
+// conversations.
+func (s *Server) uiAssistantThreads(w http.ResponseWriter, r *http.Request) {
+	ths, _ := s.store.Threads(r.Context(), assistantThreadsShown)
+	s.renderAssistant(w, "assistantthreads", ths)
+}
+
+type streamState struct {
+	Live   string `json:"live"`
+	Doing  string `json:"doing"`
+	Blocks int    `json:"blocks"`
+}
+
+type streamDone struct {
+	Error string `json:"error,omitempty"`
+}
+
+func sseEvent(w http.ResponseWriter, f http.Flusher, name string, v any) {
+	b, _ := json.Marshal(v)
+	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
+	f.Flush()
+}
+
+// uiAssistantStream follows a running turn: a snapshot of what it has said
+// so far, then the text as it arrives (delta), the end of a text block
+// (block), the tool it is in (doing), and done when it ends, after which
+// the finished conversation is read from the transcript. A client that
+// reconnects gets a new snapshot, so it resumes where the turn is. A turn
+// that is not running answers done at once.
+func (s *Server) uiAssistantStream(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.store.Thread(r.Context(), id); err != nil {
+		http.Error(w, "no such conversation", http.StatusNotFound)
+		return
+	}
+	f, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	fmt.Fprint(w, "retry: 3000\n\n")
+	f.Flush()
+	t := s.assistant.current(id)
+	if t == nil {
+		sseEvent(w, f, "done", streamDone{Error: s.assistant.lastError(id)})
+		return
+	}
+	tick := time.NewTicker(20 * time.Second)
+	defer tick.Stop()
+	var sent *streamState
+	// emit tells what changed since the last call; deltas coalesce, and a
+	// block that ended between two calls only costs the text it held, which
+	// the transcript has.
+	emit := func() <-chan struct{} {
+		v, wake := t.state()
+		cur := streamState{Live: v.Live, Doing: v.Doing, Blocks: v.Blocks}
+		switch {
+		case sent == nil:
+			sseEvent(w, f, "snapshot", cur)
+		default:
+			live := 0
+			if cur.Blocks != sent.Blocks {
+				sseEvent(w, f, "block", map[string]int{"blocks": cur.Blocks})
+			} else {
+				live = len(sent.Live)
+			}
+			if len(cur.Live) > live {
+				sseEvent(w, f, "delta", map[string]string{"text": cur.Live[live:]})
+			}
+			if cur.Doing != sent.Doing {
+				sseEvent(w, f, "doing", map[string]string{"text": cur.Doing})
+			}
+		}
+		sent = &cur
+		return wake
+	}
+	for {
+		wake := emit()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-s.streams.Done():
+			return
+		case <-t.done:
+			emit()
+			sseEvent(w, f, "done", streamDone{Error: s.assistant.lastError(id)})
+			return
+		case <-wake:
+		case <-tick.C:
+			fmt.Fprint(w, ": keepalive\n\n")
+			f.Flush()
+		}
+	}
 }
 
 func (s *Server) uiAssistantStop(w http.ResponseWriter, r *http.Request) {
@@ -180,7 +330,7 @@ func (s *Server) uiAssistantStop(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	http.Redirect(w, r, "/?a="+id+"#assistant", http.StatusSeeOther)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) uiAssistantAction(w http.ResponseWriter, r *http.Request) {
@@ -208,10 +358,15 @@ func (s *Server) uiAssistantAction(w http.ResponseWriter, r *http.Request) {
 		flash(w, r, storeMessage(err))
 	}
 	if fetched(r) {
-		w.WriteHeader(http.StatusNoContent)
+		// The card as it is now, which the drawer puts in place of the old one.
+		if a, err = s.store.Action(ctx, id); err != nil {
+			s.uiStoreError(w, r, err)
+			return
+		}
+		s.renderAssistant(w, "ascard", s.actionView(a, s.spawnOn()))
 		return
 	}
-	http.Redirect(w, r, fmt.Sprintf("/?a=%s#act-%d", a.ThreadID, a.ID), http.StatusSeeOther)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 const actionResultMax = 4000

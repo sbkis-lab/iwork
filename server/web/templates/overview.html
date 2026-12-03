@@ -1,5 +1,11 @@
 {{define "content"}}
-{{template "assistant" .Assistant}}
+<section class="panel as-launch" id="assistant">
+  <form method="post" action="/assistant" class="as-launch-form" id="as-launch">
+    <textarea name="prompt" id="as-launch-q" rows="2" required aria-label="Ask iwork" placeholder="Ask iwork: paste an error link to investigate, or ask what happened to something"{{if not .AssistantOn}} disabled{{end}}></textarea>
+    <button class="mini"{{if not .AssistantOn}} disabled{{end}} title="Enter sends, Shift+Enter is a new line">Ask</button>
+  </form>
+  {{if not .AssistantOn}}<p class="muted small as-off">The assistant needs Claude Code on this machine: install it, or start iworkd with <code>--claude &lt;path&gt;</code>.</p>{{end}}
+</section>
 <div class="counters" id="counters" role="toolbar" aria-label="Filter the inbox">
   <button type="button" class="ctr{{if .Waiting}} hot{{end}}" data-f="agent" aria-pressed="false"><b>{{len .Waiting}}</b> agent{{if ne (len .Waiting) 1}}s{{end}} waiting</button>
   <button type="button" class="ctr" data-f="decide" aria-pressed="false"><b>{{len .Decide}}</b> decision{{if ne (len .Decide) 1}}s{{end}} for you</button>
@@ -105,44 +111,3 @@
   <div class="clamp" data-key="e{{.ID}}">{{template "entrysel" .}}<span class="kind k-{{.Kind}}">{{.Kind}}</span>{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{template "entrytext" .}}</div>
   {{template "entryacts" .}}
 </li>{{end}}
-
-{{define "assistant"}}<section class="panel assistant{{if .Thread}} open{{end}}" id="assistant">
-  <form method="post" action="/assistant" class="as-form" id="as-form">
-    <input type="hidden" name="thread" value="{{with .Thread}}{{.ID}}{{end}}">
-    <textarea name="prompt" id="as-q" rows="2" required aria-label="Ask iwork" placeholder="{{if .Thread}}Reply{{else}}Ask iwork: paste an error link to investigate, or ask what happened to something{{end}}"{{if or .Turn.Running (not .On)}} disabled{{end}}{{if not .On}} data-off{{end}}></textarea>
-    <span class="as-side">
-      <select name="model" class="as-model" id="as-model" aria-label="Model" title="The model this turn runs on">{{range .Models}}<option value="{{.ID}}">{{.Label}}</option>{{end}}</select>
-      <span id="as-ctl">{{template "assistantctl" .}}</span>
-      {{if .Threads}}<details class="pop as-threads" id="as-threads"><summary class="minibtn" title="Earlier conversations">History</summary>
-        <ul>{{range .Threads}}<li><a href="/?a={{.ID}}#assistant"{{if $.Thread}}{{if eq .ID $.Thread.ID}} class="cur"{{end}}{{end}}>{{.Title}}</a> <time class="muted" title="{{.UpdatedAt}}">{{ago .UpdatedAt}}</time></li>{{end}}</ul></details>{{end}}
-      {{if .Thread}}<a class="minibtn" href="/#assistant" title="Close this conversation and start a new one">New</a>{{end}}
-    </span>
-  </form>
-  {{if not .On}}<p class="muted small as-off">The assistant needs Claude Code on this machine: install it, or start iworkd with <code>--claude &lt;path&gt;</code>.</p>{{end}}
-  {{if .Thread}}{{template "assistantconv" .}}{{end}}
-</section>{{end}}
-
-{{define "assistantctl"}}{{if .Turn.Running}}<span class="as-busy">working {{dur .Turn.Started}}</span><button class="mini quiet" formaction="/assistant/{{.Thread.ID}}/stop" formnovalidate title="Stop this turn">Stop</button>{{else}}<button class="mini"{{if not .On}} disabled{{end}} title="Enter sends, Shift+Enter is a new line">Ask</button>{{end}}{{end}}
-
-{{define "assistantconv"}}<div class="as-conv tile-body" id="as-conv" data-running="{{if .Turn.Running}}1{{end}}"{{if .Turn.Running}} hx-get="/assistant/{{.Thread.ID}}" hx-trigger="every 1s" hx-swap="outerHTML"{{end}}>
-  {{range .Blocks}}{{with .Items}}{{template "tilebody" .}}{{end}}{{with .Action}}{{template "ascard" .}}{{end}}{{end}}
-  {{if .Turn.Running}}<div class="ti assistant prose as-live">{{with .Turn.Live}}{{md .}}{{end}}<span class="as-doing">{{with .Turn.Doing}}{{.}}{{else}}thinking{{end}}…</span></div>{{end}}
-  {{with .Error}}<p class="error as-err">{{.}}</p>{{end}}
-</div>{{end}}
-
-{{define "assistantpoll"}}{{template "assistantconv" .}}<span id="as-ctl" hx-swap-oob="true">{{template "assistantctl" .}}</span>{{end}}
-
-{{define "ascard"}}<div class="as-card s-{{.State}}" id="act-{{.ID}}">
-  <div class="as-card-h"><span class="as-kind">{{if eq .Kind "task"}}New task{{else}}New project{{end}}</span> <code>{{.Title}}</code>{{if ne .State "pending"}} <span class="badge">{{.State}}</span>{{end}}{{with .TaskURL}} <a href="{{.}}">open the task</a>{{end}}</div>
-  {{with .Task}}<div class="as-meta">repos <b>{{$.Repos}}</b> · {{with .Project}}project <b>{{.}}</b>{{else}}standalone{{end}}{{with .From}} · from <b>{{.}}</b>{{end}}</div>
-  {{with .Message}}<div class="as-msg">{{.}}</div>{{end}}
-  {{with .Brief}}<details class="as-brief"><summary>brief</summary><pre class="text">{{.}}</pre></details>{{end}}{{end}}
-  {{with .Project}}{{with .Goal}}<div class="as-msg">{{.}}</div>{{end}}{{end}}
-  {{if or (eq .State "pending") (eq .State "failed")}}<div class="as-acts">
-    {{if .CanStart}}<form method="post" action="/assistant/actions/{{.ID}}/start"><button class="mini">Start</button></form>{{end}}
-    {{if .Task}}<a class="minibtn" href="/new?action={{.ID}}">Edit</a>{{end}}
-    <form method="post" action="/assistant/actions/{{.ID}}/discard"><button class="mini quiet">Discard</button></form>
-  </div>
-  {{if and .Task (not .CanStart)}}<div class="as-cmd"><span class="muted small">Starting tasks from the panel is off here; run:</span><pre class="text">{{.Command}}</pre></div>{{end}}{{end}}
-  {{with .Result}}<details class="as-result"{{if eq $.State "failed"}} open{{end}}><summary>{{if eq $.State "failed"}}why it failed{{else}}output{{end}}</summary><pre class="text">{{.}}</pre></details>{{end}}
-</div>{{end}}

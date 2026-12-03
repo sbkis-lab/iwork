@@ -1913,10 +1913,10 @@ test_hook_registers_the_assistant_role() {
   assert_no_grep_str "and it ends" "sess-asst" "$(sbcurl -s "$SB_SERVER_URL/api/sessions?format=json")"
 }
 
-# A conversation with the assistant, as the panel's prompt box starts one.
+# A conversation with the assistant, as the drawer starts one: the answer to a
+# fetched send is the conversation's id.
 assistant_thread() {
-  sbcurl -s -o /dev/null -w '%{redirect_url}' -X POST --data-urlencode "prompt=$1" "$SB_SERVER_URL/assistant" |
-    sed -n 's/.*[?&]a=\([^&#]*\).*/\1/p'
+  sbcurl -s -X POST -H 'X-Iwork-Fetch: 1' --data-urlencode "prompt=$1" "$SB_SERVER_URL/assistant" | tr -d '[:space:]'
 }
 
 test_propose_is_the_assistants() {
@@ -1945,8 +1945,8 @@ test_propose_stores_a_card_for_the_operator() {
   out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose project exports --goal "Exports that work" 2>&1)"
   assert_contains "a project is proposed" "Proposed project exports" "$out"
 
-  page="$(sbcurl -s "$SB_SERVER_URL/?a=$thread")"
-  assert_contains "Now shows the task card" "investigate/boom" "$page"
+  page="$(sbcurl -s "$SB_SERVER_URL/assistant/$thread")"
+  assert_contains "the drawer shows the task card" "investigate/boom" "$page"
   assert_contains "with its first prompt" "Why does the export fail?" "$page"
   assert_contains "and its brief" "The stack trace points at the exporter." "$page"
   assert_contains "and the project card" "Exports that work" "$page"

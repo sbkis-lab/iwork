@@ -8,7 +8,7 @@
 {{with .Assigned}}<p class="ok">{{len $.Todos}} todo{{if ne (len $.Todos) 1}}s{{end}} assigned to <a href="/t/{{.ID}}">{{.Name}}</a>.</p>{{end}}
 {{with .AssignError}}<p class="error">Todos not assigned: {{.}}</p>{{end}}
 {{if .Output}}<pre class="text">{{.Output}}</pre>{{end}}
-{{with .Action}}<p class="note">Proposed by the assistant. <a href="/?a={{.ThreadID}}#act-{{.ID}}">Back to the conversation</a></p>{{end}}
+{{with .Action}}<p class="note">Proposed by the assistant; its conversation is under History in the Ask drawer.</p>{{end}}
 <form method="post" action="/new" class="stack">
   {{with .Action}}<input type="hidden" name="action" value="{{.ID}}">{{end}}
   <label>Project

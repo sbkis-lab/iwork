@@ -1,0 +1,55 @@
+{{define "drawer"}}<aside class="drawer" id="as-drawer" aria-label="Ask iwork">
+  <header class="dr-head">
+    <strong class="dr-title" id="as-title">Ask iwork</strong>
+    <span class="grow"></span>
+    <button type="button" class="mini quiet" id="as-new" title="Start a new conversation">New</button>
+    <button type="button" class="mini quiet" id="as-hist" aria-expanded="false" aria-controls="as-history" title="Earlier conversations">History</button>
+    <button type="button" class="dr-x" id="as-close" aria-label="Close" title="Close (Esc)">&times;</button>
+  </header>
+  <div class="dr-history" id="as-history" hidden><ul></ul></div>
+  <div class="dr-body">
+    <div class="dr-conv" id="as-conv" aria-live="polite">{{template "asempty"}}</div>
+    <button type="button" class="dr-jump" id="as-jump" hidden>Jump to latest</button>
+  </div>
+  <form class="dr-form" id="as-form" method="post" action="/assistant">
+    <textarea name="prompt" id="as-q" rows="2" aria-label="Ask iwork" placeholder="{{if .AssistantOn}}Ask iwork{{else}}The assistant is off{{end}}"{{if not .AssistantOn}} disabled{{end}}></textarea>
+    <div class="dr-side">
+      <select name="model" class="as-model" id="as-model" aria-label="Model" title="The model this turn runs on">{{range .AssistantModels}}<option value="{{.ID}}">{{.Label}}</option>{{end}}</select>
+      <button id="as-send"{{if not .AssistantOn}} disabled{{end}} title="Enter sends, Shift+Enter is a new line">Send</button>
+      <button type="button" class="quiet" id="as-stop" hidden title="Stop this turn">Stop</button>
+    </div>
+  </form>
+  {{if not .AssistantOn}}<p class="muted small as-off">The assistant needs Claude Code on this machine: install it, or start iworkd with <code>--claude &lt;path&gt;</code>.</p>{{end}}
+</aside>{{end}}
+
+{{define "asempty"}}<p class="dr-empty">Ask about what happened to something, or paste an error link to investigate. Nothing starts until you press Start on a proposal.</p>{{end}}
+
+{{define "assistantconv"}}<div class="as-thread" data-thread="{{.Thread.ID}}" data-title="{{.Thread.Title}}" data-running="{{if .Turn.Running}}1{{end}}" data-blocks="{{.Turn.Blocks}}">
+  {{range .Blocks}}{{range .Parts}}{{template "aspart" .}}{{end}}{{with .Action}}{{template "ascard" .}}{{end}}{{end}}
+  {{if .Turn.Running}}<div class="as-live" id="as-live"><div class="as-frozen"></div><div class="as-now">{{.Turn.Live}}</div><div class="as-doing">{{if .Turn.Doing}}{{.Turn.Doing}}{{else if .Turn.Live}}writing{{else}}thinking{{end}}…</div></div>{{end}}
+  {{with .Error}}<p class="error as-err">{{.}}</p>{{end}}
+</div>{{end}}
+
+{{define "aspart"}}{{with .Item}}{{if eq .Kind "user"}}<div class="as-me"><div class="as-bubble">{{.Text}}</div></div>
+{{else if eq .Kind "assistant"}}<div class="as-said prose">{{md .Text}}</div>
+{{else if eq .Kind "compact"}}<details class="as-calls"><summary>context compacted</summary><div class="as-compact">{{.Text}}</div></details>
+{{end}}{{else}}<details class="as-calls"><summary>{{.Summary}}{{with .Refused}} <span class="rf">· {{.}} refused</span>{{end}}</summary>
+  <ul>{{range .Calls}}<li class="{{if eq .Kind "tool"}}call{{else}}out{{end}}{{if .Err}} err{{end}}">{{.Text}}</li>{{end}}</ul></details>
+{{end}}{{end}}
+
+{{define "assistantthreads"}}{{range .}}<li><button type="button" class="as-th" data-thread="{{.ID}}"><span class="t">{{.Title}}</span><time title="{{.UpdatedAt}}">{{ago .UpdatedAt}}</time></button></li>{{else}}<li class="quiet-line">No earlier conversations.</li>{{end}}{{end}}
+
+{{define "ascard"}}<div class="as-card s-{{.State}}" id="act-{{.ID}}">
+  <div class="as-card-h"><span class="as-kind">{{if eq .Kind "task"}}New task{{else}}New project{{end}}</span> <code>{{.Title}}</code>{{if ne .State "pending"}} <span class="badge">{{.State}}</span>{{end}}{{with .TaskURL}} <a href="{{.}}">open the task</a>{{end}}</div>
+  {{with .Task}}<div class="as-meta">repos <b>{{$.Repos}}</b> · {{with .Project}}project <b>{{.}}</b>{{else}}standalone{{end}}{{with .From}} · from <b>{{.}}</b>{{end}}</div>
+  {{with .Message}}<div class="as-msg">{{.}}</div>{{end}}
+  {{with .Brief}}<details class="as-brief"><summary>brief</summary><pre class="text">{{.}}</pre></details>{{end}}{{end}}
+  {{with .Project}}{{with .Goal}}<div class="as-msg">{{.}}</div>{{end}}{{end}}
+  {{if or (eq .State "pending") (eq .State "failed")}}<div class="as-acts">
+    {{if .CanStart}}<form method="post" action="/assistant/actions/{{.ID}}/start"><button class="mini">Start</button></form>{{end}}
+    {{if .Task}}<a class="minibtn" href="/new?action={{.ID}}">Edit</a>{{end}}
+    <form method="post" action="/assistant/actions/{{.ID}}/discard"><button class="mini quiet">Discard</button></form>
+  </div>
+  {{if and .Task (not .CanStart)}}<div class="as-cmd"><span class="muted small">Starting tasks from the panel is off here; run:</span><pre class="text">{{.Command}}</pre></div>{{end}}{{end}}
+  {{with .Result}}<details class="as-result"{{if eq $.State "failed"}} open{{end}}><summary>{{if eq $.State "failed"}}why it failed{{else}}output{{end}}</summary><pre class="text">{{.}}</pre></details>{{end}}
+</div>{{end}}

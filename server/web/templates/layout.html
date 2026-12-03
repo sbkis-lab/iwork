@@ -13,6 +13,7 @@
   <button type="button" class="menu" id="menu" aria-label="Show navigation" aria-controls="side" aria-expanded="false">{{template "ico" "menu"}}</button>
   <a class="brand" href="/">iwork</a>
   <button type="button" class="jump" id="jump" aria-haspopup="dialog" title="Jump to a project, task, PR or todo">{{template "ico" "search"}}<span class="jl">Jump to project, task, PR…</span><kbd>⌘K</kbd></button>
+  <button type="button" class="askbtn" id="ask-open" aria-controls="as-drawer" aria-expanded="false" title="Ask iwork">Ask</button>
   <span class="grow"></span>
   {{if multi}}{{with .Me}}<span class="machine" title="This panel's machine">{{.Name}}</span>{{end}}{{end}}
   <span id="tools" class="tools" hx-get="/tools/chips" hx-trigger="iwork:changed from:body throttle:2s, every 15s" hx-swap="innerHTML">{{template "toolchips" .Tools}}</span>
@@ -32,6 +33,7 @@
     <div class="sw-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> go</span><span><kbd>⌘</kbd><kbd>Enter</kbd> ask iwork</span><span><kbd>Esc</kbd> close</span><span><kbd>N</kbd> next waiting</span><span><kbd>G</kbd> <kbd>P</kbd> project</span></div>
   </div>
 </div>
+{{template "drawer" .}}
 <div id="selbar" class="selbar" role="region" aria-label="Selection" hidden>
   <span class="n"></span>
   <span class="g" data-g="todo">

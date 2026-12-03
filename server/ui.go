@@ -31,7 +31,7 @@ var pages = map[string]*template.Template{}
 
 func init() {
 	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs"} {
-		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/nav.html", "web/templates/"+page+".html"))
+		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/nav.html", "web/templates/assistant.html", "web/templates/"+page+".html"))
 	}
 }
 
@@ -359,7 +359,9 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, status int
 			data["Nav"] = s.navFor(b, r.URL.Path, project, task)
 		}
 	}
-	data["Spawn"] = s.config.AllowSpawn && s.config.IworkBin != ""
+	data["Spawn"] = s.spawnOn()
+	data["AssistantOn"] = s.assistant.on()
+	data["AssistantModels"] = s.assistant.cfg.models()
 	data["Memories"] = s.config.ClaudeDir != ""
 	if me, err := s.store.Server(r.Context(), s.store.Self); err == nil {
 		data["Me"] = me
@@ -483,7 +485,9 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("GET /prs", s.uiPRs)
 	m.HandleFunc("GET /api/switch", s.apiSwitch)
 	m.HandleFunc("POST /assistant", s.uiAssistantSend)
+	m.HandleFunc("GET /assistant/threads", s.uiAssistantThreads)
 	m.HandleFunc("GET /assistant/{id}", s.uiAssistantConv)
+	m.HandleFunc("GET /assistant/{id}/stream", s.uiAssistantStream)
 	m.HandleFunc("POST /assistant/{id}/stop", s.uiAssistantStop)
 	m.HandleFunc("POST /assistant/actions/{id}/{action}", s.uiAssistantAction)
 }
@@ -644,8 +648,7 @@ func (s *Server) uiOverview(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "overview", pageData{"Title": "Now", "board": b, "Inbox": s.inbox(ctx, b, waiting), "Waiting": waiting, "Working": working, "Idle": idle,
 		"Active": cards, "ActiveSpan": span, "ActiveMore": more, "Decisions": decisions, "Todos": todos, "Activity": activity,
 		"Revised": s.revisedEntries(ctx, 12), "Tab": tab, "Decide": b.Decide, "Ready": b.Ready, "Attention": b.Attention,
-		"AllTools": b.Tools, "NeedTools": b.NeedTools, "Queue": queueGroups(b.Queue), "QueueCount": len(b.Queue), "QueueProjects": b.All, "Poll": "60s",
-		"Assistant": s.assistantView(ctx, r.URL.Query().Get("a"))})
+		"AllTools": b.Tools, "NeedTools": b.NeedTools, "Queue": queueGroups(b.Queue), "QueueCount": len(b.Queue), "QueueProjects": b.All, "Poll": "60s"})
 }
 
 // decideTodos are the open decide todos, a project's or every one, that are
