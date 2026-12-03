@@ -299,6 +299,95 @@ func (s *Store) Docs(ctx context.Context, f DocFilter) ([]Document, error) {
 	return out, rows.Err()
 }
 
+// DocEntry is a document in the global list: who wrote its current version,
+// by the session that did. An empty By is the operator (the panel or a
+// terminal), whose writes carry no session.
+type DocEntry struct {
+	Document
+	By     string `json:"by"`
+	ByRole string `json:"by_role"`
+	ByURL  string `json:"-"`
+}
+
+// ByAgent: the current version was written by an agent session.
+func (e DocEntry) ByAgent() bool { return e.By != "" }
+
+type DocListFilter struct {
+	Kind      string
+	ProjectID string
+	// Text is matched against the document's path, ignoring case.
+	Text string
+	// AgentOnly keeps documents whose current version an agent wrote: the
+	// operator's own edit replaces it, so an edit by you clears the document.
+	AgentOnly bool
+	Limit     int
+	Offset    int
+}
+
+// DocList is every live document, newest update first. Archives, the imported
+// originals, are left out unless the kind asks for them.
+func (s *Store) DocList(ctx context.Context, f DocListFilter) ([]DocEntry, error) {
+	where := []string{"d.deleted_at IS NULL"}
+	var args []any
+	if f.Kind != "" {
+		where = append(where, "d.kind = ?")
+		args = append(args, f.Kind)
+	} else {
+		where = append(where, "d.kind != 'archive'")
+	}
+	if f.ProjectID != "" {
+		where = append(where, "d.project_id = ?")
+		args = append(args, f.ProjectID)
+	}
+	if f.Text != "" {
+		where = append(where, "instr(lower(d.path), lower(?)) > 0")
+		args = append(args, f.Text)
+	}
+	if f.AgentOnly {
+		where = append(where, "ss.id IS NOT NULL")
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	args = append(args, limit, f.Offset)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+docCols+`, coalesce(ss.role, ''), coalesce(ss.task_id, ''), coalesce(st.name, ''), coalesce(ss.project_id, ''), coalesce(sp.name, '')`+docFrom+`
+		LEFT JOIN sessions ss ON ss.id = d.updated_by_session LEFT JOIN tasks st ON st.id = ss.task_id LEFT JOIN projects sp ON sp.id = ss.project_id
+		WHERE `+strings.Join(where, " AND ")+` ORDER BY d.updated_at DESC, d.id LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DocEntry
+	for rows.Next() {
+		var e DocEntry
+		var taskID, taskName, projectID, projectName string
+		if err := rows.Scan(&e.ID, &e.ProjectID, &e.ProjectName, &e.TaskID, &e.TaskName, &e.Path, &e.Kind, &e.Mime, &e.Size, &e.SHA,
+			&e.CreatedAt, &e.UpdatedAt, &e.UpdatedBy, &e.ServerName, &e.ByRole, &taskID, &taskName, &projectID, &projectName); err != nil {
+			return nil, err
+		}
+		switch {
+		case taskID != "":
+			e.By, e.ByURL = taskName, "/t/"+taskID
+		case projectID != "":
+			e.By, e.ByURL = projectName, "/p/"+projectID
+		case e.ByRole != "":
+			e.By = e.ByRole
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// AgentDocCount is how many live documents an agent wrote last, the ones
+// DocListFilter.AgentOnly lists.
+func (s *Store) AgentDocCount(ctx context.Context) int {
+	var n int
+	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM documents d JOIN sessions ss ON ss.id = d.updated_by_session
+		WHERE d.deleted_at IS NULL AND d.kind != 'archive'`).Scan(&n)
+	return n
+}
+
 // DeleteDoc hides a document and keeps its last body as a revision.
 func (s *Store) DeleteDoc(ctx context.Context, sc Scope, p string) error {
 	d, err := s.Doc(ctx, sc, p)

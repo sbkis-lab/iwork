@@ -237,6 +237,15 @@ Base, Repos, ProjectName, Location), `.Project` (Name, ID), `.Goal` and
 - **Documents.** Markdown is rendered with raw HTML dropped. HTML runs in a
   sandboxed frame, and images are shown. Text can be edited, and every earlier
   version is kept.
+- **All documents.** `/docs` lists every live document of every project and
+  task, newest update first, 100 to a page: its kind, project, task, when it was
+  updated (the exact time on hover), who wrote the current version (you, or the
+  agent's task or project and role) and its size; images and other binaries
+  are marked. Filter by kind, project (with its tasks) or a text in the path;
+  "written by agents, not edited by you since" keeps what an agent wrote last,
+  so an edit of yours takes a document off the list. The sidebar's link carries
+  that count. Archives (imported originals) are listed only for the kind
+  `archive`. `iwork doc ls --all` prints the same list.
 - **Tools.** Every call the server makes to an outside program goes through
   one recorder: `gh` for the PR sync and release checks, the `iwork` CLI for
   the task starter, and whatever is added later. Each server keeps a status
@@ -541,6 +550,7 @@ writes.
 | `GET /api/queue` | the work queue, oldest first: every project's, or the scope's; `assigned=1` adds the todos tasks are working on |
 | `POST /api/tasks/{ref}/todos` `todo=<id or handle>`... | assign open todos to a live task; they return to the queue if it closes with them open |
 | `POST /api/todos/{take\|release}` `task todo=<handle>... steal=1` | the task takes todos (the session in `X-Iwork-Session` is recorded), or puts them back in the queue. A shut gate, or another live task holding one without `steal`, refuses that todo; the rest go through. A line per todo: `ok` or `refused`, its handle, a note or the reason; JSON `result` has `done` and `failed`. Advertised as `todo-take` in `X-Iwork-Features` |
+| `GET /api/docs?scope=everything` | every live document of every project and task, newest update first, with who wrote its current version (`you`, or `task:<name>` / `master:<project>`); `kind=`, `project=`, `q=` (in the path), `agent=1` (written by an agent, not edited by you since), `limit=`, `offset=`. Archives only with `kind=archive`. Feature `doc-list-all` |
 | `GET /api/docs`, `GET`, `PUT`, `DELETE /api/doc?path=` | documents; `tasks/<task>/…` addresses a task's own within a project. `PUT` takes the document as the raw body, `kind=` optional; a form body gets 415 |
 | `GET /api/sessions/tail` | the last `n` (default 20, at most 100) user and assistant messages of a session, with time and role; tool calls and output are left out and each message is clipped to 2000 characters, with the count cut. `task=` names a task (its live session, else its latest), `project=` a project (its master: a live one before an ended one, then the most recently active, with `candidates` and `picked` saying which of how many), `ref=` either, a task first. A session on another machine, or with no readable transcript, comes back with a `note` and no messages. Text by default, `format=json` for fields; `iwork session tail` prints the text. Advertised as `session-tail` in `X-Iwork-Features` |
 | `GET /api/context` | what an agent starts from |

@@ -344,6 +344,8 @@ iwork session tail <task|project> [-n N]
                               # what a live session last said (user and assistant text only);
                               # a project means its master
 iwork doc ls                  # the project's documents, and each task's
+iwork doc ls --all            # every document of every project and task, newest first, and who
+                              # wrote it last; -p <project>, --kind, --agent, or a text in the path
 iwork doc cat notes/x.md      # read one
 iwork project show [-n N]     # the project alone, without a task's view
 ```

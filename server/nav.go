@@ -164,6 +164,7 @@ type board struct {
 	Account   string
 	Queue     []Todo
 	OpenTodos int
+	AgentDocs int
 }
 
 func (s *Server) board(ctx context.Context) (*board, error) {
@@ -194,6 +195,7 @@ func (s *Server) board(ctx context.Context) (*board, error) {
 	b.Proposals = s.proposals(ctx)
 	b.Queue, _ = st.Queue(ctx, QueueFilter{})
 	b.OpenTodos = st.OpenTodoCount(ctx)
+	b.AgentDocs = st.AgentDocCount(ctx)
 
 	needs := map[string]int{}
 	for _, ts := range [][]Todo{b.Decide, b.Ready} {
@@ -308,6 +310,7 @@ type navView struct {
 	Queue     int
 	PRs       int
 	Todos     int
+	AgentDocs int
 	Spawn     bool
 	Memories  bool
 	// The query the sidebar refreshes itself with.
@@ -332,7 +335,7 @@ func shown(us []unit, n int) int {
 // nav is the sidebar for a page: projectID and taskID are the page's, marked
 // current and opened.
 func (b *board) nav(path, projectID, taskID string) navView {
-	v := navView{Path: path, NowCount: b.NeedsYou(), Queue: len(b.Queue), PRs: b.PRCount(), Todos: b.OpenTodos}
+	v := navView{Path: path, NowCount: b.NeedsYou(), Queue: len(b.Queue), PRs: b.PRCount(), Todos: b.OpenTodos, AgentDocs: b.AgentDocs}
 	for _, p := range b.Projects {
 		p.Current = p.ID == projectID
 		p.Here = p.Current && taskID == ""
@@ -522,7 +525,7 @@ func (s *Server) apiSwitch(w http.ResponseWriter, r *http.Request) {
 	if q != "" {
 		var pages []switchItem
 		for _, p := range [][2]string{{"Now", "/"}, {"Work queue", "/#queue"}, {"Pull requests", "/prs"}, {"Todos", "/todos"},
-			{"Search", "/search"}, {"Memories", "/memories"}, {"Templates", "/templates"}, {"Tools", "/tools"}} {
+			{"Search", "/search"}, {"Memories", "/memories"}, {"Documents", "/docs"}, {"Templates", "/templates"}, {"Tools", "/tools"}} {
 			if has(p[0]) {
 				pages = append(pages, switchItem{Kind: "page", Label: p[0], URL: p[1]})
 			}

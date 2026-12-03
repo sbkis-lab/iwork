@@ -18,6 +18,7 @@
 </div>{{end}}
 <div class="grp minor">
   {{if .Memories}}<a class="si{{if eq .Path "/memories"}} on{{end}}" href="/memories" title="Memories">{{template "ico" "memory"}}<span class="nm">Memories</span></a>{{end}}
+  <a class="si{{if eq .Path "/docs"}} on{{end}}" href="/docs" title="Documents">{{template "ico" "template"}}<span class="nm">Documents</span>{{with .AgentDocs}}<span class="ct" title="{{.}} last written by an agent">{{.}}</span>{{end}}</a>
   <a class="si{{if eq .Path "/templates"}} on{{end}}" href="/templates" title="Templates">{{template "ico" "template"}}<span class="nm">Templates</span></a>
   <a class="si{{if eq .Path "/tools"}} on{{end}}" href="/tools" title="Tools">{{template "ico" "tools"}}<span class="nm">Tools</span></a>
 </div>{{end}}

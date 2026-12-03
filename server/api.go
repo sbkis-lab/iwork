@@ -1041,6 +1041,10 @@ func (s *Server) docScope(w http.ResponseWriter, r *http.Request) (Scope, string
 }
 
 func (s *Server) listDocs(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("scope") == "everything" {
+		s.listAllDocs(w, r)
+		return
+	}
 	sc, _, _, ok := s.requireScope(w, r)
 	if !ok {
 		return
@@ -1065,6 +1069,46 @@ func (s *Server) listDocs(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	for _, d := range ds {
 		fmt.Fprintf(&b, "%s\t%s\t%d\t%s\n", d.FullPath(), d.Kind, d.Size, d.UpdatedAt)
+	}
+	writeText(w, http.StatusOK, b.String())
+}
+
+// listAllDocs is every document of every project and task, newest update
+// first: kind=, project=, q= (in the path), agent=1 (last written by an agent
+// and not since by the operator), limit= and offset=.
+func (s *Server) listAllDocs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := DocListFilter{Kind: q.Get("kind"), Text: q.Get("q"), AgentOnly: q.Get("agent") == "1"}
+	f.Limit, _ = strconv.Atoi(q.Get("limit"))
+	f.Offset, _ = strconv.Atoi(q.Get("offset"))
+	if f.Kind != "" && !validKind(f.Kind) {
+		writeText(w, http.StatusBadRequest, "invalid kind "+f.Kind)
+		return
+	}
+	if ref := q.Get("project"); ref != "" {
+		p, err := s.store.ResolveProject(r.Context(), ref)
+		if err != nil {
+			fail(w, err, "project")
+			return
+		}
+		f.ProjectID = p.ID
+	}
+	es, err := s.store.DocList(r.Context(), f)
+	if err != nil {
+		fail(w, err, "documents")
+		return
+	}
+	if wantsJSON(r) {
+		writeJSON(w, map[string]any{"api_version": apiVersion, "documents": es})
+		return
+	}
+	var b strings.Builder
+	for _, e := range es {
+		who := "you"
+		if e.ByAgent() {
+			who = e.ByRole + ":" + e.By
+		}
+		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\t%s\t%d\n", e.UpdatedAt, e.Kind, e.ProjectName, e.TaskName, e.Path, who, e.Size)
 	}
 	writeText(w, http.StatusOK, b.String())
 }

@@ -31,7 +31,7 @@ var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 var pages = map[string]*template.Template{}
 
 func init() {
-	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs"} {
+	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs"} {
 		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/nav.html", "web/templates/assistant.html", "web/templates/"+page+".html"))
 	}
 }
@@ -50,6 +50,7 @@ var templateFuncs = template.FuncMap{
 	"short":  shortID,
 	"query":  url.QueryEscape,
 	"bytes":  humanBytes,
+	"isText": IsText,
 	"base":   path.Base,
 	"eq2":    func(a, b string) bool { return a == b },
 	// hl escapes a search snippet, then turns its match markers into <mark>.
@@ -546,6 +547,7 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("GET /s/{id}", s.uiSession)
 	m.HandleFunc("GET /doc", s.uiDoc)
 	m.HandleFunc("POST /doc", s.uiSaveDoc)
+	m.HandleFunc("GET /docs", s.uiDocs)
 	m.HandleFunc("GET /raw", s.getDoc)
 	m.HandleFunc("GET /todos", s.uiTodos)
 	m.HandleFunc("GET /search", s.uiSearch)
@@ -1531,6 +1533,59 @@ func (s *Server) uiDoc(w http.ResponseWriter, r *http.Request) {
 	}
 	s.render(w, r, "doc", pageData{"Title": d.Path, "Project": d.ProjectID, "Doc": d, "Body": string(d.Body), "Kind": kind,
 		"Revisions": revs, "Raw": "/raw?" + raw.Encode()})
+}
+
+const docsPageSize = 100
+
+// uiDocs lists every document, newest update first, for reviewing what agents
+// wrote; the filters are in the query so a view can be shared.
+func (s *Server) uiDocs(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	q := r.URL.Query()
+	f := DocListFilter{Kind: q.Get("kind"), Text: strings.TrimSpace(q.Get("q")), AgentOnly: q.Get("agent") == "1", Limit: docsPageSize + 1}
+	if !validKind(f.Kind) {
+		f.Kind = ""
+	}
+	if n, _ := strconv.Atoi(q.Get("offset")); n > 0 {
+		f.Offset = n
+	}
+	projectRef := q.Get("project")
+	if projectRef != "" {
+		p, err := s.store.ResolveProject(ctx, projectRef)
+		if err != nil {
+			s.uiError(w, r, 404, "No such project.")
+			return
+		}
+		f.ProjectID, projectRef = p.ID, p.ID
+	}
+	entries, err := s.store.DocList(ctx, f)
+	if err != nil {
+		s.uiError(w, r, 500, err.Error())
+		return
+	}
+	page := func(offset int) string {
+		v := url.Values{}
+		for _, k := range []string{"kind", "project", "q", "agent"} {
+			if x := q.Get(k); x != "" {
+				v.Set(k, x)
+			}
+		}
+		if offset > 0 {
+			v.Set("offset", strconv.Itoa(offset))
+		}
+		return "/docs?" + v.Encode()
+	}
+	data := pageData{"Title": "Documents", "Filter": f, "ProjectRef": projectRef, "Kinds": []string{"project", "brief", "report", "handoff", "note", "archive"}, "Live": false}
+	if len(entries) > docsPageSize {
+		entries = entries[:docsPageSize]
+		data["Older"] = page(f.Offset + docsPageSize)
+	}
+	if f.Offset > 0 {
+		data["Newer"] = page(max(f.Offset-docsPageSize, 0))
+	}
+	data["Entries"] = entries
+	data["Projects"], _ = s.store.Projects(ctx, false)
+	s.render(w, r, "docs", data)
 }
 
 func (s *Server) uiSaveDoc(w http.ResponseWriter, r *http.Request) {

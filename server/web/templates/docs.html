@@ -1,0 +1,29 @@
+{{define "content"}}
+<div class="head page">
+  <h1>Documents</h1>
+  <form class="filters" method="get" action="/docs">
+    <select name="kind" aria-label="Kind"><option value="">every kind</option>{{range .Kinds}}<option{{if eq2 . $.Filter.Kind}} selected{{end}}>{{.}}</option>{{end}}</select>
+    <select name="project" aria-label="Project"><option value="">every project</option>{{range .Projects}}<option value="{{.ID}}"{{if eq2 .ID $.ProjectRef}} selected{{end}}>{{.Name}}</option>{{end}}</select>
+    <input name="q" value="{{.Filter.Text}}" placeholder="path contains" aria-label="Path contains">
+    <label class="muted small"><input type="checkbox" name="agent" value="1"{{if .Filter.AgentOnly}} checked{{end}}> written by agents, not edited by you since</label>
+    <button class="mini">Filter</button>
+  </form>
+</div>
+<section class="panel">
+{{if .Entries}}
+<table class="grid docs">
+  <thead><tr><th>Document</th><th>Kind</th><th>Project</th><th>Task</th><th>Updated</th><th>By</th><th>Size</th></tr></thead>
+  <tbody>{{range .Entries}}<tr>
+    <td class="wrap"><a href="/doc?id={{.ID}}">{{.Path}}</a>{{if not (isText .Mime)}} <span class="chip" title="{{.Mime}}">binary</span>{{end}}</td>
+    <td><span class="badge kind-{{.Kind}}">{{.Kind}}</span></td>
+    <td>{{if .ProjectID}}<a href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}</td>
+    <td>{{if .TaskID}}<a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{end}}</td>
+    <td class="muted small" title="{{.UpdatedAt}}">{{ago .UpdatedAt}}</td>
+    <td class="small">{{if .ByAgent}}{{if .ByURL}}<a href="{{.ByURL}}">{{.By}}</a>{{else}}{{.By}}{{end}} <span class="muted">{{.ByRole}}</span>{{else}}<span class="muted">you</span>{{end}}</td>
+    <td class="muted small">{{bytes .Size}}</td>
+  </tr>{{end}}</tbody>
+</table>
+<p class="quiet-line">{{with .Newer}}<a href="{{.}}">newer</a>{{end}}{{if and .Newer .Older}} · {{end}}{{with .Older}}<a href="{{.}}">older</a>{{end}}</p>
+{{else}}<p class="quiet-line">Nothing matches.</p>{{end}}
+</section>
+{{end}}

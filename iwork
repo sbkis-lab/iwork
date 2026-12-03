@@ -8667,6 +8667,10 @@ project): plans, investigations, notes, anything longer than a log line.
 
   iwork doc ls [<prefix>]              what is stored: the project's, and each
                                        task's under tasks/<task>/
+  iwork doc ls --all [<text>]          every document of every project and task,
+                                       newest first, with who wrote it last
+                                       (-p <project>, --kind <kind>, --agent for
+                                       those no operator edit has followed)
   iwork doc cat <path>                 print one, e.g. notes/retry-design.md
   iwork doc put <path> -f <file>       store a file there (-f - reads stdin)
   iwork doc rm <path>                  remove it (its last version is kept)
@@ -8686,6 +8690,8 @@ cmd_doc() {
   local rel=""
   local kind=""
   local scope="all"
+  local everything=""
+  local agent_only=""
 
   shift || true
   DOC_TASK_SCOPE=""
@@ -8695,6 +8701,8 @@ cmd_doc() {
       -f|--file) [[ $# -ge 2 ]] || die "expected a file after $1"; file="$2"; shift 2 ;;
       --kind) [[ $# -ge 2 ]] || die "expected a kind after $1"; kind="$2"; shift 2 ;;
       --task) DOC_TASK_SCOPE=1; shift ;;
+      --all) everything=1; shift ;;
+      --agent) agent_only=1; shift ;;
       --force) force=1; shift ;;
       -h|--help) doc_usage; return 0 ;;
       -*) die "unknown option '$1'" ;;
@@ -8704,6 +8712,15 @@ cmd_doc() {
 
   case "$sub" in
     ls|list)
+      if [[ -n "$everything" ]]; then
+        server_supports doc-list-all || die_server_predates "doc ls --all"
+        server_request GET "/api/docs?scope=everything&limit=1000&project=$(urlencode "$proj")&kind=$(urlencode "$kind")&q=$(urlencode "$rel")&agent=$agent_only" || die_server
+        [[ -z "$SERVER_BODY" ]] || printf '%s\n' "$SERVER_BODY" | awk -F'\t' '{
+          where = $3; if ($4 != "") where = where "/" $4
+          printf "%s  %-8s %s  %s  (%s)\n", $1, $2, where, $5, $6
+        }'
+        return 0
+      fi
       resolve_scope "$proj"
       [[ -z "$DOC_TASK_SCOPE" || -n "$RESOLVED_TASK_ID" ]] || die "--task needs to be run from inside a task"
       [[ -n "$DOC_TASK_SCOPE" ]] && scope="task"
