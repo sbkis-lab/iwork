@@ -93,9 +93,9 @@
   {{else if eq .Kind "tool"}}{{with .Tool}}<div class="ib-main clamp" data-key="tool-{{.ServerID}}-{{.Tool}}"><a class="tool t-{{.State}} t-needs" href="/tools" title="{{.Tip}}">{{.Tool}}{{if multi}}<span class="on">{{.ServerName}}</span>{{end}}</a> {{if eq .State "off"}}{{.Reason}}{{else}}failing{{with .FailingSince}} for {{dur .}}{{end}}: {{.LastError}}{{end}}{{with .Fix}} <span class="fix">Fix: {{.}}</span>{{end}}</div>
   <time>{{dur $.Since}}</time>
   <span class="acts"><a class="minibtn" href="/tools">details</a></span>{{end}}
-  {{else if eq .Kind "proposal"}}{{with .Prop}}<div class="ib-main clamp" data-key="ipr-{{.ID}}"><a class="subj" href="/?thread={{.ThreadID}}&amp;act={{.ID}}" data-thread="{{.ThreadID}}" data-act="{{.ID}}">{{.Title}}</a><span class="muted">new {{.Kind}}</span> {{with .Summary}}<span class="sum" title="{{.}}">{{.}}</span>{{end}}</div>
+  {{else if eq .Kind "proposal"}}{{with .Prop}}<div class="ib-main clamp" data-key="ipr-{{.ID}}"><a class="subj" href="/?thread={{.ThreadID}}&amp;act={{.ID}}" data-thread="{{.ThreadID}}" data-act="{{.ID}}" hx-boost="false">{{.Title}}</a><span class="muted">new {{.Kind}}</span> {{with .Summary}}<span class="sum" title="{{.}}">{{.}}</span>{{end}}</div>
   <time title="proposed {{$.Since}}">{{dur $.Since}}</time>
-  <span class="acts"><a class="minibtn" href="/?thread={{.ThreadID}}&amp;act={{.ID}}" data-thread="{{.ThreadID}}" data-act="{{.ID}}" title="Open the conversation with this proposal expanded">Review</a></span>{{end}}
+  <span class="acts"><a class="minibtn" href="/?thread={{.ThreadID}}&amp;act={{.ID}}" data-thread="{{.ThreadID}}" data-act="{{.ID}}" hx-boost="false" title="Open the conversation with this proposal expanded">Review</a></span>{{end}}
   {{else if eq .Kind "decide"}}<details class="decisions ib-main" id="decisions-waiting">
     <summary>{{template "selall" "todo"}}<span><b>{{len .Decide}} decision{{if ne (len .Decide) 1}}s{{end}} waiting for you</b> <span class="muted">· oldest {{ago .Oldest}}{{with .Today}}, {{.}} new today{{end}}</span></span></summary>
     <ul class="rows">{{range .Decide}}{{template "todo" .}}{{end}}</ul>
