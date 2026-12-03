@@ -403,6 +403,10 @@ type TodoFilter struct {
 	// A kind, or "unsorted" for those without one.
 	Kind string
 	Asc  bool
+	// With TaskID: those assigned to that task as well as its own.
+	OrAssigned bool
+	// With no Status: the open ones and those closed since then (RFC 3339).
+	ClosedSince string
 }
 
 func (s *Store) Todos(ctx context.Context, f TodoFilter) ([]Todo, error) {
@@ -412,7 +416,10 @@ func (s *Store) Todos(ctx context.Context, f TodoFilter) ([]Todo, error) {
 		where = append(where, "d.project_id = ?")
 		args = append(args, f.ProjectID)
 	}
-	if f.TaskID != "" {
+	if f.TaskID != "" && f.OrAssigned {
+		where = append(where, "(d.task_id = ? OR d.assigned_task_id = ?)")
+		args = append(args, f.TaskID, f.TaskID)
+	} else if f.TaskID != "" {
 		where = append(where, "d.task_id = ?")
 		args = append(args, f.TaskID)
 	}
@@ -426,6 +433,11 @@ func (s *Store) Todos(ctx context.Context, f TodoFilter) ([]Todo, error) {
 		args = append(args, f.Status)
 	case "closed":
 		where = append(where, "d.status != 'open'")
+	case "":
+		if f.ClosedSince != "" {
+			where = append(where, "(d.status = 'open' OR d.closed_at >= ?)")
+			args = append(args, f.ClosedSince)
+		}
 	}
 	if f.Query != "" {
 		where = append(where, "instr(lower(d.text), lower(?)) > 0")

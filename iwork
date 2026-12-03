@@ -165,6 +165,7 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork revoke <d-id> [<reason>...] [-p <project>]
        iwork done <todo-id> [--nth <n>] [-p <project>]
        iwork drop <todo-id> [--nth <n>] [-p <project>]
+       iwork todos [-p [<project>] | -a] [--kind <kind>] [--state <state>]
        iwork queue [-a | <todo-id>...] [-p <project>]
        iwork unqueue <todo-id>... [-p <project>]
        iwork gate open <todo-id>... [-p <project>]
@@ -430,6 +431,8 @@ Subcommands:
   revoke         Withdraw a decision by id (d123), with a reason. It is kept,
                  struck through; agents are no longer shown it
   done / drop    Close or abandon a captured todo by id
+  todos          The open todos, grouped by state (in progress, queued, waiting,
+                 ready, open): this task's, -p the project's, -a every project's
   queue          The work queue: queue <todo-id> adds an open todo to it,
                  queue alone lists it (-a: every project's); unqueue takes one
                  out. The panel assigns queued todos to a task
@@ -2187,6 +2190,16 @@ _iwork() {
       esac
       return 0
       ;;
+    todos)
+      if [[ "$prev" == "--kind" ]]; then
+        COMPREPLY=( $(compgen -W "fix improve check decide unsorted" -- "$cur") )
+      elif [[ "$prev" == "--state" ]]; then
+        COMPREPLY=( $(compgen -W "in-progress queued waiting ready open all" -- "$cur") )
+      else
+        COMPREPLY=( $(compgen -W "-p --project -a --all --kind --state" -- "$cur") )
+      fi
+      return 0
+      ;;
     todo|log|decided|done|drop|revoke|queue|unqueue)
       if [[ "$cur" == -* ]]; then
         if [[ "$cmd" == "log" ]]; then
@@ -2300,7 +2313,7 @@ _iwork() {
   fi
 
   if [[ -z "$cmd" ]]; then
-    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo log decided revoke done drop queue unqueue gate pr context search doc task whoami guide handoff brief report server migrate export refresh-context template init setup install-hooks --no-tmux --no-context --detach -d --big --agent --from -b --branch --message -m -h --help --completion" -- "$cur") )
+    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo todos log decided revoke done drop queue unqueue gate pr context search doc task whoami guide handoff brief report server migrate export refresh-context template init setup install-hooks --no-tmux --no-context --detach -d --big --agent --from -b --branch --message -m -h --help --completion" -- "$cur") )
     return 0
   fi
 
@@ -2513,6 +2526,7 @@ _iwork() {
       'revoke[withdraw a decision by id]' \
       'done[close a captured todo by id]' \
       'drop[abandon a captured todo by id]' \
+      'todos[list the open todos, grouped by state]' \
       'queue[list the work queue, or add todos to it]' \
       'unqueue[take todos out of the work queue]' \
       'gate[open the gate a todo waits on]' \
@@ -2616,6 +2630,12 @@ _iwork() {
       ;;
     queue)
       _values 'option' '-p[project whose queue]' '-a[every project'\''s queue]'
+      return 0
+      ;;
+    todos)
+      _values 'option' '-p[the whole project, or the project named]' '-a[every project'\''s todos]' \
+        '--kind[only this kind]:kind:(fix improve check decide unsorted)' \
+        '--state[only this state]:state:(in-progress queued waiting ready open all)'
       return 0
       ;;
     log)
@@ -8313,6 +8333,126 @@ cmd_queue() {
   done
 }
 
+todos_usage() {
+  cat <<'EOF'
+usage: iwork todos [-p [<project>] | -a] [--kind <kind>] [--state <state>]
+  Open todos, grouped by state: in progress, queued, waiting, ready, open.
+  Each line is the todo's id, kind, state and text.
+
+  (none)     this task's, and those it took; in a project's workspace, the project's
+  -p         the whole project, tasks included; -p <project> names another
+  -a         every project's
+  --kind     fix, improve, check, decide or unsorted
+  --state    in-progress, queued, waiting (on a gate), ready (its gate opened),
+             open (none of those), or all: also done and dropped in the last 7 days
+EOF
+}
+
+cmd_todos() {
+  local proj=""
+  local want_project=""
+  local all=""
+  local kind=""
+  local state=""
+  local query=""
+  local label=""
+  local filters=""
+  local width=0
+  local line=""
+  local head=""
+  local text=""
+  local room=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--project)
+        want_project=1
+        if [[ $# -ge 2 && "$2" != -* ]]; then
+          proj="$2"
+          validate_project_name "$proj"
+          shift
+        fi
+        shift
+        ;;
+      -a|--all) all=1; shift ;;
+      --kind)
+        [[ $# -ge 2 ]] || die "--kind needs fix, improve, check, decide or unsorted"
+        kind="$2"
+        shift 2
+        ;;
+      --state)
+        [[ $# -ge 2 ]] || die "--state needs in-progress, queued, waiting, ready, open or all"
+        state="$2"
+        shift 2
+        ;;
+      -h|--help) todos_usage; return 0 ;;
+      -*) die "unknown option '$1' (run 'iwork todos -h')" ;;
+      *) die "usage: iwork todos [-p [<project>] | -a] [--kind <kind>] [--state <state>]" ;;
+    esac
+  done
+  [[ -z "$all" || -z "$want_project" ]] || die "-a lists every project's todos; it takes no -p"
+  case "$kind" in
+    ""|fix|improve|check|decide|unsorted) ;;
+    *) die "--kind is fix, improve, check, decide or unsorted, not '$kind'" ;;
+  esac
+  case "$state" in
+    ""|in-progress|queued|waiting|ready|open|all) ;;
+    *) die "--state is in-progress, queued, waiting, ready, open or all, not '$state'" ;;
+  esac
+
+  if [[ -n "$all" ]]; then
+    require_config
+    query="all=1"
+    label="every project"
+  else
+    resolve_scope "$proj"
+    if [[ -n "$want_project" ]]; then
+      [[ -n "$RESOLVED_PROJECT_ID" ]] || die "this task is not in a project; name one with 'iwork todos -p <project>'"
+      query="project=$RESOLVED_PROJECT_ID"
+      label="project '$RESOLVED_PROJECT'"
+    elif [[ -n "$RESOLVED_TASK_ID" ]]; then
+      query="task=$RESOLVED_TASK_ID&only_task=1"
+      label="task '$RESOLVED_TASK'"
+    else
+      query="project=$RESOLVED_PROJECT_ID"
+      label="project '$RESOLVED_PROJECT'"
+    fi
+  fi
+  [[ -z "$kind" ]] || { query="$query&kind=$kind"; filters="kind $kind"; }
+  [[ -z "$state" ]] || { query="$query&state=$state"; filters="${filters:+$filters, }state $state"; }
+
+  server_supports todo-list || die_server_predates todos
+  server_request GET "/api/todos?$query&format=text" || die_server
+
+  if [[ -t 1 ]]; then
+    width="${COLUMNS:-$(tput cols 2>/dev/null || true)}"
+    [[ "$width" =~ ^[0-9]+$ ]] || width=80
+  fi
+  echo "Todos in $label${filters:+ ($filters)}:"
+  if [[ -z "$SERVER_BODY" ]]; then
+    echo "  (none)"
+  else
+    while IFS= read -r line; do
+      if [[ "$line" != *$'\t'* ]]; then
+        printf '%s\n' "$line"
+        continue
+      fi
+      head="${line%%$'\t'*}"
+      text="${line#*$'\t'}"
+      if (( width > 0 )); then
+        room=$(( width - ${#head} - 2 ))
+        (( room >= 10 )) || room=10
+        (( ${#text} <= room )) || text="${text:0:room-3}..."
+      fi
+      printf '%s  %s\n' "$head" "$text"
+    done <<< "$SERVER_BODY"
+  fi
+  if [[ -z "$all$want_project" && -n "$RESOLVED_TASK_ID" && -n "$RESOLVED_PROJECT_ID" ]]; then
+    echo
+    echo "iwork todos -p for the whole project"
+  fi
+}
+
 CONTENT_FILE=""
 CONTENT_TEMP=""
 
@@ -8776,6 +8916,9 @@ Recording — each is one entry, safe while sibling tasks record too:
   iwork done <todo-id>           close a captured todo
   iwork drop <todo-id>           abandon one
      add --nth <n> if an id somehow matches more than one todo
+  iwork todos [-p | -a]          the open todos and where each stands: this task's,
+                                 the project's (-p), every project's (-a);
+                                 --kind <kind>, --state <state> narrow it
   iwork queue [<todo-id>...]     list the work queue, or add todos to it
   iwork unqueue <todo-id>...     take todos out of it
   iwork report -f <file>         this task's findings
@@ -9858,14 +10001,14 @@ if [[ $# -eq 0 ]]; then
 fi
 
 case "${1:-}" in
-  rm|list|cd|init|setup|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export)
+  rm|list|cd|init|setup|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|todos|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export)
     warn_message_undelivered "'$1' does not start an agent"
     ;;
 esac
 case "${1:-}" in
   -*) ;;
   *)
-    if [[ -n "$BRIEF_FILE" && "${2:-}" != "-r" ]] && [[ "$1" =~ ^(rm|list|cd|init|setup|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export|add-repo|park|cull|claude|codex|master|resurrect|repos|skills|update-agents|config)$ ]]; then
+    if [[ -n "$BRIEF_FILE" && "${2:-}" != "-r" ]] && [[ "$1" =~ ^(rm|list|cd|init|setup|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|todos|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export|add-repo|park|cull|claude|codex|master|resurrect|repos|skills|update-agents|config)$ ]]; then
       warn "--brief applies only when creating a task; ignored for '$1'"
     fi
     ;;
@@ -10056,6 +10199,7 @@ if [[ "${2:-}" != "-r" ]]; then
     export) shift; cmd_export "$@"; exit 0 ;;
     revoke) shift; cmd_revoke "$@"; exit 0 ;;
     queue|unqueue) queue_verb="$1"; shift; cmd_queue "$queue_verb" "$@"; exit 0 ;;
+    todos) shift; cmd_todos "$@"; exit 0 ;;
     pr) shift; cmd_pr "$@"; exit 0 ;;
     gate) shift; cmd_gate "$@"; exit 0 ;;
   esac

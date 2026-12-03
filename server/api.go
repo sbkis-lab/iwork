@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -757,25 +758,59 @@ func (s *Server) logAction(w http.ResponseWriter, r *http.Request) {
 	writeText(w, http.StatusOK, e.Ref())
 }
 
+// getTodos lists a scope's todos: the project's with its tasks', or with
+// only_task=1 a task's own and those assigned to it; all=1 names no scope.
+// state narrows to one of todoStates, or all, which adds those closed in the
+// last week; kind narrows to a kind. format=text is grouped by state, for the CLI.
 func (s *Server) getTodos(w http.ResponseWriter, r *http.Request) {
-	sc, _, _, ok := s.requireScope(w, r)
+	sc, _, _, ok := s.scope(w, r)
 	if !ok {
 		return
 	}
 	q := r.URL.Query()
-	f := TodoFilter{ProjectID: sc.ProjectID, Status: q.Get("status")}
-	if q.Get("only_task") == "1" || sc.ProjectID == "" {
-		f.TaskID = sc.TaskID
+	every := q.Get("all") == "1"
+	if !every && sc.ProjectID == "" && sc.TaskID == "" {
+		writeText(w, http.StatusBadRequest, "name a project or a task, or pass all=1")
+		return
 	}
-	if f.Status == "" {
+	f := TodoFilter{Status: q.Get("status"), Kind: strings.ToLower(q.Get("kind"))}
+	if _, err := todoKind(f.Kind); err != nil {
+		fail(w, err, "todos")
+		return
+	}
+	if !every {
+		f.ProjectID = sc.ProjectID
+		if q.Get("only_task") == "1" || sc.ProjectID == "" {
+			f.TaskID, f.OrAssigned = sc.TaskID, true
+		}
+	}
+	state := q.Get("state")
+	switch {
+	case state == "all":
+		f.Status, f.ClosedSince = "", s.store.now().Add(-7*24*time.Hour).UTC().Format(time.RFC3339)
+	case state != "" && !slices.Contains(todoStates, state):
+		writeText(w, http.StatusBadRequest, "state is in-progress, queued, waiting, ready, open or all")
+		return
+	case f.Status == "" || state != "":
 		f.Status = "open"
 	}
+	f.Asc = state != "" || q.Get("format") == "text"
 	ts, err := s.store.Todos(r.Context(), f)
 	if err != nil {
 		fail(w, err, "todos")
 		return
 	}
-	writeJSON(w, map[string]any{"api_version": apiVersion, "todos": ts})
+	views := make([]todoView, 0, len(ts))
+	for _, d := range ts {
+		if v := (todoView{Todo: d, State: todoStateName(d)}); state == "" || state == "all" || v.State == state {
+			views = append(views, v)
+		}
+	}
+	if q.Get("format") == "text" {
+		writeText(w, http.StatusOK, todoListText(views, listOrigin(every, f)))
+		return
+	}
+	writeJSON(w, map[string]any{"api_version": apiVersion, "todos": views})
 }
 
 func (s *Server) postTodo(w http.ResponseWriter, r *http.Request) {

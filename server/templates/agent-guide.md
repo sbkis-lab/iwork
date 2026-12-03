@@ -44,6 +44,23 @@ iwork project agents --json # who is live in the project, on which machine and p
 Search wants words, not regular expressions: every word must appear, the last
 may be the start of one, and case and accents are ignored.
 
+## When the operator asks
+
+| The operator asks | You run |
+|---|---|
+| "What todos do we have?", "What's left?" | `iwork todos`, then `iwork todos -p` for the whole project |
+| "What's in the queue?" | `iwork queue`; todos you took are in progress, not queued |
+| "Where are we?", "Status?" | `iwork context`, then summarise |
+| "What did we decide about X?" | `iwork search X` |
+| "What PRs do we have?" | `iwork pr` (`-p` for the project) |
+| "Who's working on what?" | `iwork project agents` |
+| "Write this down for later" | `iwork todo --<kind> "..."`, plus `iwork queue <id>` if it should be picked up |
+| "Pick these up" | `iwork todo take <ids>` |
+| "What's waiting on me?" | `iwork todos --kind decide` plus the ready follow-ups in `iwork context`; the panel's Now page shows all of it |
+
+iwork's data is read and written only through the `iwork` command (or the panel),
+never by querying its database or files directly.
+
 ## Record as you go
 
 | When | Command |

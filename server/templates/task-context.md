@@ -38,6 +38,11 @@ handoff{{end}}. The git log cannot tell you this: the reasoning was never commit
 - `iwork report -f <file>`: your findings, kept with this task
 - `iwork doc put notes/<name>.md -f <file>`: anything else worth keeping
 
+The usual questions: todos `iwork todos` (`-p`: the project), queue `iwork queue`,
+status `iwork context`, "what did we decide" `iwork search <words>`, PRs `iwork pr`,
+agents `iwork project agents`. Read and write iwork's data only through `iwork`
+(or the panel), never by querying its database or files.
+
 Do not leave reports, plans or notes as files in this folder: nothing
 commits them, other agents and other machines never see them, and they are
 deleted with the worktrees. Record as you go; when nothing is worth keeping,

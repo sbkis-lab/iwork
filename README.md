@@ -449,6 +449,11 @@ did it, when and why, and agents are no longer shown it. `iwork context` lists
 what was revoked or replaced in the last seven days, so an agent that read the
 old decision sees that the ground has shifted.
 
+`iwork todos` lists the open todos and where each stands, grouped as in progress
+(a task has taken it), queued, waiting (on a gate), ready (its gate opened) and
+open: the task's own by default, `-p` the project's, `-a` every project's;
+`--kind` and `--state` narrow it.
+
 Todos also feed one work queue, across projects:
 
 ```bash

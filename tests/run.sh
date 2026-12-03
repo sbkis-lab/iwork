@@ -1104,6 +1104,101 @@ test_todo_gate_sets_changes_and_clears_a_gate() {
   assert_contains "its help" "--clear removes it" "$(iw_in "$SB_TASKS/feat-one" todo gate --help 2>&1)"
 }
 
+test_todos_lists_open_todos_by_state() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  iw feat/two -r backend -p myproj >/dev/null 2>&1
+  local one="$SB_TASKS/feat-one" two="$SB_TASKS/feat-two"
+  local fix queued_check decide waiting ready unsorted done_id taken out
+  mk() { iw_in "$1" todo "${@:2}" 2>&1 | sed -n 's/^Captured \(t[0-9a-f]*\) in .*/\1/p'; }
+
+  fix="$(mk "$one" --fix "needs backoff")"
+  queued_check="$(mk "$one" --check "look at the page")"
+  decide="$(mk "$one" --decide "which plan names")"
+  waiting="$(mk "$one" --check --after 2999-01-01 "renew the trial")"
+  ready="$(mk "$one" --improve --after "the vendor replies" "drop the shim")"
+  unsorted="$(mk "$one" --fix "a loose end")"
+  done_id="$(mk "$one" --fix "already finished")"
+  taken="$(mk "$two" --improve "tidy the retry loop")"
+  iw_in "$one" gate open "$ready" >/dev/null 2>&1
+  iw_in "$one" todo kind "$unsorted" unsorted >/dev/null 2>&1
+  iw_in "$one" queue "$fix" >/dev/null 2>&1
+  iw_in "$one" done "$done_id" >/dev/null 2>&1
+  iw_in "$two" todo take "$taken" >/dev/null 2>&1
+
+  out="$(iw_in "$one" todos 2>&1)"
+  assert_contains "the task's own are listed" "Todos in task 'feat-one':" "$out"
+  assert_contains "queued, with its kind" "$fix  fix       queued" "$out"
+  assert_contains "waiting says on what" "$waiting  check     waiting on 2999-01-01" "$out"
+  assert_contains "ready says what opened it" "$ready  improve   ready (\"the vendor replies\", opened by the operator)" "$out"
+  assert_contains "open" "$decide  decide    open" "$out"
+  assert_contains "unsorted is shown as such" "$unsorted  unsorted  open" "$out"
+  assert_contains "the text follows" "open  which plan names" "$out"
+  assert_no_grep_str "another task's todo is left out" "tidy the retry loop" "$out"
+  assert_no_grep_str "so are closed ones" "already finished" "$out"
+  assert_contains "a task in a project is pointed at the whole project" "iwork todos -p for the whole project" "$out"
+  assert_eq "grouped in order" "Queued Waiting Ready Open" "$(printf '%s\n' "$out" | sed -n 's/^\([A-Za-z ]*\) ([0-9]*)$/\1/p' | tr '\n' ' ' | sed 's/ $//')"
+
+  out="$(iw_in "$two" todos 2>&1)"
+  assert_contains "what a task took is in progress, with who and when" "$taken  improve   in progress (feat-two, taken " "$out"
+  assert_contains "the group comes first" "In progress (1)" "$out"
+
+  out="$(iw_in "$one" todos -p 2>&1)"
+  assert_contains "-p lists the project" "Todos in project 'myproj':" "$out"
+  assert_contains "with the tasks' todos" "$taken  improve   in progress (feat-two, taken " "$out"
+  assert_contains "and whose each is" "$fix  fix       queued [feat-one]" "$out"
+  assert_eq "in progress first" "In progress (1)" "$(printf '%s\n' "$out" | sed -n '2p')"
+  assert_no_grep_str "no hint once it is the whole project" "for the whole project" "$out"
+  assert_contains "a master's workspace lists the project" "Todos in project 'myproj':" "$(iw_in "$SB_PROJECTS/myproj" todos 2>&1)"
+  assert_contains "-p names a project from anywhere" "$fix  fix" "$(iw_in "$SB" todos -p myproj 2>&1)"
+  assert_contains "-a lists every project" "Todos in every project:" "$(iw_in "$SB" todos -a 2>&1)"
+  assert_contains "with where each came from" "[myproj, feat-one]  which plan names" "$(iw_in "$SB" todos -a 2>&1)"
+
+  out="$(iw_in "$one" todos --kind fix 2>&1)"
+  assert_contains "--kind narrows" "$fix  fix" "$out"
+  assert_no_grep_str "to that kind" "which plan names" "$out"
+  assert_contains "unsorted is a kind to ask for" "$unsorted  unsorted" "$(iw_in "$one" todos --kind unsorted 2>&1)"
+  assert_no_grep_str "and the others are gone" "$fix" "$(iw_in "$one" todos --kind unsorted 2>&1)"
+  out="$(iw_in "$one" todos --state queued 2>&1)"
+  assert_contains "--state narrows" "$fix  fix       queued" "$out"
+  assert_no_grep_str "to that state" "$decide" "$out"
+  assert_contains "ready" "$ready  improve" "$(iw_in "$one" todos --state ready 2>&1)"
+  assert_contains "a filter is named in the heading" "Todos in task 'feat-one' (kind fix, state queued):" "$(iw_in "$one" todos --kind fix --state queued 2>&1)"
+  assert_contains "nothing to show is said" "(none)" "$(iw_in "$one" todos --state in-progress 2>&1)"
+  out="$(iw_in "$one" todos --state all 2>&1)"
+  assert_contains "all adds what closed lately" "Done (1)" "$out"
+  assert_contains "with when" "$done_id  fix       done " "$out"
+  assert_no_grep_str "closed ones are otherwise left out" "already finished" "$(iw_in "$one" todos --state open 2>&1)"
+
+  assert_fails "a kind is checked" iw_in "$one" todos --kind nope
+  assert_fails "a state is checked" iw_in "$one" todos --state nope
+  assert_fails "-a takes no -p" iw_in "$one" todos -a -p
+  assert_fails "no stray words" iw_in "$one" todos extra
+  assert_fails "outside any task or project it has no scope" iw_in "$SB" todos
+  assert_contains "its help" "--state" "$(iw_in "$one" todos --help 2>&1)"
+}
+
+test_todos_cuts_text_to_a_terminal_only() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local one="$SB_TASKS/feat-one" long="" out="" i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do long="$long word$i"; done
+  iw_in "$one" todo --fix "$long" >/dev/null 2>&1
+  assert_contains "a pipe gets the whole text" "word19 word20" "$(iw_in "$one" todos 2>&1)"
+  command -v script >/dev/null 2>&1 || return 0
+  # BSD script takes the command as arguments, util-linux's as one string.
+  cat > "$SB/tty-iwork" <<EOF
+#!/bin/bash
+if script -q /dev/null true >/dev/null 2>&1; then exec script -q /dev/null "$IWORK_SRC" "\$@"; fi
+exec script -qec "\"$IWORK_SRC\" \$*" /dev/null
+EOF
+  chmod +x "$SB/tty-iwork"
+  out="$(WANT_IWORK="$SB/tty-iwork" COLUMNS=60 iw_in "$one" todos 2>&1 </dev/null)" || out=""
+  [[ "$out" == *"Todos in task"* ]] || return 0
+  assert_contains "a terminal gets it cut with an ellipsis" "..." "$out"
+  assert_no_grep_str "to its width" "word20" "$out"
+}
+
 test_prs_link_by_hand_by_hook_and_by_sync() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
