@@ -12,6 +12,13 @@ project's. A **master** works in a project's workspace and coordinates that
 project's tasks. Every `iwork` command reads the marker, so none of them needs
 an id or a project name from you.
 
+A task starts from a **template**: the agent type it runs as (its executor) and
+the companions it may consult or needs a sign-off from. `iwork context` names
+the template and your role, and gives your role's instructions when it has any;
+follow them as you would the brief. A project has one master, started with
+`iwork master`; another session in its workspace is a plain project session,
+and `iwork context` and `iwork project agents` name the master.
+
 ## The rule
 
 **Memory lives in iwork, not in files.** Decisions, todos, notes, briefs, reports

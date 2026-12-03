@@ -11,7 +11,7 @@ import (
 // session that ended, a PR needing attention, a ready follow-up, a tool that needs the operator, a proposal of
 // the assistant, or the one line that holds every open decide todo.
 type inboxItem struct {
-	Kind string // agent, asked, pr, ready, tool, proposal or decide
+	Kind string // agent, asked, master, pr, ready, tool, proposal or decide
 	Chip string
 	Tone string // wait, bad, ready or decide
 	// Since is when it started waiting; the inbox puts the longest wait first.
@@ -23,10 +23,13 @@ type inboxItem struct {
 	Asked  askedRow
 	PR     prAttention
 	// Row is the PR as a row of the inbox.
-	Row      prRow
-	Todo     Todo
-	Tool     ToolStatus
-	Prop     proposalRow
+	Row    prRow
+	Todo   Todo
+	Tool   ToolStatus
+	Prop   proposalRow
+	Master masterless
+	// Spawn says the master's Start button works on this server.
+	Spawn    bool
 	Decide   []Todo
 	Oldest   string
 	Today    int
@@ -172,6 +175,9 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 		}
 		out = append(out, it)
 	}
+	for _, m := range b.NoMaster {
+		out = append(out, inboxItem{Kind: "master", Chip: "no master", Tone: "wait", Since: m.Since, Master: m, Spawn: s.spawnOn()})
+	}
 	for _, g := range b.askedRows() {
 		out = append(out, inboxItem{Kind: "asked", Chip: "session ended", Tone: "wait", Since: g.Questions[0].CreatedAt, Asked: g, question: true})
 	}
@@ -219,7 +225,7 @@ type inboxGroup struct {
 }
 
 var inboxGroupOrder = []struct{ key, label string }{
-	{"tool", "Tools"}, {"question", "Questions"}, {"pr", "Pull requests"},
+	{"tool", "Tools"}, {"question", "Questions"}, {"master", "Masters"}, {"pr", "Pull requests"},
 	{"proposal", "Proposals"}, {"ready", "Follow-ups"}, {"decide", "Decisions"},
 }
 

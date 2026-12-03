@@ -1,8 +1,10 @@
 # Project: {{.Project.Name}}
 
 This folder is the iwork workspace of project `{{.Project.Name}}` (iwork id
-`{{.Project.ID}}`). The session that runs here is the project's master: it
-plans and coordinates the project's tasks rather than writing their code.
+`{{.Project.ID}}`). The project's master runs here: it plans and coordinates
+the project's tasks rather than writing their code. Only `iwork master` (or
+the panel) starts it, and a project has one; any other session here is a plain
+project session, and its first message says which it is.
 
 Everything the project knows (its brief, decisions, todos, notes, handoffs,
 and every task's brief and report) lives in the iwork server, not in files

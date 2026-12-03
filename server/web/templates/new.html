@@ -12,7 +12,7 @@
 <form method="post" action="/new" hx-post="/new" hx-push-url="true" hx-headers='{"X-Iwork-Nav":"1"}' class="stack">
   {{with .Action}}<input type="hidden" name="action" value="{{.ID}}">{{end}}
   <label>Project
-    <select name="project"><option value="">none</option>{{range .Projects}}<option{{if eq2 .Name $.Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select>
+    <select name="project"><option value="" data-template="{{.OutsideTemplate}}">none</option>{{range .Projects}}<option data-template="{{index $.ProjectTemplates .Name}}"{{if eq2 .Name $.Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select>
   </label>
   <label>Branch <input name="branch" required placeholder="feat/thing" value="{{with .Req}}{{.Branch}}{{end}}"></label>
   <fieldset class="choices">
@@ -32,6 +32,8 @@
     <input name="repos" required placeholder="rent-api rent-frontend-v2 or @group" value="{{with .Req}}{{range .Repos}}{{.}} {{end}}{{end}}">
     {{end}}
   </fieldset>
+  <label>Template <select name="template" data-follow-project>{{range .TemplateOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+    <span class="small">the executor the task starts as, and its companions; <a href="/agents">Agents</a> lists them</span></label>
   <div class="row3">
     <label>Agent <select name="agent">{{range .AgentOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
     <label>Model <select name="model">{{range .ModelOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>

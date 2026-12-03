@@ -1,6 +1,7 @@
 {{define "content"}}
 <div class="page-head">
   <div class="title-line"><h1>Settings</h1><span class="muted small">kept in the database: every machine that uses it shares them</span></div>
+  <div class="head-meta"><a href="/agents">Agents</a> <span class="muted small">agent types, task templates, and which ones masters and new tasks start as</span></div>
 </div>
 <section class="panel settings">
   <form method="post" action="/settings" hx-post="/settings" hx-swap="none" class="set-form">

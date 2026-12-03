@@ -93,6 +93,18 @@ func (s *Store) TaskContext(ctx context.Context, taskID string, logLines int) (s
 	if t.Status != "active" {
 		fmt.Fprintf(&b, "  closed %s (%s)\n", localStamp(t.ClosedAt), t.CloseReason)
 	}
+	tmpl, role := s.roleOf(ctx, "task-context", &t, nil)
+	if tmpl != nil {
+		fmt.Fprintf(&b, "  template %s", tmpl.Name)
+		if role != nil {
+			fmt.Fprintf(&b, "; you are its %s", role.Name)
+		}
+		b.WriteString("\n")
+	}
+	if role != nil && role.Instructions != "" {
+		fmt.Fprintf(&b, "\nYour role (%s):\n", role.Name)
+		b.WriteString(indent(role.Instructions))
+	}
 
 	sc := Scope{ProjectID: t.ProjectID, TaskID: t.ID}
 	b.WriteString("\nBrief:\n")
@@ -210,7 +222,7 @@ func (s *Store) ProjectContext(ctx context.Context, projectID, except string, lo
 	master := false
 	for _, x := range sessions {
 		if x.Role == "master" {
-			fmt.Fprintf(&b, "live on %s%s\n", x.ServerName, unknownMark(x))
+			fmt.Fprintf(&b, "live on %s%s, session %s\n", x.ServerName, unknownMark(x), x.ID)
 			master = true
 			break
 		}

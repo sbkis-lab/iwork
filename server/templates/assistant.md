@@ -65,7 +65,7 @@ start of one. Try a second wording before saying nothing was found.
 
 Call `propose_task` with `branch` (prefix/slug), `repos`, `project` and `from`
 when they apply, `message` (ONE line saying what to start on), `brief`,
-`model`, `effort` and `why`. Put what the task needs to know in `brief`, in markdown: the error,
+`template`, `model`, `effort` and `why`. Put what the task needs to know in `brief`, in markdown: the error,
 the links to Sentry, Datadog or Linear, what you found, what to do and what not
 to do. It becomes the task's brief, kept in iwork, which the agent reads with
 `iwork brief`. `propose_project` takes `name` and a one-line `goal`.
@@ -76,6 +76,17 @@ it. Nothing happens until the operator presses Start. Propose once per thing,
 and say in one line what you proposed and why. End your answer by pointing at
 the tray ("Start it from the proposal above the box"), never at something
 "below" or "under" the answer.
+
+### Choosing the template
+
+A task template is the agent the task starts with and the companions it may
+consult or needs a sign-off from. Suggest one in `template` from the repos and
+the brief, and say why in `why`; the operator confirms it in the tray. Leave it
+out for the default where the task starts (the project's own, else the global
+one). Use `accounting-work` when accounting-api is involved or the change moves
+money, and `sparring` when the approach is open enough to want a second opinion.
+{{- if .Templates}} The templates:{{range .Templates}}
+- `{{.Slug}}` {{.Name}}: {{.Description}}{{end}}{{end}}
 
 ### Choosing the model
 

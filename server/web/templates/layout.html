@@ -87,7 +87,7 @@
 
 {{define "agent"}}<tr>
   <td>{{template "sstate" .}}</td>
-  <td>{{if eq .Role "master"}}<a href="/p/{{.ProjectID}}" title="The project's master session"><strong>master</strong></a>{{else}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{end}}{{with .Info.Short}} <span class="muted am">{{.}}</span>{{end}}{{with .Background}} <span class="bg-note">{{.}}</span>{{end}}</td>
+  <td>{{if eq .Role "master"}}<a href="/p/{{.ProjectID}}" title="The project's master session"><strong>master</strong></a>{{else if .TaskID}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{else}}<a href="/s/{{.ID}}" title="A session in the project's workspace that is not its master">project session</a>{{end}}{{with .Info.Short}} <span class="muted am">{{.}}</span>{{end}}{{with .Background}} <span class="bg-note">{{.}}</span>{{end}}</td>
   <td class="c-proj">{{if .ProjectName}}<a href="/p/{{.ProjectID}}" title="{{.ProjectName}}">{{.ProjectName}}</a>{{else}}<span class="muted">no project</span>{{end}}</td>
   <td title="{{.Last.Text}}">{{if .Last.Text}}<span class="muted">{{ago .Last.At}}</span> <span class="kind k-{{.Last.Kind}}">{{.Last.Kind}}</span> {{.Last.Text}}{{else}}<span class="muted">nothing recorded yet</span>{{end}}</td>
   {{if multi}}<td class="muted" title="{{.ServerName}}">{{.ServerName}}{{if .Pane}} · {{.Pane}}{{end}}</td>{{end}}
@@ -197,7 +197,7 @@
 
 {{define "tile"}}<article class="tile s-{{.State}}{{if eq .Role "master"}} master{{end}}">
   <header>
-    {{if eq .Role "master"}}<strong>master</strong>{{else}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}"><strong>{{.TaskName}}</strong></a>{{end}}
+    {{if eq .Role "master"}}<strong>master</strong>{{else if .TaskID}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}"><strong>{{.TaskName}}</strong></a>{{else}}<strong>project session</strong>{{end}}
     {{template "sstate" .}}<span class="muted" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span>{{with .Background}}<span class="bg-note">{{.}}</span>{{end}}
     {{with .Branch}}<code class="muted" title="{{.}}">{{.}}</code>{{end}}
     {{if multi}}<span class="muted">{{.ServerName}}</span>{{end}}

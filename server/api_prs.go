@@ -9,7 +9,7 @@ import (
 // What this server can do beyond its API version, in X-Iwork-Features: an
 // older server ignores form fields it does not know, so the CLI asks before
 // sending a todo a kind or a gate it would silently drop.
-const serverFeatures = "todo-kinds,todo-gates,prs,todo-set-gate,todo-take,todo-list,session-tail,pr-review,doc-list-all,turn-attention,briefs"
+const serverFeatures = "todo-kinds,todo-gates,prs,todo-set-gate,todo-take,todo-list,session-tail,pr-review,doc-list-all,turn-attention,briefs,task-templates,sticky-master"
 
 // actor is who a write is attributed to: an agent when a session sent it, else
 // the operator (the panel or a terminal).

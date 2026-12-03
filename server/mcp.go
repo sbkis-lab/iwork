@@ -240,7 +240,9 @@ var mcpTools = []mcpTool{
 				"what to do and what not to do. It is kept in iwork, not in a file."),
 			"model":  schemaEnum("The model the task's agent runs on; the operator can change it before Start.", modelIDs()),
 			"effort": schemaEnum("The effort level; medium unless the task is sensitive, then high.", taskEfforts),
-			"why":    schemaString("One line saying which model rule applied, such as 'known cause, one file' or 'money: invoices'."),
+			"why":    schemaString("One line saying which model rule applied, such as 'known cause, one file' or 'money: invoices', and why the template if you chose one."),
+			"template": schemaString("The task template's slug, such as accounting-work when accounting-api is involved; leave out for the default where the task starts. " +
+				"Your instructions list the templates."),
 		}),
 		call: mcpProposeTask,
 	},
@@ -301,8 +303,8 @@ func (s *Server) mcpThread(ctx context.Context, r *http.Request) (string, error)
 
 func mcpProposeTask(s *Server, r *http.Request, raw json.RawMessage) (string, error) {
 	var in struct {
-		Branch, Project, From, Message, Brief, Model, Effort, Why string
-		Repos                                                     []string
+		Branch, Project, From, Message, Brief, Model, Effort, Why, Template string
+		Repos                                                               []string
 	}
 	if err := decodeArgs(raw, &in); err != nil {
 		return "", err
@@ -318,7 +320,7 @@ func mcpProposeTask(s *Server, r *http.Request, raw json.RawMessage) (string, er
 	a, err := s.propose(r.Context(), thread, AssistantAction{Kind: "task", Task: &ProposedTask{
 		Branch: strings.TrimSpace(in.Branch), Repos: repos, Project: strings.TrimSpace(in.Project), From: strings.TrimSpace(in.From),
 		Message: in.Message, Brief: strings.ReplaceAll(in.Brief, "\r\n", "\n"),
-		Model: strings.TrimSpace(in.Model), Effort: strings.TrimSpace(in.Effort), Why: in.Why}})
+		Model: strings.TrimSpace(in.Model), Effort: strings.TrimSpace(in.Effort), Why: in.Why, Template: strings.TrimSpace(in.Template)}})
 	if err != nil {
 		return "", err
 	}

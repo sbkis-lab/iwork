@@ -805,6 +805,21 @@
     picked();
   });
 
+  // New task's template follows the project chosen, each project's default on
+  // its option, until the operator picks a template themselves.
+  document.addEventListener("change", function (e) {
+    var a = e.target;
+    if (!a.matches) return;
+    if (a.matches("select[data-follow-project]")) {
+      a.dataset.touched = "1";
+      return;
+    }
+    if (!a.matches("select[name=project]") || !a.form) return;
+    var t = a.form.querySelector("select[data-follow-project]");
+    var o = a.options[a.selectedIndex];
+    if (t && !t.dataset.touched && o && o.dataset.template) t.value = o.dataset.template;
+  });
+
   document.addEventListener("change", function (e) {
     var a = e.target;
     if (!a.matches || !a.matches("input.selall")) return;

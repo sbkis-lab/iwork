@@ -4,11 +4,12 @@
   <div class="title-line">
     <h1>{{$p.Name}}</h1>
     <span class="muted id">{{short $p.ID}}</span>
-    {{with .Summary.Master}}<span class="badge master">master</span> {{template "sstate" .}} <span class="muted small" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span>{{else}}<span class="badge">master not running</span>{{end}}
+    {{with .Summary.Master}}<span class="badge master">master</span> {{template "sstate" .}} <span class="muted small" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span>{{else}}<span class="badge">master not running</span>{{if .Spawn}}<form method="post" action="/p/{{$p.ID}}/master" hx-post="/p/{{$p.ID}}/master" hx-swap="none" class="inline"><button class="mini quiet" title="Start it on this machine, as 'iwork master {{$p.Name}}' would">Start</button></form>{{end}}{{end}}
     {{with .Summary.Goal}}<span class="goal" title="{{.}}">{{.}}</span>{{end}}
   </div>
   <div class="head-meta">
     <a href="/doc?project={{$p.ID}}&path=PROJECT.md">PROJECT.md</a>
+    <form method="post" action="/p/{{$p.ID}}/template" hx-post="/p/{{$p.ID}}/template" hx-swap="none" hx-trigger="change, submit" class="inline tmpl-pick" title="The template new tasks in this project start with"><label class="small">new tasks: <select name="template" aria-label="Template for new tasks">{{range .TemplateOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label><noscript><button class="mini quiet">Set</button></noscript></form>
     {{if .Spawn}}<a class="button mini" href="/new?project={{query $p.Name}}">New task</a>{{end}}
     {{template "nextbtn" .Next}}
   </div>
@@ -40,7 +41,7 @@
 <aside class="mission-side">
   <section class="panel needs{{if or .Waiting .Decide}} on{{end}}">
     <div class="head"><h2>Needs you{{with .NeedsCount}} <span class="count">{{.}}</span>{{end}}</h2></div>
-    {{if .Waiting}}<ul class="list">{{range .Waiting}}<li title="{{.Last.Text}}">{{if eq .Role "master"}}<a href="/p/{{.ProjectID}}"><strong>master</strong></a>{{else}}<a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{end}} <span class="muted">waiting {{dur .StateAt}}</span></li>{{end}}</ul>{{end}}
+    {{if .Waiting}}<ul class="list">{{range .Waiting}}<li title="{{.Last.Text}}">{{if eq .Role "master"}}<a href="/p/{{.ProjectID}}"><strong>master</strong></a>{{else if .TaskID}}<a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{else}}<a href="/s/{{.ID}}">project session</a>{{end}} <span class="muted">waiting {{dur .StateAt}}</span></li>{{end}}</ul>{{end}}
     {{if .Decide}}<details class="decisions" id="decisions-waiting"{{if le (len .Decide) 5}} open{{end}}>
       <summary>{{template "selall" "todo"}}<span>Decisions waiting for you ({{len .Decide}})</span></summary>
       <ul class="rows">{{range .Decide}}{{template "todo-here" .}}{{end}}</ul>

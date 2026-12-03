@@ -291,7 +291,7 @@ func (e *refusal) Error() string { return e.Msg }
 
 func notRunning(t deliveryTarget) *refusal {
 	hint := "iwork claude " + t.TaskName
-	if t.Role == "master" {
+	if t.TaskID == "" {
 		hint = "iwork master " + t.ProjectName
 	}
 	return &refusal{http.StatusConflict, "the agent is not running in its window; open it with " + hint}
@@ -406,8 +406,11 @@ func (s *Server) typeMessage(ctx context.Context, t deliveryTarget, m OutMessage
 }
 
 func targetName(t deliveryTarget) string {
-	if t.TaskName != "" {
+	switch {
+	case t.TaskName != "":
 		return t.TaskName
+	case t.Role == "project":
+		return "a session of " + t.ProjectName
 	}
 	return "master of " + t.ProjectName
 }

@@ -113,7 +113,7 @@ func TestPanelStartsATaskFromQueuedTodos(t *testing.T) {
 
 	code, form := c.do("GET", "/new?todo="+ida+"&todo="+idb, nil, nil)
 	if code != 200 || !strings.Contains(form, "("+a.Handle+") retry webhooks — from feat-a") || !strings.Contains(form, "iwork done") ||
-		!strings.Contains(form, `<option selected>billing</option>`) || !strings.Contains(form, `type="hidden" name="todo" value="`+idb+`"`) {
+		!strings.Contains(form, `data-template="default" selected>billing</option>`) || !strings.Contains(form, `type="hidden" name="todo" value="`+idb+`"`) {
 		t.Fatalf("the prefilled form: %d\n%s", code, form)
 	}
 

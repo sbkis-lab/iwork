@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"syscall"
 	"time"
@@ -102,7 +103,7 @@ func (s *Store) StartSession(ctx context.Context, n NewSession) error {
 			return err
 		}
 		n.ProjectID = t.ProjectID
-	case "master":
+	case "master", "project":
 		if _, err := s.Project(ctx, n.ProjectID); err != nil {
 			return err
 		}
@@ -110,7 +111,15 @@ func (s *Store) StartSession(ctx context.Context, n NewSession) error {
 	case "assistant":
 		n.TaskID, n.ProjectID = "", ""
 	default:
-		return invalidf("role is task, master or assistant")
+		return invalidf("role is task, master, project or assistant")
+	}
+	agentType := ""
+	switch n.Role {
+	case "task":
+		t, _ := s.Task(ctx, n.TaskID)
+		agentType = t.AgentType
+	case "master":
+		agentType = s.MasterType(ctx).Slug
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		now := s.at()
@@ -120,12 +129,13 @@ func (s *Store) StartSession(ctx context.Context, n NewSession) error {
 		if exists > 0 {
 			event = "resumed"
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO sessions(id, agent, role, task_id, project_id, server_id, pid, pane, transcript, started_at, state, state_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?, 'idle', ?)
+		_, err := tx.ExecContext(ctx, `INSERT INTO sessions(id, agent, role, task_id, project_id, server_id, pid, pane, transcript, started_at, state, state_at, agent_type)
+			VALUES(?,?,?,?,?,?,?,?,?,?, 'idle', ?, ?)
 			ON CONFLICT(id) DO UPDATE SET agent = excluded.agent, role = excluded.role, task_id = excluded.task_id,
 				project_id = excluded.project_id, server_id = excluded.server_id, pid = excluded.pid, pane = excluded.pane,
-				transcript = excluded.transcript, ended_at = NULL, end_reason = NULL, state = 'idle', state_at = excluded.state_at`,
-			n.ID, n.Agent, n.Role, nullable(n.TaskID), nullable(n.ProjectID), s.Self, nullablePID(n.PID), nullable(n.Pane), nullable(n.Transcript), now, now)
+				transcript = excluded.transcript, ended_at = NULL, end_reason = NULL, state = 'idle', state_at = excluded.state_at,
+				agent_type = excluded.agent_type`,
+			n.ID, n.Agent, n.Role, nullable(n.TaskID), nullable(n.ProjectID), s.Self, nullablePID(n.PID), nullable(n.Pane), nullable(n.Transcript), now, now, agentType)
 		if err != nil {
 			return err
 		}
@@ -138,6 +148,84 @@ func (s *Store) StartSession(ctx context.Context, n NewSession) error {
 		}
 		return s.change(ctx, tx, "session", n.ProjectID, n.TaskID)
 	})
+}
+
+// RegisterSession is StartSession for the hooks, which claim the master role
+// only for a session 'iwork master' started. A project has one master: while
+// another live session holds the role, the claim registers a plain project
+// session, and note says so. A claim from the master's own process (a /clear
+// starts a new session in it) is the same master carrying on; a claude the
+// master runs in its pane is another process, and is refused like any other.
+func (s *Store) RegisterSession(ctx context.Context, n NewSession) (role, note string, err error) {
+	if n.Role == "master" {
+		if m, ok := s.LiveMaster(ctx, n.ProjectID, n.ID); ok {
+			if sameAgent(m, n, s.Self) {
+				if _, err := s.RetireMaster(ctx, n.ProjectID); err != nil {
+					return "", "", err
+				}
+			} else {
+				n.Role = "project"
+				p, _ := s.Project(ctx, n.ProjectID)
+				note = fmt.Sprintf("Project '%s' already has a master: session %s on %s. This session is a plain project session, not the master; "+
+					"'iwork master --take-over %s' starts a new master in its place.", p.Name, m.ID, m.ServerName, p.Name)
+			}
+		}
+	}
+	return n.Role, note, s.StartSession(ctx, n)
+}
+
+// sameAgent is whether a registration comes from the process the session x
+// runs in: the same pid on the same machine, or, where neither has a pid, the
+// same tmux pane.
+func sameAgent(x Session, n NewSession, self string) bool {
+	if x.ServerID != self {
+		return false
+	}
+	if x.PID > 0 || n.PID > 0 {
+		return x.PID == n.PID
+	}
+	return x.Pane != "" && x.Pane == n.Pane
+}
+
+// LiveMaster is the project's registered master that is still running, other
+// than the session except.
+func (s *Store) LiveMaster(ctx context.Context, projectID, except string) (Session, bool) {
+	ss, err := s.LiveSessions(ctx, SessionFilter{ProjectID: projectID})
+	if err != nil {
+		return Session{}, false
+	}
+	for _, x := range ss {
+		if x.Role == "master" && x.TaskID == "" && x.ID != except {
+			return x, true
+		}
+	}
+	return Session{}, false
+}
+
+// RetireMaster takes the role from the project's master, which carries on as
+// a plain project session; nothing is stopped. It returns the sessions retired.
+func (s *Store) RetireMaster(ctx context.Context, projectID string) ([]string, error) {
+	var ids []string
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `UPDATE sessions SET role = 'project' WHERE project_id = ? AND role = 'master' AND ended_at IS NULL RETURNING id`, projectID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil || len(ids) == 0 {
+			return err
+		}
+		return s.change(ctx, tx, "session", projectID, "")
+	})
+	return ids, err
 }
 
 func nullablePID(pid int) any {

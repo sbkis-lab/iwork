@@ -236,6 +236,7 @@ iwork rm feat-login-bug
 iwork cd feat-login-bug
 
 # Open the project master: one agent whose job is the project, not a task in it
+# (--take-over replaces a live one)
 iwork master auth-rewrite
 
 # Run an agent in the task window
@@ -840,6 +841,20 @@ in it, and says so rather than looking fine.
 `project agents` lists it as `(master)`, so anyone can see whether a coordinator is
 live. It is not counted against any task: its session has no task, by definition.
 
+**One master, by launch.** A project has one master, and the server knows which
+session it is. Only `iwork master`, `resurrect` and the panel start one: they
+hand the agent `IWORK_MASTER_OF=<project>`, and the hook registers a session as
+the master only with it. Any other session in the workspace (a `claude` you
+opened there by hand) is a plain project session: listed, told so when it
+starts, never treated as the master. A second master while one is live is
+refused the same way. `iwork master` is safe to run again: it focuses the live
+master, or says which machine it runs on, instead of starting another.
+`iwork master --take-over` retires the live one (it keeps running, no longer the
+master) and starts a new one. Tasks are told the master by its session, from the
+server. Now's inbox asks for a master where a project's tasks run without one,
+with a Start button. The master starts as the master type on the panel's Agents
+page says: its model, effort and instructions.
+
 ### Reaching a master from your phone
 
 ```bash
@@ -1077,6 +1092,11 @@ The defaults are compiled in. Edit one in the panel or with
 and rewrite existing folders afterwards with `iwork refresh-context --all`.
 Only the marked block in those files is rewritten; anything else in them stays.
 
+Who the agent is comes from the agent types on the panel's Agents page: a task's
+template names the type it runs as, whose instructions the templates render as
+its role, and the master type does the same for masters. See
+[docs/server.md](docs/server.md#agent-types-and-task-templates).
+
 ### Longer writing
 
 Agents have somewhere to put longer writing other than loose files in a task
@@ -1270,6 +1290,22 @@ iwork --agent codex fix/login -r auth-service -m 'Sentry AUTH-42: why does login
 
 A project's **master is always claude**, whatever `IWORK_AGENT` says: its brief
 arrives through the Claude `SessionStart` hook, and nothing else reads it.
+
+### Task templates
+
+```bash
+iwork --template accounting-work fix/ledger -r accounting-api
+```
+
+A task starts from a template, edited on the panel's Agents page: the agent
+type it runs as (its executor: CLI, model, effort and instructions) and the
+companions it may consult or needs a sign-off from. Without `--template` a task
+gets its project's own template, else the default for tasks in a project, or
+for tasks outside any; the built-in Default is the executor tasks have always
+had, on the config's CLI, model and effort. `--agent`, `--model` and `--effort`
+still win for one run. The task records its template; `iwork context` names it
+and gives the executor's instructions as the agent's role. The New task form and
+the assistant's proposals pick a template too.
 
 ### Naming a task the way you created it
 

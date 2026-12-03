@@ -10,6 +10,7 @@
       {{template "state" .State}}
     </div>
     <p class="meta-line">{{with branch $t}}<code>{{.}}</code> · {{end}}{{with $t.Base}}<span class="muted">stacked on <code>{{.}}</code> · </span>{{end}}
+      {{with $t.Template}}<span class="muted" title="The template it started with, and the agent type it runs as">template <a href="/agents/templates/{{.}}">{{$.TemplateName}}</a>{{with $.RoleName}} as {{.}}{{end}} · </span>{{end}}
       <span class="muted">opened {{ago $t.CreatedAt}}{{if $t.ClosedAt}} · closed {{ago $t.ClosedAt}}{{end}}{{with $t.Location}} · {{if multi}}on {{.ServerName}}{{if not .Online}} (offline){{end}} {{end}}<code title="{{.Path}}">{{.Path}}</code>{{end}}{{if multi}} · created on {{$t.CreatedOnName}}{{end}}</span></p>
   </div>
   <div class="head-meta">{{template "nextbtn" .Next}}</div>

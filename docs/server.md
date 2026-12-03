@@ -83,6 +83,11 @@ same text:
 | `assistant` | what the assistant on Now is told with every turn; it also has `.Repos` and `.Groups`, what `-r` takes on this machine |
 | `turn-classifier` | the prompt that sorts a finished turn (below); it has `.Operator` (the operator's messages of the turn), `.Message` (the agent's last one) and `.Questions` (the open ones, each with `.ID` and `.Text`) |
 
+`task-context` and `task-session` also have `.TaskTemplate` (Slug, Name, Members)
+and `.Role` (the task's agent type: Name, Instructions, ...), nil for a task from
+before templates; `master-session` has `.Role` as the master type. The
+`assistant` template has `.Templates`, every task template.
+
 The defaults are compiled in. Edit one in the panel (Templates) or with
 `iwork template set <name> -f <file>`; `iwork template reset <name>` goes back to
 the built-in one. `iwork refresh-context --all` rewrites existing tasks' files
@@ -109,6 +114,71 @@ operator's one-line prompt, if there is one. A first prompt longer than 280
 characters is moved into the brief (the panel's `briefed` rule), so what the
 agent is typed is always short. A task started with a prompt and no brief gets
 the prompt as it is.
+
+## Agent types and task templates
+
+One global list of the kinds of agent iwork starts, kept in the database
+(migration 0016) and edited on the panel's Agents page (`/agents`, linked
+from the sidebar).
+
+- **Agent types** (`agent_types`): slug, name, description (when to use it,
+  which other agents read to choose whom to consult), instructions (markdown:
+  its role), agent (`claude`, `codex`, or empty for the config's
+  `IWORK_AGENT`), model and effort (empty: the config's), access (`read-only`,
+  `can-test`, `can-edit`), knowledge (documents by id or path, and repos, it
+  always loads), answers (free text, or a verdict of pass, concerns or fail
+  with findings) and limits (consults per task, timeout per consult). Each save
+  counts a `version`.
+- **Task templates** (`task_templates`, `template_members`): an executor type
+  plus companions in order, each with a role: `consult` (the executor may ask
+  it), `sign-off` (its verdict is needed before the pull request) or `watch`
+  (runs on events). Consults, sign-offs and watches run from later releases;
+  templates may list companions already.
+- **Builtins.** Types: Task executor (the agent tasks have always had: the
+  config's CLI, model and effort, no instructions), Project master, Sparring
+  partner (codex, read-only, critiques rather than approves) and Accounting
+  validator (claude-opus-5-5, high, can-test, verdict, loads accounting-api).
+  Templates: Default (the Task executor alone), Sparring (with the Sparring
+  partner to consult) and Accounting work (Sparring partner to consult,
+  Accounting validator to sign off). Builtins can be edited, and reset to how
+  they shipped; they cannot be deleted. A type a template uses, the master
+  type and a default template cannot be deleted either.
+- **Defaults per scope**, which replace per-run model settings: the type
+  masters start as (`master_agent_type` in `settings`), the template of a task
+  in a project (`template_in_project`) and of one outside any project
+  (`template_outside`), all `default`/`project-master` until changed; a project
+  can have its own (`projects.default_template`, on its page).
+- **Which template a task gets.** The one named (`iwork <branch> -r ...
+  --template <slug>`, New task's picker, a proposal's), else its project's own,
+  else the scope default. Before any worktree exists the CLI asks
+  `GET /api/task-templates/resolve`; the executor type's agent, model and effort
+  are what the agent starts on, and `--agent`, `--model` and `--effort` still
+  win for that run (a model meant for another CLI than the one that runs is
+  dropped). The task records the template and the executor type it started
+  with (`tasks.template`, `tasks.agent_type`, kept as text when a template is
+  deleted later). `iwork context` and the task page name them; the context and
+  the task's CLAUDE.md / AGENTS.md give the type's instructions as "Your role".
+- **The master.** A project has one, and the server knows which session it
+  is. Only `iwork master`, `resurrect` and the panel's Start start one: they
+  set `IWORK_MASTER_OF=<project>` for the agent, and the hook registers a
+  session in a project's workspace as `master` only with it; any other session
+  there is a plain `project` session (a fourth role). Registering a master
+  while another live master of the project exists registers a plain session
+  instead, and the hook tells it so, unless it comes from the master's own
+  process (a `/clear`; the same pane where no pid is known), which carries on as
+  the master. A claude the master runs in its own pane is another process. `iwork master` focuses
+  the live master, or says where it runs, instead of starting a second;
+  `iwork master --take-over` retires it (`POST
+  /api/projects/<ref>/master/retire`: it keeps running as a plain session) and
+  starts a new one, in front of the old window. The master starts with the
+  master type's model, effort and instructions (it always runs claude). Now's
+  inbox has a Masters row for each project whose tasks have agents running and
+  no master, with Start (or the command, where the panel may not start
+  agents); it is not counted in the badge. Everything that looks for "the
+  master" (`iwork project agents`, the panel, message delivery, `iwork
+  session tail <project>`, `iwork context`, which names it by session) uses the
+  registered master only. A session records the type it started as
+  (`sessions.agent_type`).
 
 ## Revisions and the work queue
 
@@ -459,11 +529,14 @@ session as waiting.
   adds `effective_state` and `background`, and an `attention` object for a
   session between turns or with open questions (kind, source, `needs_you`, its
   open questions, label and tip).
-- **Project.** Its live tasks with state, machine, branch and repos. Open todos
+- **Project.** Its live tasks with state, machine, branch and repos. The
+  template its new tasks start with (a select in its header), and Start when
+  no master runs. Open todos
   with done and drop. The log, with filters, and a form to record. Handoffs,
   documents, agents, past tasks, and the master's Claude memory.
-- **Task.** Its id, project, where it was created and where it lives, its
-  brief, report, log, todos, documents, agents, history, and its Claude memory.
+- **Task.** Its id, project, the template and agent type it started as,
+  where it was created and where it lives, its brief, report, log, todos,
+  documents, agents, history, and its Claude memory.
 - **Rows.** Every todo has a tick (decisions too, for revoke); shift-click
   ticks a range and a list's header box ticks the list. A bar at the bottom
   applies done, drop, queue, unqueue, reopen, a kind, a gate, or one revoke
@@ -501,6 +574,11 @@ session as waiting.
   (default none), whether to classify finished turns with Claude (on) and the
   model that does (`claude-haiku-5-5`), and how many days to keep the search
   log (90; 0 turns it off). A value at its default is stored as no row.
+- **Agents** (`/agents`). The agent types and task templates (above): lists,
+  an edit page for each (a type's every field, its instructions in a text
+  area; a template's executor and companions, added, removed and reordered by
+  number), new ones, reset for builtins, delete for the operator's own, and
+  the defaults per scope. A request from an agent's session is refused.
 - **Search log** (`/search/log`, linked from Search and Tools). Every search the
   server answers is logged: `iwork search` (source `cli`, or `assistant` when
   the assistant on Now ran it), the Search page (`panel`) and the Cmd-K
@@ -521,7 +599,9 @@ session as waiting.
   is there is deleted.
 - **Also:** todos across projects, search (full text, ignoring accents), Claude
   memories (read-only), templates, and a form that starts a task on this
-  machine (`--allow-spawn`, which `iwork server start` sets).
+  machine (`--allow-spawn`, which `iwork server start` sets). The form's
+  template picker follows the project chosen (its default) until one is picked;
+  agent, model and effort left empty are the template's.
 
 ## The assistant on Now
 
@@ -598,7 +678,7 @@ links.
   operator's own MCP servers (no `--strict-mcp-config`), with the server's token
   as a bearer header, like any API call, and the conversation's id in
   `X-Iwork-Assistant-Thread`. Its tools: `propose_task` (`branch repos project
-  from message brief model effort why`) and `propose_project` (`name goal`),
+  from message brief template model effort why`) and `propose_project` (`name goal`),
   which refuse a call whose header names no conversation of this server;
   `search` (`query`, `project`, `all`) and `context` (`task` or `project`),
   which return the text `iwork search` and `iwork task show` / `iwork project
@@ -608,14 +688,14 @@ links.
 - **Proposals.** The assistant never starts anything. The `propose_task` and
   `propose_project` tools, or on a command line `iwork propose task --branch
   <b> -r <repos> [-p <project>] [--from <base>] -m "<first prompt>"
-  [--brief-text "<markdown>"] [--agent claude|codex] [--model <id>] [--effort
-  <level>] [--why "<one line>"]` and `iwork propose project <name> [--goal
+  [--brief-text "<markdown>"] [--template <slug>] [--agent claude|codex] [--model
+  <id>] [--effort <level>] [--why "<one line>"]` and `iwork propose project <name> [--goal
   "..."]`, put a proposal in the conversation (the CLI finds the conversation
   through `IWORK_ASSISTANT_THREAD`, which iworkd sets). Pending and failed
   proposals of the open conversation sit in a tray pinned above the box,
   whatever the conversation has said since; the tray caps its height and
   scrolls itself. Each is a line (kind, branch or project name, repos, project
-  or "standalone", agent, model, effort) with Start, Review and Discard. Review
+  or "standalone", template, agent, model, effort) with Start, Review and Discard. Review
   opens it in place: the first prompt as plain prose, the brief folded below
   it, the assistant's reason for the model, and Edit, which opens New task
   filled in. In the conversation a proposal is a one-line marker where it was
@@ -624,14 +704,16 @@ links.
   exactly what New task does (it needs `--allow-spawn`; without it the entry
   shows the `iwork` command to run). Agent, model and effort go to `iwork
   --detach` as `--agent`, `--model` and `--effort`; the tray's model and effort
-  dropdowns can change the last two before Start, and Start uses what they
-  show. The models are the ones the drawer offers, checked on the server (a
+  dropdowns can change the template, model and effort before Start, and Start
+  uses what they show; the template goes to `iwork --detach` as `--template`. The models are the ones the drawer offers, checked on the server (a
   codex task may name its own); an empty one leaves it to the config. A
   project proposal creates the project, with its goal as `PROJECT.md`. Each
   pending proposal of this machine is also a row in Now's inbox (kind
   `proposal`, oldest first), counted in Now's badge, that opens the drawer on
   its conversation with the entry expanded. The assistant's template tells it
-  to always pass model, effort and why, and which to choose.
+  to always pass model, effort and why, and which to choose, and to suggest a
+  template from the repos and the brief (`accounting-work` when accounting-api is
+  involved); an unknown template is refused, naming those there are.
 
 **What it may do.** Three layers hold it to an allowlist: Claude Code's own
 rules in `dontAsk` mode (anything not allowed is refused, whatever
@@ -848,4 +930,8 @@ writes.
 | `POST /api/briefs` (body: the markdown) | hold a brief for a task about to start; the reply is its id, 201. The panel and proposals do this themselves; it is how a client without the database starts a task by reference |
 | `GET /api/briefs/{id}` | the held brief as text; 404 for an unknown id, 409 once it was stored as a task's. Advertised as `briefs` in `X-Iwork-Features` |
 | `POST /api/briefs/{id}/consumed` | mark it stored, which the CLI does after `PUT /api/doc` |
-| `POST /api/assistant/actions` `thread kind` | `iwork propose`: a `task` (`branch repos project from message brief agent model effort why`, checked as New task checks them) or a `project` (`name goal`) proposed in a conversation of the assistant on Now; 201 |
+| `GET /api/agent-types`, `GET`, `PUT`, `DELETE /api/agent-types/{slug}`, `POST /api/agent-types/{slug}/reset` | agent types: a line each (`slug name agent model effort access answer_format`), JSON with `format=json`; `PUT` takes the type as JSON and creates it (201) or replaces it; delete only the operator's own. Writes from an agent's session (`X-Iwork-Session`) are refused (403) |
+| `GET /api/task-templates`, `GET`, `PUT`, `DELETE /api/task-templates/{slug}`, `POST /api/task-templates/{slug}/reset` | the same for templates (`members`: `agent_type` and `role`, in order); JSON adds the `defaults` |
+| `GET /api/task-templates/resolve` `template project` | what a new task starts with: one line, `template name executor agent model effort`; 400 for an unknown template. Advertised as `task-templates` in `X-Iwork-Features` |
+| `GET /api/projects/{ref}/master`, `POST /api/projects/{ref}/master/retire` | the master type (`type slug agent model effort`) and the live master (`live session machine pane self`); retire takes the role from it (the ids retired). `POST /api/sessions` answers `id role note`, the role being `project` when a master was refused. Advertised as `sticky-master` |
+| `POST /api/assistant/actions` `thread kind` | `iwork propose`: a `task` (`branch repos project from message brief template agent model effort why`, checked as New task checks them) or a `project` (`name goal`) proposed in a conversation of the assistant on Now; 201 |

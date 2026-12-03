@@ -246,6 +246,7 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/briefs/{id}", s.getBrief)
 	m.HandleFunc("POST /api/briefs/{id}/consumed", s.consumeBrief)
 	m.HandleFunc("/mcp", s.mcp)
+	s.agentRoutes(m)
 	s.uiRoutes()
 }
 
@@ -604,7 +605,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n := NewTask{Name: r.FormValue("name"), ProjectID: sc.ProjectID, Branch: r.FormValue("branch"), BaseRef: r.FormValue("base_ref"),
-		Repos: repos, Path: r.FormValue("path"), SessionID: sc.SessionID}
+		Repos: repos, Path: r.FormValue("path"), SessionID: sc.SessionID, Template: r.FormValue("template"), AgentType: r.FormValue("agent_type")}
 	for i := range n.Repos {
 		if n.Repos[i].Branch == "" {
 			n.Repos[i].Branch = n.Branch
@@ -1358,11 +1359,12 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
 	pid, _ := strconv.Atoi(r.FormValue("pid"))
 	n := NewSession{ID: r.FormValue("id"), Agent: r.FormValue("agent"), Role: r.FormValue("role"), TaskID: sc.TaskID,
 		ProjectID: sc.ProjectID, PID: pid, Pane: r.FormValue("pane"), Transcript: r.FormValue("transcript")}
-	if err := s.store.StartSession(r.Context(), n); err != nil {
+	role, note, err := s.store.RegisterSession(r.Context(), n)
+	if err != nil {
 		fail(w, err, "session")
 		return
 	}
-	writeText(w, http.StatusCreated, n.ID)
+	writeText(w, http.StatusCreated, n.ID+"\t"+role+"\t"+note)
 }
 
 func (s *Server) sessionAction(w http.ResponseWriter, r *http.Request) {

@@ -36,10 +36,12 @@ type actionView struct {
 	CanStart bool
 	TaskURL  string
 	// The tray's dropdowns, and what they read when nothing was chosen.
-	ModelOpts  []opt
-	EffortOpts []opt
-	ModelName  string
-	EffortName string
+	ModelOpts    []opt
+	EffortOpts   []opt
+	TemplateOpts []opt
+	ModelName    string
+	EffortName   string
+	TemplateName string
 }
 
 // opt is one choice of a select.
@@ -64,8 +66,8 @@ func modelOpts(current, blank string) []opt {
 	return out
 }
 
-func agentOpts(current string) []opt {
-	out := []opt{{"", "config default", current == ""}}
+func agentOpts(current, blank string) []opt {
+	out := []opt{{"", blank, current == ""}}
 	for _, a := range taskAgents {
 		out = append(out, opt{a, a, a == current})
 	}
@@ -81,12 +83,35 @@ func effortOpts(current, blank string) []opt {
 }
 
 func modelLabel(id, blank string) string {
-	for _, o := range modelOpts(id, blank) {
+	return optLabel(modelOpts(id, blank), blank)
+}
+
+func optLabel(opts []opt, blank string) string {
+	for _, o := range opts {
 		if o.On {
 			return o.Label
 		}
 	}
 	return blank
+}
+
+// templateOpts are the task templates to choose from, with a first choice
+// that leaves it to the default when blank is not empty; one chosen that no
+// longer exists is kept, so nothing is changed behind the operator's back.
+func templateOpts(ts []TaskTemplate, current, blank string) []opt {
+	var out []opt
+	if blank != "" {
+		out = append(out, opt{"", blank, current == ""})
+	}
+	known := current == ""
+	for _, t := range ts {
+		out = append(out, opt{t.Slug, t.Name, t.Slug == current})
+		known = known || t.Slug == current
+	}
+	if !known {
+		out = append(out, opt{current, current, true})
+	}
+	return out
 }
 
 // assistantView is one conversation as the drawer shows it.
@@ -121,9 +146,10 @@ func (s *Server) assistantView(ctx context.Context, threadID string) assistantVi
 		items = append(items, TranscriptItem{Kind: "user", Text: v.Turn.Prompt, At: v.Turn.Started})
 	}
 	acts, _ := s.store.Actions(ctx, th.ID)
+	templates, _ := s.store.TaskTemplates(ctx)
 	views := make([]*actionView, 0, len(acts))
 	for _, act := range acts {
-		av := s.actionView(act, s.spawnOn())
+		av := s.actionView(act, s.spawnOn(), templates)
 		views = append(views, av)
 		if act.State == "pending" || act.State == "failed" {
 			v.Tray = append(v.Tray, av)
@@ -222,7 +248,7 @@ func (p convPart) Summary() string {
 	return "Looked at " + plural(p.Looked, "thing")
 }
 
-func (s *Server) actionView(a AssistantAction, spawn bool) *actionView {
+func (s *Server) actionView(a AssistantAction, spawn bool, templates []TaskTemplate) *actionView {
 	v := &actionView{AssistantAction: a}
 	open := a.State == "pending" || a.State == "failed"
 	switch {
@@ -233,6 +259,8 @@ func (s *Server) actionView(a AssistantAction, spawn bool) *actionView {
 		v.CanStart = open && spawn
 		v.ModelOpts, v.EffortOpts = modelOpts(a.Task.Model, "default"), effortOpts(a.Task.Effort, "default")
 		v.ModelName, v.EffortName = modelLabel(a.Task.Model, "default model"), cmp.Or(a.Task.Effort, "default effort")
+		v.TemplateOpts = templateOpts(templates, a.Task.Template, "default template")
+		v.TemplateName = optLabel(v.TemplateOpts, "default template")
 		if a.State == "started" {
 			v.TaskURL = "/t/" + strings.ReplaceAll(a.Task.Branch, "/", "-")
 		}
@@ -430,12 +458,12 @@ func (s *Server) uiAssistantAction(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-// chooseModel records the model and effort the tray's dropdowns showed when
-// Start was pressed, checked as a spawn is, so Start runs exactly what was on
-// screen.
+// chooseModel records the template, model and effort the tray's dropdowns
+// showed when Start was pressed, checked as a spawn is, so Start runs exactly
+// what was on screen.
 func (s *Server) chooseModel(ctx context.Context, a AssistantAction, r *http.Request) error {
 	_ = r.ParseForm()
-	if a.Task == nil || !(r.Form.Has("model") || r.Form.Has("effort")) {
+	if a.Task == nil || !(r.Form.Has("model") || r.Form.Has("effort") || r.Form.Has("template")) {
 		return nil
 	}
 	t := *a.Task
@@ -445,13 +473,16 @@ func (s *Server) chooseModel(ctx context.Context, a AssistantAction, r *http.Req
 	if r.Form.Has("effort") {
 		t.Effort = r.FormValue("effort")
 	}
+	if r.Form.Has("template") {
+		t.Template = r.FormValue("template")
+	}
 	if err := t.request().validate(); err != nil {
 		return invalidf("%v", err)
 	}
-	if t.Model == a.Task.Model && t.Effort == a.Task.Effort {
+	if t.Model == a.Task.Model && t.Effort == a.Task.Effort && t.Template == a.Task.Template {
 		return nil
 	}
-	return s.store.SetActionChoice(ctx, a.ID, t.Model, t.Effort)
+	return s.store.SetActionChoice(ctx, a.ID, t.Template, t.Model, t.Effort)
 }
 
 const actionResultMax = 4000
@@ -537,7 +568,7 @@ func (s *Server) proposeAction(w http.ResponseWriter, r *http.Request) {
 		a.Task = &ProposedTask{Branch: strings.TrimSpace(r.FormValue("branch")), Repos: repos, Project: strings.TrimSpace(r.FormValue("project")),
 			From: strings.TrimSpace(r.FormValue("from")), Message: r.FormValue("message"), Brief: strings.ReplaceAll(r.FormValue("brief"), "\r\n", "\n"),
 			Agent: strings.TrimSpace(r.FormValue("agent")), Model: strings.TrimSpace(r.FormValue("model")), Effort: strings.TrimSpace(r.FormValue("effort")),
-			Why: r.FormValue("why")}
+			Why: r.FormValue("why"), Template: strings.TrimSpace(r.FormValue("template"))}
 	case "project":
 		a.Project = &ProposedProject{Name: strings.TrimSpace(r.FormValue("name")), Goal: r.FormValue("goal")}
 	}

@@ -39,6 +39,10 @@ type Task struct {
 	ClosedAt      string        `json:"closed_at"`
 	Repos         []TaskRepo    `json:"repos"`
 	Location      *TaskLocation `json:"location"`
+	// Template and AgentType are the task template and executor type it
+	// started with; empty for a task from before them.
+	Template  string `json:"template"`
+	AgentType string `json:"agent_type"`
 }
 
 // Base is what the task was stacked on, for display: a task's name, or a ref.
@@ -51,14 +55,14 @@ func (t Task) Base() string {
 
 const taskCols = `t.id, t.name, coalesce(t.project_id, ''), coalesce(p.name, ''), t.branch, coalesce(t.base_task_id, ''),
 	coalesce(bt.name, ''), t.base_ref, t.status, coalesce(t.close_reason, ''), t.created_on, coalesce(sv.name, ''),
-	t.created_at, coalesce(t.closed_at, '')`
+	t.created_at, coalesce(t.closed_at, ''), t.template, t.agent_type`
 const taskFrom = ` FROM tasks t LEFT JOIN projects p ON p.id = t.project_id LEFT JOIN tasks bt ON bt.id = t.base_task_id
 	LEFT JOIN servers sv ON sv.id = t.created_on `
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
 	err := row.Scan(&t.ID, &t.Name, &t.ProjectID, &t.ProjectName, &t.Branch, &t.BaseTaskID, &t.BaseTaskName, &t.BaseRef,
-		&t.Status, &t.CloseReason, &t.CreatedOn, &t.CreatedOnName, &t.CreatedAt, &t.ClosedAt)
+		&t.Status, &t.CloseReason, &t.CreatedOn, &t.CreatedOnName, &t.CreatedAt, &t.ClosedAt, &t.Template, &t.AgentType)
 	return t, err
 }
 
@@ -222,6 +226,8 @@ type NewTask struct {
 	Repos      []TaskRepo
 	Path       string
 	SessionID  string
+	Template   string
+	AgentType  string
 }
 
 func (s *Store) taskEvent(ctx context.Context, q execQuerier, taskID, projectID, event, sessionID string, detail map[string]any) error {
@@ -252,6 +258,15 @@ func (s *Store) CreateTask(ctx context.Context, n NewTask) (Task, error) {
 		}
 		return Task{}, conflictf("a live task named %q already exists%s", n.Name, where)
 	}
+	if n.Template != "" {
+		tt, err := s.TaskTemplate(ctx, n.Template)
+		if err != nil {
+			return Task{}, invalidf("no template '%s'", n.Template)
+		}
+		if n.AgentType == "" {
+			n.AgentType = tt.Executor
+		}
+	}
 	base := n.BaseRef
 	if n.BaseTaskID != "" {
 		bt, err := s.Task(ctx, n.BaseTaskID)
@@ -262,8 +277,9 @@ func (s *Store) CreateTask(ctx context.Context, n NewTask) (Task, error) {
 	}
 	id := newID()
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO tasks(id, name, project_id, branch, base_task_id, base_ref, created_on, created_at, created_by)
-			VALUES(?,?,?,?,?,?,?,?,?)`, id, n.Name, nullable(n.ProjectID), n.Branch, nullable(n.BaseTaskID), n.BaseRef, s.Self, s.at(), nullable(n.SessionID))
+		_, err := tx.ExecContext(ctx, `INSERT INTO tasks(id, name, project_id, branch, base_task_id, base_ref, created_on, created_at, created_by, template, agent_type)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, n.Name, nullable(n.ProjectID), n.Branch, nullable(n.BaseTaskID), n.BaseRef, s.Self, s.at(), nullable(n.SessionID),
+			n.Template, n.AgentType)
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				return conflictf("a live task named %q already exists", n.Name)
@@ -280,7 +296,11 @@ func (s *Store) CreateTask(ctx context.Context, n NewTask) (Task, error) {
 				return err
 			}
 		}
-		if err := s.taskEvent(ctx, tx, id, n.ProjectID, "created", n.SessionID, map[string]any{"repos": repoNames(n.Repos), "branch": n.Branch, "base": base, "path": n.Path}); err != nil {
+		detail := map[string]any{"repos": repoNames(n.Repos), "branch": n.Branch, "base": base, "path": n.Path}
+		if n.Template != "" {
+			detail["template"], detail["agent_type"] = n.Template, n.AgentType
+		}
+		if err := s.taskEvent(ctx, tx, id, n.ProjectID, "created", n.SessionID, detail); err != nil {
 			return err
 		}
 		return s.change(ctx, tx, "task", n.ProjectID, id)

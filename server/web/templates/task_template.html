@@ -1,0 +1,29 @@
+{{define "content"}}
+{{$t := .T}}
+<p class="crumbs"><a href="/agents">Agents</a></p>
+<h1>{{if .New}}New template{{else}}{{$t.Name}} {{if $t.Builtin}}{{if .Edited}}<span class="badge working">edited</span>{{else}}<span class="badge">built in</span>{{end}}{{end}}{{end}}</h1>
+{{with .Error}}<p class="error">{{.}}</p>{{end}}
+{{if or .DefaultIn .DefaultOutside .Projects}}<p class="note">The default for {{if .DefaultIn}}tasks in projects{{end}}{{if and .DefaultIn .DefaultOutside}} and {{end}}{{if .DefaultOutside}}tasks outside projects{{end}}{{if and (or .DefaultIn .DefaultOutside) .Projects}}, and {{end}}{{with .Projects}}the projects {{range $i, $n := .}}{{if $i}}, {{end}}{{$n}}{{end}}{{end}}.</p>{{end}}
+<form method="post" action="/agents/templates/{{if .New}}new{{else}}{{$t.Slug}}{{end}}" hx-post="/agents/templates/{{if .New}}new{{else}}{{$t.Slug}}{{end}}" hx-push-url="true" hx-headers='{"X-Iwork-Nav":"1"}' class="stack wide">
+  {{if .New}}<label>Slug <input name="slug" required pattern="[a-z0-9][a-z0-9-]{0,39}" placeholder="data-migration" value="{{$t.Slug}}" autocomplete="off" spellcheck="false"></label>{{end}}
+  <label>Name <input name="name" required maxlength="80" value="{{$t.Name}}"></label>
+  <label>Description <textarea name="description" rows="2" maxlength="600">{{$t.Description}}</textarea></label>
+  <label>Executor <span class="small">the agent the task starts as</span>
+    <select name="executor">{{range .ExecutorOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+  <fieldset class="choices">
+    <legend>Companions</legend>
+    <p class="small muted">consult: the executor may ask it. sign-off: its verdict is needed before the pull request. watch: runs on events such as a push. Order by the numbers; "none" removes a line, and the last line adds one.</p>
+    <table class="tasks members">
+    <thead><tr><th>#</th><th>Agent type</th><th>Role</th></tr></thead>
+    <tbody>{{range .Members}}<tr>
+      <td><input name="member_pos" type="number" min="1" max="99" value="{{.Position}}" aria-label="Position" class="num"></td>
+      <td><select name="member_type" aria-label="Agent type">{{range .Types}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></td>
+      <td><select name="member_role" aria-label="Role">{{$role := .Role}}{{range $.Roles}}<option{{if eq . $role}} selected{{end}}>{{.}}</option>{{end}}</select></td>
+    </tr>{{end}}</tbody>
+    </table>
+  </fieldset>
+  <div><button>Save</button></div>
+</form>
+{{if and (not .New) $t.Builtin .Edited}}<form method="post" action="/agents/templates/{{$t.Slug}}/reset" hx-post="/agents/templates/{{$t.Slug}}/reset" hx-swap="none" class="inline"><button class="quiet">Back to the built-in template</button></form>{{end}}
+{{if and (not .New) (not $t.Builtin)}}<form method="post" action="/agents/templates/{{$t.Slug}}/delete" hx-post="/agents/templates/{{$t.Slug}}/delete" hx-swap="none" class="inline"><button class="quiet">Delete</button></form>{{end}}
+{{end}}

@@ -91,7 +91,7 @@
   <span class="st st-{{.Tone}}">{{.Chip}}</span>
   {{if eq .Kind "agent"}}{{with .Agent}}<div class="ib-main">
     <div class="l1">{{if and .Attn .Attn.Questions}}<span class="q" title="{{.Attn.First.Text}}">{{.Attn.First.Text}}</span>{{else}}<span title="{{$.Summary}}">{{$.Summary}}</span>{{end}}</div>
-    <div class="l2"><div class="meta clamp" data-key="ia-{{.ID}}"><a class="subj" href="{{if eq .Role "master"}}/p/{{.ProjectID}}{{else}}/t/{{.TaskID}}{{end}}">{{if eq .Role "master"}}master{{else}}{{.TaskName}}{{end}}</a>{{if .ProjectName}}<a href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{if and .Attn .Attn.Questions}}{{with .Attn.First.Recommendation}}<span class="rec" title="What the agent recommends">recommends: {{.}}</span>{{end}}{{end}}</div>
+    <div class="l2"><div class="meta clamp" data-key="ia-{{.ID}}"><a class="subj" href="{{if .TaskID}}/t/{{.TaskID}}{{else}}/p/{{.ProjectID}}{{end}}">{{if .TaskID}}{{.TaskName}}{{else if eq .Role "project"}}project session{{else}}master{{end}}</a>{{if .ProjectName}}<a href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{if and .Attn .Attn.Questions}}{{with .Attn.First.Recommendation}}<span class="rec" title="What the agent recommends">recommends: {{.}}</span>{{end}}{{end}}</div>
       {{with .Attn}}{{if not $.Answer}}{{with .MoreQuestions}}<details class="qmore" id="qm-{{$.Agent.ID}}"><summary>{{len .}} more question{{if ne (len .) 1}}s{{end}}</summary><ol>{{range .}}<li>{{template "qtext" .}}{{template "qacts" .}}</li>{{end}}</ol></details>{{end}}{{end}}{{with .Actions}}<details class="runf" id="run-{{$.Agent.ID}}"><summary>{{plural (len .) "command"}} to run</summary><div class="cmds">{{range .}}<span class="cmd"><code>{{.}}</code><button type="button" class="minibtn" data-copy="{{.}}" title="Copy the command; nothing is run for you">copy</button></span>{{end}}</div></details>{{end}}{{end}}</div>
     {{with $.Answer}}{{template "qform" .}}{{end}}
   </div>
@@ -104,6 +104,12 @@
   </div>
   <time title="asked {{$.Since}}">{{dur $.Since}}</time>
   <span class="acts">{{template "qacts" $q}}</span>{{end}}
+  {{else if eq .Kind "master"}}{{with .Master}}<div class="ib-main">
+    <div class="l1"><a class="subj" href="/p/{{.Project.ID}}">{{.Project.Name}}</a> has no master</div>
+    <div class="l2"><div class="meta clamp" data-key="im-{{.Project.ID}}"><span>{{plural .Tasks "task"}} with an agent running, and no session coordinating them</span></div></div>
+  </div>
+  <time title="work in flight since {{$.Since}}">{{dur $.Since}}</time>
+  <span class="acts">{{if $.Spawn}}<form method="post" action="/p/{{.Project.ID}}/master" hx-post="/p/{{.Project.ID}}/master" hx-swap="none" class="inline"><button class="minibtn" title="Start it on this machine, as 'iwork master {{.Project.Name}}' would">Start</button></form>{{else}}<button type="button" class="minibtn" data-copy="iwork master {{.Project.Name}}" title="Starting a master from the panel is off here; copy the command">copy command</button>{{end}}</span>{{end}}
   {{else if eq .Kind "pr"}}{{template "prrow" .Row}}
   <time title="{{.PR.Why}}">{{dur .Since}}</time>
   {{else if eq .Kind "ready"}}{{with .Todo}}<span class="ib-sel">{{template "todosel" .}}</span><div class="ib-main" title="{{.Handle}}">

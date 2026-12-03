@@ -68,6 +68,9 @@ IWORK_AGENT_ARGS_CODEX="${IWORK_AGENT_ARGS_CODEX:-}"
 # 'on' starts every claude master with Remote Control, so a project can be
 # steered from the Claude apps as well as from tmux (see master_remote_control_name).
 IWORK_MASTER_REMOTE_CONTROL="${IWORK_MASTER_REMOTE_CONTROL:-off}"
+# Per-invocation only (master --take-over): the new master goes in front of a
+# window the old one still has.
+MASTER_TAKE_OVER=""
 IWORK_NO_TMUX="${IWORK_NO_TMUX:-}"
 IWORK_NO_CONTEXT="${IWORK_NO_CONTEXT:-}"
 IWORK_DETACH="${IWORK_DETACH:-}"
@@ -90,6 +93,11 @@ INITIAL_MESSAGE=""
 AGENT_MODEL=""
 AGENT_EFFORT=""
 AGENT_ARGS=()
+# Per-invocation only (--template): the task template a new task starts with;
+# without it the server's default for where the task starts. AGENT_FLAG says
+# --agent was given, which wins over the template's executor.
+TEMPLATE_FLAG=""
+AGENT_FLAG=""
 SHOW_LOG_LINES="${IWORK_SHOW_LOG_LINES:-12}"
 CHECKPOINT_NUDGE_AFTER=40
 # This machine's iwork server, which keeps every project's and task's memory.
@@ -141,7 +149,7 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork [--no-tmux] cd <task>
        iwork [flags] claude <task> [claude-args...]
        iwork [flags] codex <task> [codex-args...]
-       iwork [flags] master [<project>]
+       iwork [flags] master [--take-over] [<project>]
        iwork skills [-n] [<task>]
        iwork update-agents [-n] [-f] [--busy] [--restart]
        iwork resurrect [-n] [--fresh] [--big <task>]...
@@ -193,7 +201,8 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork guide
        iwork propose task --branch <branch> -r <repo|@group> ... [-p <project>]
                      [--from <task|branch>] -m "<first prompt>" [--brief-text "<markdown>"]
-                     [--agent claude|codex] [--model <model>] [--effort <level>] [--why "<one line>"]
+                     [--template <slug>] [--agent claude|codex] [--model <model>] [--effort <level>]
+                     [--why "<one line>"]
        iwork propose project <project> [--goal "<one line>"]
 
        iwork server [build | start | stop | restart | status | url | install | rename]
@@ -202,8 +211,8 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork refresh-context [<task>... | --all]
        iwork template [list | show <name> | set <name> -f <file> | reset <name>]
 
-       flags: [--no-tmux] [--no-context] [--detach|-d] [--big] [--agent <cli>]
-              [--model <model>] [--effort <level>]
+       flags: [--no-tmux] [--no-context] [--detach|-d] [--big] [--template <slug>]
+              [--agent <cli>] [--model <model>] [--effort <level>]
               [--message|-m <message>] [--brief <file> | --brief-from <id>]
 
 Create a task folder in the tasks directory and set up git worktrees for
@@ -294,6 +303,12 @@ one agent this invocation starts: they replace any --model or --effort in those
 params for this run only, and change nothing afterwards. codex gets the effort
 as -c model_reasoning_effort=<level>, with max sent as xhigh. A project's master is always claude: its brief arrives through the
 Claude SessionStart hook, and nothing else reads it.
+
+A new task starts from a task template (the panel's Agents page): its
+executor type gives the CLI, model and effort, and its instructions are in the
+task's context. --template <slug> picks one; without it the task gets its
+project's own template, else the default for tasks in a project, or for tasks
+outside any. --agent, --model and --effort still win for the one run.
 
 'iwork claude <task>' and 'iwork codex <task>' still name the CLI themselves,
 for a task that already exists.
@@ -544,6 +559,17 @@ Master:
   is not optional for it: without the hooks it starts as an ordinary agent in a
   directory of markdown, and says so.
 
+  A project has one master, and the server knows which session it is. Only
+  'iwork master', resurrect and the panel start one: they set IWORK_MASTER_OF,
+  and the hook registers a session as the master only with it. Any other
+  session in the workspace is a plain project session. A second master while
+  one is live is refused (it runs on as a plain session and is told so), and
+  'iwork master' focuses the live one, or says where it runs, instead of
+  starting another. 'iwork master --take-over' retires the live one (it keeps
+  running, no longer the master) and starts a new one. The master starts as the
+  master type on the panel's Agents page says: its model, effort and
+  instructions.
+
   IWORK_MASTER_REMOTE_CONTROL=on starts a claude master with Remote Control,
   named '<project> (master)', so it can be reached from the Claude apps too.
   resurrect and update-agents keep it on when they restart it; tasks never get it.
@@ -721,6 +747,10 @@ validate_agent_model() {
   local re='^[A-Za-z0-9][A-Za-z0-9._:/-]*(\[[0-9a-z]+\])?$'
 
   [[ "$1" =~ $re ]] || die "'$1' is not a model name"
+}
+
+validate_template_slug() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || die "'$1' is not a template's slug (the panel's Agents page lists them)"
 }
 
 validate_agent_effort() {
@@ -1847,6 +1877,13 @@ take_task_flag() {
       [[ $# -gt 1 ]] || die "--agent needs an agent name"
       IWORK_AGENT="$2"
       validate_agent_name "$IWORK_AGENT"
+      AGENT_FLAG=1
+      FLAG_SHIFT=2
+      ;;
+    --template)
+      [[ $# -gt 1 ]] || die "--template needs a template's slug"
+      validate_template_slug "$2"
+      TEMPLATE_FLAG="$2"
       FLAG_SHIFT=2
       ;;
     --model)
@@ -2111,7 +2148,7 @@ iwork() {
       -m|--message)
         [[ $# -ge 2 ]] || break
         msg="$2"; lead+=("$1" "$2"); shift 2 ;;
-      --from|--agent|--model|--effort)
+      --from|--agent|--model|--effort|--template)
         [[ $# -ge 2 ]] || break
         lead+=("$1" "$2"); shift 2 ;;
       *) break ;;
@@ -2382,7 +2419,7 @@ _iwork() {
 
   if [[ "$prev" == "-r" || -n "$seen_r" ]]; then
     if [[ "$cur" == -* && "$cmd" != "rm" ]]; then
-      COMPREPLY=( $(compgen -W "--message -m --detach -d --big --agent --model --effort --from --no-tmux --no-context" -- "$cur") )
+      COMPREPLY=( $(compgen -W "--message -m --detach -d --big --template --agent --model --effort --from --no-tmux --no-context" -- "$cur") )
       return 0
     fi
 
@@ -2407,7 +2444,7 @@ _iwork() {
   fi
 
   if [[ -z "$cmd" ]]; then
-    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo todos log decided revoke done drop queue unqueue gate pr context search doc task whoami guide handoff brief report server migrate export refresh-context template init setup install-hooks --no-tmux --no-context --detach -d --big --agent --model --effort --from -b --branch --message -m --brief --brief-from -h --help --completion" -- "$cur") )
+    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo todos log decided revoke done drop queue unqueue gate pr context search doc task whoami guide handoff brief report server migrate export refresh-context template init setup install-hooks --no-tmux --no-context --detach -d --big --template --agent --model --effort --from -b --branch --message -m --brief --brief-from -h --help --completion" -- "$cur") )
     return 0
   fi
 
@@ -2417,7 +2454,7 @@ _iwork() {
     elif [[ "$cmd" == "park" ]]; then
       COMPREPLY=( $(compgen -W "-p --project" -- "$cur") )
     else
-      COMPREPLY=( $(compgen -W "-r -p --project --agent --model --effort --from --message -m -h --help --completion --no-tmux --no-context --detach -d --big" -- "$cur") )
+      COMPREPLY=( $(compgen -W "-r -p --project --template --agent --model --effort --from --message -m -h --help --completion --no-tmux --no-context --detach -d --big" -- "$cur") )
     fi
     return 0
   fi
@@ -2468,7 +2505,7 @@ iwork() {
       -m|--message)
         [[ $# -ge 2 ]] || break
         msg="$2"; lead+=("$1" "$2"); shift 2 ;;
-      --from|--agent|--model|--effort)
+      --from|--agent|--model|--effort|--template)
         [[ $# -ge 2 ]] || break
         lead+=("$1" "$2"); shift 2 ;;
       *) break ;;
@@ -2651,6 +2688,7 @@ _iwork() {
       '--agent[which CLI the task starts: claude or codex]' \
       '--model[the model the agent starts on, this run only]' \
       '--effort[the agent effort: low, medium, high, xhigh or max]' \
+      '--template[the task template the task starts with]' \
       '--from[start the new branches from this task or branch]' \
       '-b[branch for the new worktrees (add-repo only)]' \
       '--branch[branch for the new worktrees (add-repo only)]' \
@@ -2834,6 +2872,7 @@ _iwork() {
       '--agent[which CLI the task starts: claude or codex]' \
         '--model[the model the agent starts on, this run only]' \
         '--effort[the agent effort: low, medium, high, xhigh or max]' \
+        '--template[the task template the task starts with]' \
         '--from[start the new branches from this task or branch]' \
         '-b[branch for the new worktrees (add-repo only)]' \
         '--branch[branch for the new worktrees (add-repo only)]' \
@@ -2889,7 +2928,7 @@ validate_initial_message() {
     "")
       die "-m needs a message"
       ;;
-    -r|-d|-m|-h|--message|--detach|--big|--from|--model|--effort|--help|--no-tmux|--no-context)
+    -r|-d|-m|-h|--message|--detach|--big|--from|--model|--effort|--template|--help|--no-tmux|--no-context)
       die "-m needs a message, got the flag '$message'"
       ;;
   esac
@@ -4589,7 +4628,9 @@ open_master_window() {
 
   adopt_legacy_master "$project"
 
-  if window_id="$(find_master_window "$project")"; then
+  # A take-over leaves the old master's window where it is; the new one goes
+  # in front of it, which is the window every lookup finds first.
+  if [[ -z "$MASTER_TAKE_OVER" ]] && window_id="$(find_master_window "$project")"; then
     # One master per project. A second one would plan against the same
     # PROJECT.md and spawn overlapping tasks, with neither aware of the other.
     warn_message_undelivered "a master is already open for project '$project'"
@@ -4605,7 +4646,7 @@ open_master_window() {
 
   # First window of the session the project owns: its tasks are the windows
   # after it, so the master stays where you look for it.
-  window_id="$(spawn_agent_window --first "$(project_session_name "$project")" "$project" "$project_path" "$tool" "$@")" || return 0
+  window_id="$(spawn_agent_window --first "$(project_session_name "$project")" "$project" "$project_path" env "IWORK_MASTER_OF=$project" "$tool" "$@")" || return 0
 
   live="$(resolve_session_name "$(project_session_name "$project")" || project_session_name "$project")"
 
@@ -4848,7 +4889,8 @@ master_remote_control_name() {
 
 # A master's resume line: the tool's own, plus the flag it was started with.
 # Restarting without it would quietly drop the session off the phone, which is
-# exactly when nobody is at the terminal to notice.
+# exactly when nobody is at the terminal to notice. IWORK_MASTER_OF is what the
+# hooks register the master by, so the restarted session is the master again.
 master_resume_command() {
   local project="$1"
   local tool="$2"
@@ -4859,7 +4901,7 @@ master_resume_command() {
   if name="$(master_remote_control_name "$project" "$tool")"; then
     printf -v flag ' --remote-control %q' "$name"
   fi
-  printf '%s%s\n' "$base" "$flag"
+  printf 'env IWORK_MASTER_OF=%q %s%s\n' "$project" "$base" "$flag"
 }
 
 # Follow a symlink chain by hand: 'readlink -f' is GNU, and macOS ships bash 3.2
@@ -5784,7 +5826,7 @@ resurrect_find_master() {
 # that still has tasks, gets its master back on its last conversation.
 resurrect_reopen_master() {
   local project="$1"
-  local cmd=(claude)
+  local cmd=(env "IWORK_MASTER_OF=$project" claude)
   local rc_name=""
   local shown=""
 
@@ -6200,13 +6242,45 @@ hooks_installed() {
   grep -qF -- "$SELF_PATH" "$settings" 2>/dev/null
 }
 
+# A project has one master, and the server knows which session it is: a live
+# one is focused (or, elsewhere, named) instead of starting a second, unless
+# --take-over retires it first. The master starts as the master type says:
+# its model, effort and instructions; the hooks see IWORK_MASTER_OF and only
+# then register the session as the master.
 start_master() {
   local project="$1"
+  local take_over="${2:-}"
   local dir="$PROJECTS_DIR/$project"
+  local info=""
+  local live=""
+  local type_line=""
 
   project_lookup "$project" || die "no such project: $project"
   ensure_project_workspace "$PROJECT_NAME" "$PROJECT_ID"
   [[ -d "$dir" ]] || die "no such project: $project"
+
+  if server_supports sticky-master; then
+    server_request GET "/api/projects/$PROJECT_ID/master" || die_server
+    info="$SERVER_BODY"
+    live="$(printf '%s\n' "$info" | grep '^live' || true)"
+    type_line="$(printf '%s\n' "$info" | grep '^type' || true)"
+    if [[ -n "$live" && -z "$take_over" ]]; then
+      focus_live_master "$project" "$live"
+      return 0
+    fi
+    if [[ -n "$live" ]]; then
+      server_post "/api/projects/$PROJECT_ID/master/retire" || die_server "could not retire the master of '$project'"
+      echo "Retired the master of project '$project' (session $(field "$live" 2)): it keeps running, as a plain project session."
+    fi
+    apply_master_type "$type_line"
+  fi
+  [[ -z "$take_over" ]] || MASTER_TAKE_OVER=1
+
+  # A master stays claude whatever IWORK_AGENT says: its brief arrives through
+  # the Claude SessionStart hook, so a codex master would come up as an ordinary
+  # agent sitting in a directory of markdown, which is the thing the check
+  # below already warns about when the hooks are missing.
+  agent_message_args claude
 
   # The role is delivered by the SessionStart hook and by nothing else, so
   # without the hooks this comes up as an ordinary agent sitting in a directory
@@ -6229,10 +6303,56 @@ start_master() {
 
   if ! tmux_enabled; then
     cd "$dir"
+    export IWORK_MASTER_OF="$project"
     exec claude ${rc_args[@]+"${rc_args[@]}"} ${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}
   fi
 
   open_master_window "$project" claude ${rc_args[@]+"${rc_args[@]}"} ${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}
+}
+
+# The master type's model and effort, unless --model or --effort said
+# otherwise. Fields: type, slug, agent, model, effort.
+apply_master_type() {
+  local line="$1"
+  local agent="" model="" effort=""
+
+  [[ -n "$line" ]] || return 0
+  agent="$(field "$line" 3)"
+  model="$(field "$line" 4)"
+  effort="$(field "$line" 5)"
+  if [[ "$agent" == "codex" ]]; then
+    warn "the master type says codex, but a master runs claude (its role arrives through the Claude SessionStart hook); using claude, without the type's model"
+    model=""
+  fi
+  [[ -z "$model" || -n "$AGENT_MODEL" ]] || AGENT_MODEL="$model"
+  [[ -z "$effort" || -n "$AGENT_EFFORT" ]] || AGENT_EFFORT="$effort"
+  return 0
+}
+
+# A live master, from the server's line: live, session, machine, pane, and 1
+# when it runs on this machine. Its window is focused when it is here and
+# tmux is in use; otherwise it is named, with how to replace it.
+focus_live_master() {
+  local project="$1"
+  local line="$2"
+  local session="" server="" pane="" self="" window_id=""
+
+  session="$(field "$line" 2)"
+  server="$(field "$line" 3)"
+  pane="$(field "$line" 4)"
+  self="$(field "$line" 5)"
+  warn_message_undelivered "project '$project' already has a master"
+  if [[ "$self" == "1" && -n "$pane" ]] && tmux_enabled &&
+    window_id="$(tmux display-message -p -t "$pane" '#{window_id}' 2>/dev/null)" && [[ -n "$window_id" ]]; then
+    if [[ -n "$IWORK_DETACH" ]] || ! in_tmux; then
+      echo "the master of project '$project' is already running (session $session, tmux pane $pane; not switching)"
+      return 0
+    fi
+    switch_to_window "$window_id" || true
+    return 0
+  fi
+  echo "the master of project '$project' is already running: session $session on $server${pane:+, tmux pane $pane}"
+  echo "  'iwork master --take-over $project' starts a new one in its place"
 }
 
 # install_agent_hooks <claude|codex> <settings-path> [check]
@@ -7244,6 +7364,39 @@ task_is_on_this_machine() {
 # register_task <folder> <branch> [<project-id> <project>]: the row
 # 'iwork <branch>' makes. From here on the task is its id, which its marker
 # and its agent carry.
+# The template a new task starts with, and its executor type's CLI, model and
+# effort, asked of the server before any worktree exists so an unknown
+# template costs nothing. --agent, --model and --effort given on this command
+# line win; a model chosen for another CLI than the one that runs is dropped.
+TASK_TEMPLATE=""
+TASK_AGENT_TYPE=""
+resolve_task_template() {
+  local project="$1"
+  local line=""
+  local agent="" model="" effort=""
+
+  if ! server_supports task-templates; then
+    [[ -z "$TEMPLATE_FLAG" ]] || die_server_predates "--template"
+    return 0
+  fi
+  server_request GET "/api/task-templates/resolve?template=$(urlencode "$TEMPLATE_FLAG")&project=$(urlencode "$project")" ||
+    die_server "the task's template"
+  line="$SERVER_BODY"
+  TASK_TEMPLATE="$(field "$line" 1)"
+  TASK_AGENT_TYPE="$(field "$line" 3)"
+  agent="$(field "$line" 4)"
+  model="$(field "$line" 5)"
+  effort="$(field "$line" 6)"
+  if [[ -n "$agent" && -z "$AGENT_FLAG" ]]; then
+    IWORK_AGENT="$agent"
+  fi
+  if [[ -n "$model" && -z "$AGENT_MODEL" ]] && [[ -z "$agent" || "$agent" == "$IWORK_AGENT" ]]; then
+    AGENT_MODEL="$model"
+  fi
+  [[ -z "$effort" || -n "$AGENT_EFFORT" ]] || AGENT_EFFORT="$effort"
+  return 0
+}
+
 register_task() {
   local folder="$1"
   local branch="$2"
@@ -7280,6 +7433,7 @@ register_task() {
   fi
 
   [[ -z "$project_id" ]] || fields+=("project=$project_id")
+  [[ -z "$TASK_TEMPLATE" ]] || fields+=("template=$TASK_TEMPLATE" "agent_type=$TASK_AGENT_TYPE")
 
   server_post /api/tasks "name=$folder" "branch=$branch" "path=$TASKS_DIR/$folder" ${fields[@]+"${fields[@]}"} ||
     die_server "could not register task '$folder' (its worktrees are in place; 'iwork rm $folder' removes them)"
@@ -7525,8 +7679,10 @@ assistant_dir_from_cwd() {
 }
 
 # Who the session is for, from the marker where it runs: a task folder is a
-# task agent, a project workspace is the master, the assistant's folder the
-# assistant on Now, which belongs to no task or project.
+# task agent, the assistant's folder the assistant on Now, which belongs to no
+# task or project. A project workspace holds its master only when the session
+# was started as one ('iwork master', resurrect, the panel), which they say
+# with IWORK_MASTER_OF; any other session there is a plain project session.
 hook_identify() {
   local dir=""
 
@@ -7548,9 +7704,13 @@ hook_identify() {
   fi
   if dir="$(project_dir_from_cwd 2>/dev/null)"; then
     HOOK_DIR="$dir"
-    HOOK_ROLE="master"
+    HOOK_ROLE="project"
     HOOK_PROJECT="$(marker_get "$dir/.iwork/project" IWORK_PROJECT || true)"
     HOOK_PROJECT_ID="$(marker_get "$dir/.iwork/project" IWORK_PROJECT_ID || true)"
+    if [[ -n "${IWORK_MASTER_OF:-}" ]] && { [[ "$IWORK_MASTER_OF" == "$HOOK_PROJECT_ID" ]] ||
+      [[ "$(printf '%s' "$IWORK_MASTER_OF" | tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "$HOOK_PROJECT" | tr '[:upper:]' '[:lower:]')" ]]; }; then
+      HOOK_ROLE="master"
+    fi
     [[ -n "$HOOK_PROJECT_ID" ]]
     return
   fi
@@ -7574,9 +7734,9 @@ hook_session_start() {
   local template="task-session"
   local strays=""
   local who=""
+  local note=""
 
   hook_identify || return 0
-  [[ "$HOOK_ROLE" == "master" ]] && template="master-session"
   [[ "$HOOK_AGENT" != "codex" || -n "$HOOK_TRANSCRIPT" ]] || HOOK_TRANSCRIPT="$(codex_rollout_path "$HOOK_SESSION_ID")"
 
   if [[ -n "$HOOK_SESSION_ID" ]]; then
@@ -7585,7 +7745,7 @@ hook_session_start() {
       # A 404 is a marker from another server or a database since replaced.
       if [[ "$SERVER_STATUS" == "404" ]]; then
         who="task '$HOOK_TASK'"
-        [[ "$HOOK_ROLE" == "master" ]] && who="project '$HOOK_PROJECT'"
+        [[ "$HOOK_ROLE" == "task" ]] || who="project '$HOOK_PROJECT'"
         echo "iwork: $who is not known to the iwork server at $IWORK_SERVER_URL, so this session has no project memory."
       elif server_refused && [[ "$SERVER_STATUS" != "000" ]]; then
         echo "iwork: this session has no project memory: $SERVER_BODY"
@@ -7595,12 +7755,28 @@ hook_session_start() {
       echo "Tell the operator; 'iwork decided' and 'iwork todo' will fail until it is fixed."
       return 0
     fi
+    # The server answers with the role it registered: a project that already
+    # has a live master turns a second one into a plain project session.
+    if [[ "$HOOK_ROLE" == "master" && "$(field "$SERVER_BODY" 2)" == "project" ]]; then
+      HOOK_ROLE="project"
+      note="$(field "$SERVER_BODY" 3)"
+    fi
   fi
   # iworkd hands the assistant its instructions with every turn.
   [[ "$HOOK_ROLE" != "assistant" ]] || return 0
 
-  server_request GET "/api/render/$template?$(hook_scope_query)" || return 0
-  printf '%s\n' "$SERVER_BODY"
+  if [[ "$HOOK_ROLE" == "project" ]]; then
+    echo "iwork: this session is in the workspace of project '$HOOK_PROJECT', but it is not the project's master."
+    if [[ -n "$note" ]]; then
+      printf '%s\n' "$note"
+    else
+      echo "Only 'iwork master' (or the panel) starts the master. Work here as in any session of the project; 'iwork project agents' shows who is its master."
+    fi
+  else
+    [[ "$HOOK_ROLE" != "master" ]] || template="master-session"
+    server_request GET "/api/render/$template?$(hook_scope_query)" || return 0
+    printf '%s\n' "$SERVER_BODY"
+  fi
   server_request GET "/api/context?$(hook_scope_query)" || return 0
   printf '%s\n' "$SERVER_BODY"
 
@@ -7628,6 +7804,8 @@ hook_pre_compact() {
 
   if [[ "$HOOK_ROLE" == "master" ]]; then
     echo "iwork: this context (master of project '$HOOK_PROJECT') is about to be compacted."
+  elif [[ "$HOOK_ROLE" == "project" ]]; then
+    echo "iwork: this context (a session in project '$HOOK_PROJECT') is about to be compacted."
   else
     echo "iwork: this context (task '$HOOK_TASK'${HOOK_PROJECT:+ in project '$HOOK_PROJECT'}) is about to be compacted."
   fi
@@ -9023,6 +9201,8 @@ project_agents_show() {
     found=1
     if [[ "$role" == "master" ]]; then
       label="(master)"
+    elif [[ "$role" == "project" ]]; then
+      label="(project session, not the master)"
     else
       label="${task:-(no task)}"
     fi
@@ -9537,14 +9717,17 @@ propose_usage() {
   cat <<'EOF'
 usage: iwork propose task --branch <branch> -r <repo|@group> ... [-p <project>]
                           [--from <task|branch>] -m "<first prompt>" [--brief-text "<markdown>"]
-                          [--agent claude|codex] [--model <model>] [--effort <level>] [--why "<one line>"]
+                          [--template <slug>] [--agent claude|codex] [--model <model>] [--effort <level>]
+                          [--why "<one line>"]
        iwork propose project <project> [--goal "<one line>"]
 
 For the assistant on the panel's Now page: stores the task or project as a
 proposal in its conversation, in the tray above the box. Nothing starts until
-the operator presses Start. --agent, --model and --effort (low, medium, high,
-xhigh or max) are what the task's agent starts on, which the operator can
-change before Start; --why says in a line why that model.
+the operator presses Start. --template is the task template it suggests
+(accounting-work when accounting-api is involved); without it the task gets
+the default for where it starts. --agent, --model and --effort (low, medium,
+high, xhigh or max) are what the task's agent starts on. The operator can
+change the template, model and effort before Start; --why says in a line why.
 EOF
 }
 
@@ -9564,6 +9747,7 @@ cmd_propose() {
   local model=""
   local effort=""
   local why=""
+  local template=""
   local repos=()
   local form=()
 
@@ -9592,6 +9776,7 @@ cmd_propose() {
       --model) [[ $# -ge 2 ]] || die "expected a model after $1"; model="$2"; validate_agent_model "$model"; shift 2 ;;
       --effort) [[ $# -ge 2 ]] || die "expected a level after $1"; effort="$2"; validate_agent_effort "$effort"; shift 2 ;;
       --why) [[ $# -ge 2 ]] || die "expected a reason after $1"; why="$2"; shift 2 ;;
+      --template) [[ $# -ge 2 ]] || die "expected a template after $1"; template="$2"; validate_template_slug "$template"; shift 2 ;;
       -h|--help) propose_usage; return 0 ;;
       -*) die "unknown option '$1' (run 'iwork propose -h')" ;;
       *)
@@ -9610,7 +9795,7 @@ cmd_propose() {
     validate_branch "$branch"
     (( ${#repos[@]} > 0 )) || die "name the repos: -r <repo|@group> ..."
     form+=("branch=$branch" "repos=${repos[*]}" "project=$project" "from=$from" "message=$message"
-      "agent=$agent" "model=$model" "effort=$effort" "why=$why")
+      "agent=$agent" "model=$model" "effort=$effort" "why=$why" "template=$template")
     [[ -z "$brief_text" ]] || form+=("brief=$brief_text")
   else
     [[ -n "$name" ]] || die "name the project: iwork propose project <name>"
@@ -10974,6 +11159,7 @@ fi
 if [[ "${1:-}" == "master" && "${2:-}" != "-r" ]]; then
   shift
   master_project=""
+  master_take_over=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -10982,11 +11168,15 @@ if [[ "${1:-}" == "master" && "${2:-}" != "-r" ]]; then
         master_project="$2"
         shift 2
         ;;
+      --take-over)
+        master_take_over=1
+        shift
+        ;;
       -*)
         die "unknown option '$1'"
         ;;
       *)
-        [[ -z "$master_project" ]] || die "usage: iwork master [<project>]"
+        [[ -z "$master_project" ]] || die "usage: iwork master [--take-over] [<project>]"
         master_project="$1"
         shift
         ;;
@@ -10997,12 +11187,7 @@ if [[ "${1:-}" == "master" && "${2:-}" != "-r" ]]; then
   # own link, then the project you are standing in, then IWORK_PROJECT.
   resolve_project_context "$master_project"
 
-  # A master stays claude whatever IWORK_AGENT says: its brief arrives through
-  # the Claude SessionStart hook, so a codex master would come up as an ordinary
-  # agent sitting in a directory of markdown, which is the thing start_master
-  # already warns about when the hooks are missing.
-  agent_message_args claude
-  start_master "$RESOLVED_PROJECT"
+  start_master "$RESOLVED_PROJECT" "$master_take_over"
   exit 0
 fi
 
@@ -11070,6 +11255,7 @@ if [[ -n "$BRIEF_FROM" ]]; then
   BRIEF_TEXT="$SERVER_BODY"
   [[ -n "$BRIEF_TEXT" ]] || die "--brief-from: the brief $BRIEF_FROM is empty"
 fi
+resolve_task_template "$PROJECT_FLAG"
 if [[ -n "$PROJECT_FLAG" ]]; then
   # Prompt and create up front, after every check: aborting here must leave
   # nothing behind.

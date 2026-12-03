@@ -366,8 +366,8 @@ type AssistantThread struct {
 }
 
 // ProposedTask is what 'iwork propose task' stores: exactly what the panel's
-// New task form sends. Agent, Model, Effort and Why live in columns of their
-// own, since the operator changes the first three before Start.
+// New task form sends. Template, Agent, Model, Effort and Why live in columns
+// of their own, since the operator changes most of them before Start.
 type ProposedTask struct {
 	Branch  string   `json:"branch"`
 	Repos   []string `json:"repos"`
@@ -379,6 +379,9 @@ type ProposedTask struct {
 	Model   string   `json:"model,omitempty"`
 	Effort  string   `json:"effort,omitempty"`
 	Why     string   `json:"why,omitempty"`
+	// Template is the task template the assistant suggests; empty is the
+	// default for where the task starts.
+	Template string `json:"template,omitempty"`
 }
 
 type ProposedProject struct {
@@ -400,7 +403,7 @@ type AssistantAction struct {
 
 func (p ProposedTask) request() SpawnRequest {
 	return SpawnRequest{Project: p.Project, Branch: p.Branch, Repos: p.Repos, From: p.From, Message: p.Message, Brief: p.Brief,
-		Agent: p.Agent, Model: p.Model, Effort: p.Effort}
+		Agent: p.Agent, Model: p.Model, Effort: p.Effort, Template: p.Template}
 }
 
 const threadTitleMax = 80
@@ -484,8 +487,11 @@ func (s *Store) AddAction(ctx context.Context, threadID string, a AssistantActio
 		if err := a.Task.request().validate(); err != nil {
 			return a, invalidf("%v", err)
 		}
+		if err := s.knownTemplate(ctx, a.Task.Template); err != nil {
+			return a, err
+		}
 		task := *a.Task
-		task.Agent, task.Model, task.Effort, task.Why = "", "", "", ""
+		task.Agent, task.Model, task.Effort, task.Why, task.Template = "", "", "", "", ""
 		payload = task
 	case a.Kind == "project" && a.Project != nil:
 		a.Project.Goal = oneline(a.Project.Goal)
@@ -505,12 +511,12 @@ func (s *Store) AddAction(ctx context.Context, threadID string, a AssistantActio
 	}
 	a.ThreadID, a.State, a.CreatedAt = threadID, "pending", s.at()
 	err = s.tx(ctx, func(tx *sql.Tx) error {
-		var agent, model, effort, why string
+		var agent, model, effort, why, template string
 		if a.Task != nil {
-			agent, model, effort, why = a.Task.Agent, a.Task.Model, a.Task.Effort, a.Task.Why
+			agent, model, effort, why, template = a.Task.Agent, a.Task.Model, a.Task.Effort, a.Task.Why, a.Task.Template
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO assistant_actions(thread_id, kind, payload, agent, model, effort, why, state, created_at) VALUES(?,?,?,?,?,?,?,'pending',?)`,
-			threadID, a.Kind, string(body), agent, model, effort, why, a.CreatedAt)
+		res, err := tx.ExecContext(ctx, `INSERT INTO assistant_actions(thread_id, kind, payload, agent, model, effort, why, template, state, created_at)
+			VALUES(?,?,?,?,?,?,?,?,'pending',?)`, threadID, a.Kind, string(body), agent, model, effort, why, template, a.CreatedAt)
 		if err != nil {
 			return err
 		}
@@ -520,19 +526,19 @@ func (s *Store) AddAction(ctx context.Context, threadID string, a AssistantActio
 	return a, err
 }
 
-const actionCols = `id, thread_id, kind, payload, agent, model, effort, why, state, result, created_at, coalesce(decided_at, '')`
+const actionCols = `id, thread_id, kind, payload, agent, model, effort, why, template, state, result, created_at, coalesce(decided_at, '')`
 
 func scanAction(row interface{ Scan(...any) error }) (AssistantAction, error) {
 	var a AssistantAction
-	var payload, agent, model, effort, why string
-	if err := row.Scan(&a.ID, &a.ThreadID, &a.Kind, &payload, &agent, &model, &effort, &why, &a.State, &a.Result, &a.CreatedAt, &a.DecidedAt); err != nil {
+	var payload, agent, model, effort, why, template string
+	if err := row.Scan(&a.ID, &a.ThreadID, &a.Kind, &payload, &agent, &model, &effort, &why, &template, &a.State, &a.Result, &a.CreatedAt, &a.DecidedAt); err != nil {
 		return a, err
 	}
 	switch a.Kind {
 	case "task":
 		a.Task = &ProposedTask{}
 		_ = json.Unmarshal([]byte(payload), a.Task)
-		a.Task.Agent, a.Task.Model, a.Task.Effort, a.Task.Why = agent, model, effort, why
+		a.Task.Agent, a.Task.Model, a.Task.Effort, a.Task.Why, a.Task.Template = agent, model, effort, why, template
 	case "project":
 		a.Project = &ProposedProject{}
 		_ = json.Unmarshal([]byte(payload), a.Project)
@@ -587,9 +593,13 @@ func (s *Store) PendingActions(ctx context.Context) ([]AssistantAction, error) {
 
 // SetActionChoice records the model and effort the operator picked on a
 // proposal that has not started.
-func (s *Store) SetActionChoice(ctx context.Context, id int64, model, effort string) error {
+func (s *Store) SetActionChoice(ctx context.Context, id int64, template, model, effort string) error {
+	if err := s.knownTemplate(ctx, template); err != nil {
+		return err
+	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE assistant_actions SET model = ?, effort = ? WHERE id = ? AND kind = 'task' AND state IN ('pending', 'failed')`, model, effort, id)
+		res, err := tx.ExecContext(ctx, `UPDATE assistant_actions SET template = ?, model = ?, effort = ? WHERE id = ? AND kind = 'task' AND state IN ('pending', 'failed')`,
+			template, model, effort, id)
 		if err != nil {
 			return err
 		}

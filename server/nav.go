@@ -154,8 +154,11 @@ func quietOf(ss []Session) (lines []quietLine, more int) {
 			continue
 		}
 		who := x.TaskName
-		if x.Role == "master" {
+		switch x.Role {
+		case "master":
 			who = "master"
+		case "project":
+			who = "project session"
 		}
 		l := quietLine{who, x.Attn.Label, x.Attn.Tip}
 		if x.Attn.Kind == kindExternal {
@@ -169,6 +172,15 @@ func quietOf(ss []Session) (lines []quietLine, more int) {
 		more, lines = len(lines)-quietShown, lines[:quietShown]
 	}
 	return lines, more
+}
+
+// sessionWho names a session of no task: the project's master, or a plain
+// session in its workspace.
+func sessionWho(x Session) string {
+	if x.Role == "project" {
+		return "project session"
+	}
+	return "master"
 }
 
 // countNeeds is how many of the sessions wait on the operator.
@@ -207,6 +219,9 @@ type board struct {
 	Proposals []AssistantAction
 	// Asked are the open questions of sessions that are no longer running.
 	Asked []QuestionItem
+	// NoMaster are the projects whose tasks have agents running and that
+	// have no master.
+	NoMaster []masterless
 	// Reviews wait for the review of Account, the GitHub login this
 	// machine's gh runs as.
 	Reviews   []prAttention
@@ -247,6 +262,7 @@ func (s *Server) board(ctx context.Context) (*board, error) {
 	b.Attention, b.AttentionOlder = windowSplit(s.prsNeedingAttention(ctx, b.Open, b.Rows, b.Set), b.Set.WindowDays, opened)
 	b.Proposals = s.proposals(ctx)
 	b.Asked = s.endedQuestions(ctx, b.Sessions)
+	b.NoMaster = masterlessProjects(b.All, b.Sessions)
 	b.Queue, _ = st.Queue(ctx, QueueFilter{})
 	b.OpenTodos = st.OpenTodoCount(ctx)
 	b.AgentDocs = st.AgentDocCount(ctx)
@@ -362,6 +378,49 @@ func newestFirst[T any](items []T, opened func(T) string) []T {
 // NeedsYou is everything that waits on the operator, as Now's badge counts it.
 func (b *board) NeedsYou() int {
 	return countNeeds(b.Sessions) + len(b.Decide) + len(b.Ready) + len(b.NeedTools) + len(b.Proposals)
+}
+
+// masterless is a project with work in flight and nobody coordinating it:
+// Tasks of its tasks have an agent running, the first since Since.
+type masterless struct {
+	Project Project
+	Tasks   int
+	Since   string
+}
+
+func masterlessProjects(ps []Project, live []Session) []masterless {
+	type acc struct {
+		tasks  map[string]bool
+		since  string
+		master bool
+	}
+	by := map[string]*acc{}
+	for _, x := range live {
+		if x.ProjectID == "" {
+			continue
+		}
+		a := by[x.ProjectID]
+		if a == nil {
+			a = &acc{tasks: map[string]bool{}}
+			by[x.ProjectID] = a
+		}
+		switch {
+		case x.Role == "master":
+			a.master = true
+		case x.TaskID != "":
+			a.tasks[x.TaskID] = true
+			if a.since == "" || x.StartedAt < a.since {
+				a.since = x.StartedAt
+			}
+		}
+	}
+	var out []masterless
+	for _, p := range ps {
+		if a := by[p.ID]; a != nil && !a.master && len(a.tasks) > 0 {
+			out = append(out, masterless{Project: p, Tasks: len(a.tasks), Since: a.since})
+		}
+	}
+	return out
 }
 
 // liveTasks are every live task, in or outside a project, waiting first.
@@ -492,8 +551,8 @@ func (b *board) waitingList() []waitingThing {
 	}
 	sort.SliceStable(ws, func(i, j int) bool { return ws[i].StateAt < ws[j].StateAt })
 	for _, x := range ws {
-		if x.Role == "master" {
-			add(waitingThing{"/p/" + x.ProjectID, "master · " + x.ProjectName, "waiting " + dur(x.StateAt)})
+		if x.TaskID == "" {
+			add(waitingThing{"/p/" + x.ProjectID, sessionWho(x) + " · " + x.ProjectName, "waiting " + dur(x.StateAt)})
 		} else {
 			add(waitingThing{"/t/" + x.TaskID, x.TaskName, "waiting " + dur(x.StateAt)})
 		}

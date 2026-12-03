@@ -50,7 +50,8 @@
   <div class="tr-line">
     <span class="tr-kind">{{.Kind}}</span><code class="tr-name" title="{{.Title}}">{{.Title}}</code>
     {{with .Task}}<span class="tr-meta">{{$.Repos}} &middot; {{with .Project}}{{.}}{{else}}standalone{{end}}</span>
-    <span class="tr-run">{{or .Agent "default agent"}} &middot;
+    <span class="tr-run">{{if $.CanStart}}<select name="template" form="trs-{{$.ID}}" aria-label="Template" title="The task template it starts with: its executor and companions">{{range $.TemplateOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>{{else}}{{$.TemplateName}}{{end}} &middot;
+      {{or .Agent "default agent"}} &middot;
       {{if $.CanStart}}<select name="model" form="trs-{{$.ID}}" aria-label="Model" title="The model this task starts on">{{range $.ModelOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
       <select name="effort" form="trs-{{$.ID}}" aria-label="Effort" title="The effort it starts at">{{range $.EffortOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
       {{else}}{{$.ModelName}} &middot; {{$.EffortName}}{{end}}</span>{{end}}

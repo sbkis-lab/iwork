@@ -8,7 +8,14 @@ project's,{{end}} in the iwork server, not in files.
 - Project: `{{.Project.Name}}` (iwork id `{{.Project.ID}}`){{end}}
 - Branch: `{{.Task.Branch}}`{{with .Task.Base}}, stacked on `{{.}}`: that work is already in the history here, so build on it{{end}}
 - Repositories, each a git worktree in this folder:{{range .Task.Repos}}
-  - `{{.Repo}}` on `{{.Branch}}`{{end}}
+  - `{{.Repo}}` on `{{.Branch}}`{{end}}{{with .TaskTemplate}}
+- Template: {{.Name}}{{with $.Role}}; you are its {{.Name}}{{end}}{{end}}
+{{- with .Role}}{{if .Instructions}}
+
+## Your role: {{.Name}}
+
+{{.Instructions}}{{end}}{{end}}
+{{- /* The template's companions, and the sign-offs it needs, are listed here once consults run. */}}
 
 ## Scope
 

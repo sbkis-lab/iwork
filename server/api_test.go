@@ -50,6 +50,23 @@ func (c client) do(method, path string, form url.Values, hdr map[string]string) 
 	return res.StatusCode, string(b)
 }
 
+// doBody sends a raw JSON body.
+func (c client) doBody(method, path, body string, hdr map[string]string) (int, string) {
+	c.t.Helper()
+	req, _ := http.NewRequest(method, c.base+path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
+}
+
 func (c client) put(path, body string) (int, string) {
 	c.t.Helper()
 	req, _ := http.NewRequest("PUT", c.base+path, strings.NewReader(body))

@@ -826,3 +826,8 @@ h3.prgh .count { margin: 0; font-weight: 400; font-variant-numeric: tabular-nums
 col.w-slog-who { width: 190px; } col.w-slog-hits { width: 34%; }
 .slog-hit { display: inline-block; max-width: 170px; margin-right: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .slog-pager { margin: 8px 0 0; }
+form.stack.wide { max-width: 860px; }
+form.stack textarea.mono { font-family: var(--mono); font-size: 13px; }
+.members td { padding: 4px 8px 4px 0; }
+.members input.num { width: 4.5em; }
+.tmpl-pick { color: var(--muted); }

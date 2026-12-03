@@ -482,6 +482,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 	writeMessages(t, s)
 	writeSearchLog(t, s)
 	writePendingBriefs(t, s)
+	writeAgentTypes(t, s)
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -801,6 +802,57 @@ func writeMessages(t *testing.T, s *Store) {
 		t.Fatal(err)
 	}
 	add("> Which plan should the export use?\nAgreed: plan A", 1)
+}
+
+// writeAgentTypes fills what schema v16 added: a type and a template of the
+// operator's own, an edited builtin, the scope defaults and a project's own
+// default, a task started from a template, a proposal naming one, and a master
+// with a second session refused the role in the same project.
+func writeAgentTypes(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := s.SaveAgentType(ctx, AgentType{Slug: "security-reviewer", Name: "Security reviewer", Description: "Checks auth and secrets.",
+		Instructions: "Look for auth bypasses.", Agent: "claude", Model: "claude-opus-5-5", Effort: "high", Access: "read-only", AnswerFormat: "verdict",
+		Knowledge: Knowledge{Docs: []string{"notes/plan.md"}, Repos: []string{"api"}}, Limits: Limits{MaxConsults: 5, TimeoutSeconds: 120}}, true, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	sp, _ := builtinType("sparring-partner")
+	sp.Agent = "claude"
+	if _, err := s.SaveAgentType(ctx, sp, false, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveTaskTemplate(ctx, TaskTemplate{Slug: "security-work", Name: "Security work", Executor: executorTypeSlug,
+		Members: []TemplateMember{{AgentType: "security-reviewer", Role: "sign-off"}, {AgentType: "sparring-partner", Role: "consult"}}}, true, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetScopeDefaults(ctx, ScopeDefaults{MasterType: masterTypeSlug, InProject: "sparring", Standalone: defaultTemplateSlug}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.ResolveProject(ctx, "billing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetProjectTemplate(ctx, p.ID, "accounting-work"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateTask(ctx, NewTask{Name: "feat-ledger", ProjectID: p.ID, Branch: "feat/ledger", Template: "accounting-work",
+		Repos: []TaskRepo{{Repo: "accounting-api", Branch: "feat/ledger", Base: "main"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartSession(ctx, NewSession{ID: "sess-m1", Role: "master", ProjectID: p.ID, Pane: "%3"}); err != nil {
+		t.Fatal(err)
+	}
+	if role, _, err := s.RegisterSession(ctx, NewSession{ID: "sess-m2", Role: "master", ProjectID: p.ID, Pane: "%4"}); err != nil || role != "project" {
+		t.Fatalf("a second master: %s %v", role, err)
+	}
+	ths, err := s.Threads(ctx, 1)
+	if err != nil || len(ths) != 1 {
+		t.Fatalf("the fixture's conversation: %v %v", ths, err)
+	}
+	if _, err := s.AddAction(ctx, ths[0].ID, AssistantAction{Kind: "task", Task: &ProposedTask{Branch: "fix/ledger-rounding", Repos: []string{"accounting-api"},
+		Project: "billing", Message: "Invoices round each line.", Template: "accounting-work", Why: "money: the ledger"}}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // writePendingBriefs fills what schema v15 added: a brief waiting for its task

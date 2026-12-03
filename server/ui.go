@@ -32,7 +32,7 @@ var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 var pages = map[string]*template.Template{}
 
 func init() {
-	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs", "settings", "search_log"} {
+	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs", "settings", "search_log", "agents", "agent_type", "task_template"} {
 		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/nav.html", "web/templates/assistant.html", "web/templates/"+page+".html"))
 	}
 }
@@ -47,19 +47,20 @@ var severalMachines atomic.Bool
 var assetVersion = cmp.Or(buildID, strconv.FormatInt(time.Now().Unix(), 36))
 
 var templateFuncs = template.FuncMap{
-	"asset":  func() string { return assetVersion },
-	"ago":    ago,
-	"dur":    dur,
-	"multi":  severalMachines.Load,
-	"repos":  func(rs []TaskRepo) string { return strings.Join(repoNames(rs), ", ") },
-	"branch": shownBranch,
-	"md":     renderMarkdown,
-	"short":  shortID,
-	"query":  url.QueryEscape,
-	"bytes":  humanBytes,
-	"isText": IsText,
-	"base":   path.Base,
-	"eq2":    func(a, b string) bool { return a == b },
+	"asset":     func() string { return assetVersion },
+	"ago":       ago,
+	"dur":       dur,
+	"multi":     severalMachines.Load,
+	"repos":     func(rs []TaskRepo) string { return strings.Join(repoNames(rs), ", ") },
+	"branch":    shownBranch,
+	"md":        renderMarkdown,
+	"short":     shortID,
+	"query":     url.QueryEscape,
+	"bytes":     humanBytes,
+	"isText":    IsText,
+	"base":      path.Base,
+	"eq2":       func(a, b string) bool { return a == b },
+	"hasPrefix": strings.HasPrefix,
 	// hl escapes a search snippet, then turns its match markers into <mark>.
 	"hl": func(s string) template.HTML {
 		e := template.HTMLEscapeString(s)
@@ -602,6 +603,7 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("GET /prs", s.uiPRs)
 	m.HandleFunc("POST /prs/{owner}/{repo}/{number}/{action}", s.uiPRAction)
 	m.HandleFunc("GET /settings", s.uiSettings)
+	s.agentsUIRoutes(m)
 	m.HandleFunc("POST /settings", s.uiSaveSettings)
 	m.HandleFunc("GET /api/switch", s.apiSwitch)
 	m.HandleFunc("GET /search/log", s.uiSearchLog)
@@ -1141,8 +1143,16 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 	}
 	memSlug, memFiles := s.projectMemory(sum.Workspaces)
 	b, _ := s.board(ctx)
+	templates, _ := s.store.TaskTemplates(ctx)
+	global := s.store.DefaultTemplate(ctx, "", true)
+	for _, t := range templates {
+		if t.Slug == global {
+			global = t.Name
+		}
+	}
 	s.render(w, r, "project", pageData{
-		"Title": p.Name, "Project": p.ID, "P": p, "Here": "/p/" + p.ID, "board": b, "Next": nextFrom(b, "/p/"+p.ID), "Summary": sum, "Log": entries, "Older": older, "Filter": f, "TaskFilter": q.Get("task"),
+		"TemplateOpts": templateOpts(templates, s.store.ProjectTemplate(ctx, p.ID), "the default ("+global+")"),
+		"Title":        p.Name, "Project": p.ID, "P": p, "Here": "/p/" + p.ID, "board": b, "Next": nextFrom(b, "/p/"+p.ID), "Summary": sum, "Log": entries, "Older": older, "Filter": f, "TaskFilter": q.Get("task"),
 		"Decisions": decisions, "Revised": revised, "Queue": queue, "QueueCount": queued, "Unqueued": unqueued, "Todos": topTodos, "TodoCount": len(todos), "Waiting": waiting, "Working": working,
 		"Handoffs": handoffs, "Handoff": handoff, "DocGroups": groupDocs(notes), "LiveTasks": live, "PastTasks": past,
 		"Tiles": s.tiles(ctx, sum), "LogOpen": f.Kind != "" || f.Query != "" || f.TaskID != "" || before > 0,
@@ -1656,7 +1666,15 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	strip, more := siblingStrip(siblings, siblingsShown)
+	tmplName, roleName := t.Template, t.AgentType
+	if tmpl, role := s.store.roleOf(ctx, "task-context", &t, nil); tmpl != nil {
+		tmplName = tmpl.Name
+		if role != nil {
+			roleName = role.Name
+		}
+	}
 	s.render(w, r, "task", pageData{
+		"TemplateName": tmplName, "RoleName": roleName,
 		"Title": t.Name, "Project": t.ProjectID, "T": t, "Here": "/t/" + t.ID, "board": b, "Next": nextFrom(b, "/t/"+t.ID),
 		"Siblings": strip, "SibMore": more, "AllSiblings": siblings, "Events": events, "Repos": repos, "OtherPRs": otherPRs, "Log": entries, "Todos": todos, "InProgress": inProgress, "TodoCount": len(todos) + len(inProgress), "Docs": docs,
 		"Sessions": sessions, "Tiles": tiles, "Agents": agents, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body),
@@ -1968,9 +1986,11 @@ func (s *Server) newTaskPage(ctx context.Context, data pageData, chosen []string
 	data["Title"] = "New task"
 	data["Live"] = false
 	req, _ := data["Req"].(SpawnRequest)
-	data["ModelOpts"], data["EffortOpts"] = modelOpts(req.Model, "config default"), effortOpts(req.Effort, "config default")
-	data["AgentOpts"] = agentOpts(req.Agent)
-	data["Projects"], _ = s.store.Projects(ctx, false)
+	data["ModelOpts"], data["EffortOpts"] = modelOpts(req.Model, "the template's"), effortOpts(req.Effort, "the template's")
+	data["AgentOpts"] = agentOpts(req.Agent, "the template's")
+	projects, _ := s.store.Projects(ctx, false)
+	data["Projects"] = projects
+	s.newTaskTemplates(ctx, data, req.Template, projects)
 	data["Groups"], _ = s.store.RepoGroups(ctx)
 	data["Repos"] = s.repoChoices(ctx)
 	var names []string
@@ -2052,7 +2072,8 @@ func (s *Server) uiSpawn(w http.ResponseWriter, r *http.Request) {
 	req := SpawnRequest{Project: r.FormValue("project"), Branch: strings.TrimSpace(r.FormValue("branch")),
 		Repos: repos, From: strings.TrimSpace(r.FormValue("from")), Message: strings.TrimSpace(r.FormValue("message")),
 		Brief: strings.ReplaceAll(r.FormValue("brief"), "\r\n", "\n"),
-		Agent: r.FormValue("agent"), Model: r.FormValue("model"), Effort: r.FormValue("effort"), By: "panel"}
+		Agent: r.FormValue("agent"), Model: r.FormValue("model"), Effort: r.FormValue("effort"), By: "panel",
+		Template: strings.TrimSpace(r.FormValue("template"))}
 	if req.Project != "" {
 		if p, err := s.store.ResolveProject(ctx, req.Project); err == nil {
 			req.Project = p.Name

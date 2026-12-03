@@ -45,6 +45,13 @@ type TemplateData struct {
 	Operator  string
 	Message   string
 	Questions []QuestionItem
+	// TaskTemplate is the template a task started with, and Role the type its
+	// agent is (a master's is the master type); Role's instructions are the
+	// "Your role" section. Nil for a task from before templates.
+	TaskTemplate *TaskTemplate
+	Role         *AgentType
+	// Templates are every task template, for the assistant to suggest one.
+	Templates []TaskTemplate
 }
 
 func DefaultTemplate(name string) (string, error) {
@@ -122,11 +129,14 @@ func parseTemplate(name, body string) (*template.Template, error) {
 // guide with either.
 func templateSamples(name string) []TemplateData {
 	task := &Task{ID: newID(), Name: "sample-task", Branch: "sample-task", BaseRef: "main", Status: "active",
-		Repos: []TaskRepo{{Repo: "sample-repo", Branch: "sample-task", Base: "main"}}}
+		Repos: []TaskRepo{{Repo: "sample-repo", Branch: "sample-task", Base: "main"}}, Template: "sample", AgentType: "sample-type"}
 	project := &Project{ID: newID(), Name: "sample-project"}
 	server := ServerInfo{Name: "sample-machine"}
-	forTask := []TemplateData{{Task: task, Project: project, Goal: "A goal.", Server: server}, {Task: task, Server: server}}
-	forProject := TemplateData{Project: project, Goal: "A goal.", Server: server}
+	tmpl := &TaskTemplate{Slug: "sample", Name: "Sample", Executor: "sample-type", ExecutorName: "Sample type",
+		Members: []TemplateMember{{AgentType: "sample-peer", Name: "Sample peer", Role: "consult"}}}
+	role := &AgentType{Slug: "sample-type", Name: "Sample type", Instructions: "Do the sample.\n", Access: "can-edit", AnswerFormat: "free"}
+	forTask := []TemplateData{{Task: task, Project: project, Goal: "A goal.", Server: server, TaskTemplate: tmpl, Role: role}, {Task: task, Server: server}}
+	forProject := TemplateData{Project: project, Goal: "A goal.", Server: server, Role: role}
 	switch name {
 	case "task-context", "task-session":
 		return forTask
@@ -135,7 +145,8 @@ func templateSamples(name string) []TemplateData {
 	case "turn-classifier":
 		return []TemplateData{{Server: server, Operator: "Fix the export.", Message: "Done. Anything else?", Questions: []QuestionItem{{ID: 1, Text: "Which plan?"}}}, {Server: server}}
 	case "assistant":
-		return []TemplateData{{Server: server, Repos: []string{"sample-repo"}, Groups: []RepoGroup{{Name: "stack", Repos: "sample-repo other-repo"}}}, {Server: server}}
+		return []TemplateData{{Server: server, Repos: []string{"sample-repo"}, Groups: []RepoGroup{{Name: "stack", Repos: "sample-repo other-repo"}},
+			Templates: []TaskTemplate{*tmpl}}, {Server: server}}
 	}
 	return append(forTask, forProject)
 }
@@ -165,7 +176,35 @@ func (s *Store) Render(ctx context.Context, name string, task *Task, project *Pr
 	if project != nil {
 		data.Goal = s.ProjectGoal(ctx, project.ID)
 	}
+	data.TaskTemplate, data.Role = s.roleOf(ctx, name, task, project)
 	return s.execTemplate(ctx, name, body, data)
+}
+
+// roleOf is the template and agent type a template is rendered for: a task's
+// own, or for a project's master the master type.
+func (s *Store) roleOf(ctx context.Context, name string, task *Task, project *Project) (*TaskTemplate, *AgentType) {
+	if task == nil {
+		if project != nil && name == "master-session" {
+			t := s.MasterType(ctx)
+			return nil, &t
+		}
+		return nil, nil
+	}
+	var tmpl *TaskTemplate
+	if task.Template != "" {
+		if t, err := s.TaskTemplate(ctx, task.Template); err == nil {
+			tmpl = &t
+		} else {
+			tmpl = &TaskTemplate{Slug: task.Template, Name: task.Template}
+		}
+	}
+	if task.AgentType == "" {
+		return tmpl, nil
+	}
+	if t, err := s.AgentType(ctx, task.AgentType); err == nil {
+		return tmpl, &t
+	}
+	return tmpl, &AgentType{Slug: task.AgentType, Name: task.AgentType}
 }
 
 // RenderAssistant is the assistant's instructions, with the repos tasks can
@@ -177,6 +216,7 @@ func (s *Store) RenderAssistant(ctx context.Context, repos []string, repoDir str
 	}
 	data := TemplateData{Repos: repos, RepoDir: repoDir}
 	data.Groups, _ = s.RepoGroups(ctx)
+	data.Templates, _ = s.TaskTemplates(ctx)
 	return s.execTemplate(ctx, "assistant", body, data)
 }
 

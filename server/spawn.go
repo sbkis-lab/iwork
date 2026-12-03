@@ -33,6 +33,9 @@ type SpawnRequest struct {
 	Agent  string
 	Model  string
 	Effort string
+	// Template is the task template it starts with (iwork --template); empty
+	// leaves it to the default for where it starts.
+	Template string
 }
 
 var (
@@ -50,11 +53,11 @@ func offeredModel(id string) bool {
 	return false
 }
 
-// agentFlags are the leading flags that give the task's agent its CLI, model
-// and effort for this run.
+// agentFlags are the leading flags that give the task its template, and its
+// agent its CLI, model and effort for this run.
 func (r SpawnRequest) agentFlags() []string {
 	var out []string
-	for _, f := range [][2]string{{"--agent", r.Agent}, {"--model", r.Model}, {"--effort", r.Effort}} {
+	for _, f := range [][2]string{{"--template", r.Template}, {"--agent", r.Agent}, {"--model", r.Model}, {"--effort", r.Effort}} {
 		if f[1] != "" {
 			out = append(out, f[0], f[1])
 		}
@@ -70,6 +73,11 @@ func (s *Server) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	}
 	if err := req.validate(); err != nil {
 		return "", err
+	}
+	if req.Template != "" {
+		if _, err := s.store.TaskTemplate(ctx, req.Template); err != nil {
+			return "", errors.New("no template " + req.Template)
+		}
 	}
 	req = req.briefed()
 	briefID := ""
@@ -94,6 +102,28 @@ func (s *Server) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	if req.Project != "" {
 		args = append(args, "-p", req.Project)
 	}
+	out, err := s.runIwork(ctx, "start task "+req.Branch, args)
+	if err != nil && briefID != "" {
+		s.store.DeleteBrief(ctx, briefID)
+	}
+	return out, err
+}
+
+// StartMaster starts a project's master on this machine with 'iwork master',
+// which focuses (here: reports) a master already running instead.
+func (s *Server) StartMaster(ctx context.Context, project string) (string, error) {
+	if !s.spawnOn() {
+		return "", errMasterOff
+	}
+	if !ValidName(project) {
+		return "", errors.New("invalid project")
+	}
+	return s.runIwork(ctx, "start master "+project, []string{"--detach", "master", project})
+}
+
+// runIwork runs the CLI detached, so a new window never moves anyone's tmux
+// client, and records the call among the server's tools.
+func (s *Server) runIwork(ctx context.Context, op string, args []string) (string, error) {
 	// Not the request's context: closing the tab must not kill iwork halfway
 	// through creating worktrees.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
@@ -116,12 +146,9 @@ func (s *Server) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
 	}
-	run := ToolRun{Tool: "iwork", Op: "start task " + req.Branch, Started: start}
+	run := ToolRun{Tool: "iwork", Op: op, Started: start}
 	if err != nil {
 		run.Err = fmt.Errorf("%v: %s", err, lastLine(string(out)))
-		if briefID != "" {
-			s.store.DeleteBrief(ctx, briefID)
-		}
 	}
 	_ = s.store.RecordToolRun(ctx, run)
 	return string(out), err
@@ -167,6 +194,9 @@ func (r SpawnRequest) validate() error {
 	}
 	if r.Agent != "" && !slices.Contains(taskAgents, r.Agent) {
 		return errors.New("unknown agent " + r.Agent + "; use claude or codex")
+	}
+	if r.Template != "" && !slugRe.MatchString(r.Template) {
+		return errors.New("invalid template " + r.Template)
 	}
 	if r.Effort != "" && !slices.Contains(taskEfforts, r.Effort) {
 		return errors.New("unknown effort " + r.Effort + "; use " + strings.Join(taskEfforts, ", "))

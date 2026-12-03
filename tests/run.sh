@@ -214,6 +214,9 @@ iw() {
   [[ -n "${WANT_AGENT_ARGS_CLAUDE:-}" ]] && env_args+=(IWORK_AGENT_ARGS_CLAUDE="$WANT_AGENT_ARGS_CLAUDE")
   [[ -n "${WANT_AGENT_ARGS_CODEX:-}" ]] && env_args+=(IWORK_AGENT_ARGS_CODEX="$WANT_AGENT_ARGS_CODEX")
   [[ -n "${WANT_MASTER_RC:-}" ]] && env_args+=(IWORK_MASTER_REMOTE_CONTROL="$WANT_MASTER_RC")
+  # What 'iwork master' hands the session it starts, which the hooks register
+  # as the master only with this.
+  [[ -n "${WANT_MASTER_OF:-}" ]] && env_args+=(IWORK_MASTER_OF="$WANT_MASTER_OF")
 
   env -u TMUX "${env_args[@]}" ${IW_GO_ENV[@]+"${IW_GO_ENV[@]}"} "${WANT_IWORK:-$IWORK_SRC}" "$@"
 }
@@ -616,11 +619,12 @@ test_headless_intake_creates_a_project_master_and_tasks() {
   local pane="" i=""
   pane="$(tmux_t list-panes -t '=projects-myproj:myproj' -F '#{pane_id}' | head -1)"
   for i in 1 2 3 4 5 6 7 8 9 10; do
-    tmux_t capture-pane -p -t "$pane" | grep -q 'notes/briefs' && break
+    tmux_t capture-pane -p -t "$pane" | tr -d '\n' | grep -q 'notes/briefs' && break
     sleep 0.2
   done
+  # The line is longer than the pane is wide, and the shell breaks it.
   assert_contains "the master was handed its brief" "notes/briefs/master.md" \
-    "$(tmux_t capture-pane -p -t "$pane")"
+    "$(tmux_t capture-pane -p -t "$pane" | tr -d '\n')"
 }
 
 test_project_flag_before_repos_flag() {
@@ -1219,7 +1223,7 @@ test_session_tail_reads_what_a_session_said() {
 
   local WANT_PANE="%3" WANT_CLAUDE_PID="$$"
   WANT_SESSION_ID="sess-one" hook_fire "$one" "{\"hook_event_name\":\"SessionStart\",\"transcript_path\":\"$claude/one.jsonl\"}" >/dev/null
-  WANT_SESSION_ID="sess-master" hook_fire "$SB_PROJECTS/myproj" "{\"hook_event_name\":\"SessionStart\",\"transcript_path\":\"$claude/master.jsonl\"}" >/dev/null
+  WANT_SESSION_ID="sess-master" WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" "{\"hook_event_name\":\"SessionStart\",\"transcript_path\":\"$claude/master.jsonl\"}" >/dev/null
 
   out="$(iw_in "$SB" session tail feat-one 2>&1)"
   assert_contains "a task is named in the header, with its session" "Task feat-one: session sess-one (claude, live) on " "$out"
@@ -1929,7 +1933,7 @@ test_hook_names_the_scoped_help() {
 # A master session as its hooks record it: started, then ended with the given
 # reason ("" for one that died without saying why) when a third argument is given.
 fake_master() {
-  local WANT_SESSION_ID="$2" WANT_CLAUDE_PID="" WANT_PANE=""
+  local WANT_SESSION_ID="$2" WANT_CLAUDE_PID="" WANT_PANE="" WANT_MASTER_OF="$1"
   hook_fire "$SB_PROJECTS/$1" '{"hook_event_name":"SessionStart"}' >/dev/null
   if (( $# >= 3 )); then
     hook_fire "$SB_PROJECTS/$1" "{\"hook_event_name\":\"SessionEnd\",\"reason\":\"$3\"}" >/dev/null
@@ -3106,7 +3110,7 @@ test_master_hook_gives_the_project_role() {
   iw feat/one -r backend -p myproj >/dev/null 2>&1
 
   local out
-  out="$(hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}')"
+  out="$(WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}')"
   assert_contains "says which project it is master of" \
     "master session for project 'myproj'" "$out"
   assert_contains "carries the project brief" "Tasks (live)" "$out"
@@ -3155,7 +3159,7 @@ test_master_registers_with_its_role() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
 
-  local WANT_SESSION_ID="sess-master" WANT_CLAUDE_PID="$$"
+  local WANT_SESSION_ID="sess-master" WANT_CLAUDE_PID="$$" WANT_MASTER_OF=myproj
   hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}' >/dev/null
 
   local out
@@ -3177,7 +3181,7 @@ test_master_deregisters_on_session_end() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
 
-  local WANT_SESSION_ID="sess-master" WANT_CLAUDE_PID="$$"
+  local WANT_SESSION_ID="sess-master" WANT_CLAUDE_PID="$$" WANT_MASTER_OF=myproj
   hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}' >/dev/null
   hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionEnd"}' >/dev/null
 
@@ -3185,6 +3189,128 @@ test_master_deregisters_on_session_end() {
     "$(iw project agents myproj 2>&1)"
   assert_contains "and project show says so" "Master: not running" \
     "$(iw project show myproj 2>&1)"
+}
+
+# Master by launch, not by folder: only a session started with the marker is
+# the master, and a project has one.
+test_hook_registers_a_master_only_with_the_marker() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out
+
+  out="$(WANT_SESSION_ID=plain-1 hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}')"
+  assert_contains "a session without the marker is told it is not the master" "is not the project's master" "$out"
+  assert_no_grep_str "and gets no master brief" "you are the master session" "$out"
+  assert_contains "it still gets the project's context" "Project: myproj" "$out"
+  out="$(iw project agents myproj 2>&1)"
+  assert_contains "it is listed as a plain session" "(project session, not the master)" "$out"
+  assert_contains "project show says no master runs" "Master: not running" "$(iw project show myproj 2>&1)"
+
+  out="$(WANT_SESSION_ID=other-1 WANT_MASTER_OF=otherproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}')"
+  assert_contains "another project's marker does not make a master here" "is not the project's master" "$out"
+
+  out="$(WANT_SESSION_ID=master-1 WANT_PANE=%11 WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}')"
+  assert_contains "the marker makes the master" "you are the master session for project 'myproj'" "$out"
+  assert_contains "context names it by session" "session master-1" "$(iw project show myproj 2>&1)"
+  assert_contains "and a task is told it by session too" "session master-1" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+}
+
+test_a_second_master_is_refused() {
+  iw project new myproj >/dev/null 2>&1
+  local out
+
+  WANT_SESSION_ID=master-1 WANT_PANE=%11 WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}' >/dev/null
+  out="$(WANT_SESSION_ID=master-2 WANT_PANE=%12 WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}')"
+  assert_contains "the second is told the project has a master" "already has a master: session master-1" "$out"
+  assert_contains "and how to replace it" "iwork master --take-over myproj" "$out"
+  assert_no_grep_str "it gets no master brief" "you are the master session" "$out"
+  out="$(iw project agents myproj 2>&1)"
+  assert_contains "the first stays the master" "(master)" "$out"
+  assert_contains "the second is a plain session" "(project session, not the master)" "$out"
+
+  out="$(WANT_SESSION_ID=master-3 WANT_PANE=%11 WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}')"
+  assert_contains "the master's own pane (a /clear) carries on as the master" "you are the master session for project 'myproj'" "$out"
+}
+
+test_master_focuses_the_live_one_instead_of_starting_another() {
+  iw project new myproj >/dev/null 2>&1
+  : > "$SB/claude-argv"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> %q\n' "$SB/claude-argv" > "$SB/bin/claude"
+  WANT_SESSION_ID=master-1 WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}' >/dev/null
+
+  local out
+  out="$(iw master myproj 2>&1)"
+  assert_contains "it says the master is running, and where" "the master of project 'myproj' is already running: session master-1" "$out"
+  assert_contains "and how to replace it" "iwork master --take-over myproj" "$out"
+  assert_eq "no second master was started" "" "$(cat "$SB/claude-argv")"
+
+  out="$(iw master --take-over myproj 2>&1)"
+  assert_contains "take-over retires the old one" "Retired the master of project 'myproj' (session master-1)" "$out"
+  assert_contains "and starts a new one" "" "$(cat "$SB/claude-argv")"
+  [[ -s "$SB/claude-argv" ]] && ok || bad "take-over started no master"
+  out="$(iw project agents myproj 2>&1)"
+  assert_contains "the old one keeps running, as a plain session" "(project session, not the master)" "$out"
+  assert_no_grep_str "and nobody is the master until the new one registers" "(master)" "$out"
+}
+
+test_master_starts_as_the_master_type() {
+  iw project new myproj >/dev/null 2>&1
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" > %q\nprintf "%%s\\n" "$IWORK_MASTER_OF" > %q\n' "$SB/claude-argv" "$SB/master-of" > "$SB/bin/claude"
+  sbcurl -s -X PUT -H 'Content-Type: application/json' "$SB_SERVER_URL/api/agent-types/project-master" \
+    --data '{"name":"Project master","agent":"claude","model":"claude-opus-5-5","effort":"high","access":"can-edit"}' >/dev/null
+
+  iw master myproj >/dev/null 2>&1
+  assert_eq "the master starts on the type's model and effort" "--model claude-opus-5-5 --effort high" "$(cat "$SB/claude-argv")"
+  assert_eq "with the marker the hooks register it by" "myproj" "$(cat "$SB/master-of")"
+  iw --model claude-sonnet-5-5 master myproj >/dev/null 2>&1
+  assert_eq "--model still wins for one run" "--model claude-sonnet-5-5 --effort high" "$(cat "$SB/claude-argv")"
+}
+
+test_template_picks_the_executor_and_is_recorded() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  recording_claude
+  sbcurl -s -X PUT -H 'Content-Type: application/json' "$SB_SERVER_URL/api/agent-types/careful-executor" \
+    --data '{"name":"Careful executor","instructions":"Write the test first.","agent":"claude","model":"claude-opus-5-5","effort":"high","access":"can-edit"}' >/dev/null
+  sbcurl -s -X PUT -H 'Content-Type: application/json' "$SB_SERVER_URL/api/task-templates/careful" \
+    --data '{"name":"Careful","executor":"careful-executor","members":[{"agent_type":"sparring-partner","role":"consult"}]}' >/dev/null
+
+  assert_fails "an unknown template is refused" iw feat/nope -r backend --template nosuch
+  assert_no_file "before any worktree is made" "$SB_TASKS/feat-nope"
+  assert_fails "and so is one that is not a slug" iw feat/nope -r backend --template 'Bad Name'
+
+  WANT_TMUX=1 iw --detach feat/one -r backend --template careful >/dev/null 2>&1
+  wait_for_claude_argv 'opus' || true
+  assert_eq "the executor starts on the template's model and effort" "--model claude-opus-5-5 --effort high" "$(tail -n 1 "$SB/claude-argv" 2>/dev/null)"
+  local out
+  out="$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "context names the template and the role" "template Careful; you are its Careful executor" "$out"
+  assert_contains "and gives the role's instructions" "Write the test first." "$out"
+  assert_grep "CLAUDE.md has the role" "## Your role: Careful executor" "$SB_TASKS/feat-one/CLAUDE.md"
+
+  WANT_TMUX=1 iw --detach feat/two -r backend --template careful --model claude-sonnet-5-5 >/dev/null 2>&1
+  wait_for_claude_argv 'sonnet' || true
+  assert_eq "--model wins over the template" "--model claude-sonnet-5-5 --effort high" "$(tail -n 1 "$SB/claude-argv" 2>/dev/null)"
+
+  iw feat/three -r backend >/dev/null 2>&1
+  assert_contains "no template is the default, today's agent" "template Default; you are its Task executor" "$(iw_in "$SB_TASKS/feat-three" context 2>&1)"
+
+  iw project new myproj >/dev/null 2>&1
+  sbcurl -s -X POST -H 'HX-Request: true' --data 'template=careful' "$SB_SERVER_URL/p/myproj/template" >/dev/null
+  iw feat/four -r backend -p myproj >/dev/null 2>&1
+  assert_contains "a project's own template is its tasks' default" "template Careful" "$(iw_in "$SB_TASKS/feat-four" context 2>&1)"
+}
+
+test_propose_takes_a_template() {
+  mk_repo backend
+  local thread out
+  thread="$(assistant_thread "fix the ledger")"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/ledger -r backend -m "fix it" --template accounting-work 2>&1)"
+  assert_contains "it is proposed" "Proposed task fix/ledger" "$out"
+  assert_contains "the tray shows the template" "Accounting work" "$(sbcurl -s "$SB_SERVER_URL/assistant/$thread")"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/other -r backend -m "fix it" --template nosuch 2>&1)"
+  assert_contains "an unknown template is refused" "no template 'nosuch'" "$out"
+  assert_contains "usage lists it" "--template <slug>" "$(iw propose -h 2>&1)"
 }
 
 test_master_resolves_the_project_from_where_it_stands() {
@@ -3876,13 +4002,13 @@ test_resurrect_brings_masters_back_after_the_server_died() {
 test_session_end_records_why_it_ended() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  local WANT_SESSION_ID="sess-r1" WANT_CLAUDE_PID="$$" WANT_PANE="%7"
+  local WANT_SESSION_ID="sess-r1" WANT_CLAUDE_PID="$$" WANT_PANE="%7" WANT_MASTER_OF=myproj
   hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}' >/dev/null
   hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionEnd","reason":"prompt_input_exit"}' >/dev/null
   WANT_SESSION_ID="sess-r2"
   hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart"}' >/dev/null
   hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionEnd","reason":"other"}' >/dev/null
-  unset WANT_SESSION_ID WANT_CLAUDE_PID WANT_PANE
+  unset WANT_SESSION_ID WANT_CLAUDE_PID WANT_PANE WANT_MASTER_OF
 
   local f="$(pf myproj agents.tsv)"
   assert_eq "a master's /exit is recorded" "master prompt_input_exit" \
@@ -3986,7 +4112,7 @@ test_resurrect_keeps_remote_control_on_a_master() {
   local out
   out="$(WANT_TMUX=1 WANT_MASTER_RC=on iw resurrect -n 2>&1)"
   assert_contains "the master comes back with Remote Control" \
-    "master of 'myproj': would run 'claude --continue --remote-control myproj\ \(master\)'" "$out"
+    "master of 'myproj': would run 'env IWORK_MASTER_OF=myproj claude --continue --remote-control myproj\ \(master\)'" "$out"
   assert_contains "and the task comes back without" "feat-one: would run 'claude --continue'" "$out"
 }
 
@@ -4002,7 +4128,7 @@ test_update_keeps_remote_control_on_a_master() {
   local out
   out="$(WANT_TMUX=1 WANT_MASTER_RC=on WANT_UPDATE_CLAUDE="$(bump_version_command)" iw update-agents -n 2>&1)"
   assert_contains "the master restarts with Remote Control" \
-    "master of 'myproj': would restart with 'claude --continue --remote-control myproj\ \(master\)'" "$out"
+    "master of 'myproj': would restart with 'env IWORK_MASTER_OF=myproj claude --continue --remote-control myproj\ \(master\)'" "$out"
   assert_contains "and the task without" "feat-one: would restart with 'claude --continue'" "$out"
 }
 
@@ -4064,7 +4190,7 @@ test_resurrect_reopened_master_keeps_remote_control() {
 
   local out
   out="$(WANT_TMUX=1 WANT_MASTER_RC=on iw resurrect 2>&1)"
-  assert_contains "the report shows the flag" "master of 'alpha': opened its window running 'claude --continue --remote-control alpha\ \(master\)'" "$out"
+  assert_contains "the report shows the flag" "master of 'alpha': opened its window running 'env IWORK_MASTER_OF=alpha claude --continue --remote-control alpha\ \(master\)'" "$out"
   local i=""
   for i in $(seq 50); do
     [ "$(grep -c -- '--remote-control' "$SB/claude-argv" 2>/dev/null)" -ge 2 ] && break
@@ -6195,8 +6321,8 @@ test_a_master_works_in_its_workspace() {
   assert_file "the workspace is marked" "$ws/.iwork/project"
   assert_grep "and given its master's context" "master" "$ws/CLAUDE.md"
 
-  out="$(printf '%s' '{"hook_event_name":"SessionStart"}' | WANT_SESSION_ID=m-1 iw_in "$ws" --hook 2>&1)"
-  assert_contains "a session there is the master" "you are the master session for project 'myproj'" "$out"
+  out="$(printf '%s' '{"hook_event_name":"SessionStart"}' | WANT_SESSION_ID=m-1 WANT_MASTER_OF=myproj iw_in "$ws" --hook 2>&1)"
+  assert_contains "a session started as its master is the master" "you are the master session for project 'myproj'" "$out"
   printf 'where things stand\n' > "$SB/handoff.md"
   iw_in "$ws" handoff -f "$SB/handoff.md" >/dev/null 2>&1
   assert_contains "context names the newest handoff" "Latest handoff: notes/master-handoff-" "$(iw_in "$ws" context 2>&1)"
