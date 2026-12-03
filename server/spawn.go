@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -24,6 +25,38 @@ type SpawnRequest struct {
 	Message string
 	// Brief becomes the new task's BRIEF.md (iwork --brief).
 	Brief string
+	// Agent, Model and Effort are what the task's agent starts on (iwork
+	// --agent, --model, --effort); empty leaves it to iwork's own config.
+	Agent  string
+	Model  string
+	Effort string
+}
+
+var (
+	taskAgents  = []string{"claude", "codex"}
+	taskEfforts = []string{"low", "medium", "high", "xhigh", "max"}
+	modelRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]*(\[[0-9a-z]+\])?$`)
+)
+
+func offeredModel(id string) bool {
+	for _, m := range assistantModels {
+		if m.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// agentFlags are the leading flags that give the task's agent its CLI, model
+// and effort for this run.
+func (r SpawnRequest) agentFlags() []string {
+	var out []string
+	for _, f := range [][2]string{{"--agent", r.Agent}, {"--model", r.Model}, {"--effort", r.Effort}} {
+		if f[1] != "" {
+			out = append(out, f[0], f[1])
+		}
+	}
+	return out
 }
 
 // Spawn runs the CLI exactly as a master would from its project directory:
@@ -35,7 +68,7 @@ func (s *Server) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	if err := req.validate(); err != nil {
 		return "", err
 	}
-	args := []string{"--detach"}
+	args := append([]string{"--detach"}, req.agentFlags()...)
 	if req.Message != "" {
 		args = append(args, "-m", req.Message)
 	}
@@ -104,13 +137,31 @@ func (r SpawnRequest) validate() error {
 	if r.Project != "" && !ValidName(r.Project) {
 		return errors.New("invalid project")
 	}
+	if r.Agent != "" && !slices.Contains(taskAgents, r.Agent) {
+		return errors.New("unknown agent " + r.Agent + "; use claude or codex")
+	}
+	if r.Effort != "" && !slices.Contains(taskEfforts, r.Effort) {
+		return errors.New("unknown effort " + r.Effort + "; use " + strings.Join(taskEfforts, ", "))
+	}
+	// codex has models of its own, which the panel does not list.
+	if r.Model != "" && (!modelRe.MatchString(r.Model) || (r.Agent != "codex" && !offeredModel(r.Model))) {
+		return errors.New("unknown model " + r.Model + "; use " + strings.Join(modelIDs(), ", "))
+	}
 	return nil
+}
+
+func modelIDs() []string {
+	ids := make([]string, 0, len(assistantModels))
+	for _, m := range assistantModels {
+		ids = append(ids, m.ID)
+	}
+	return ids
 }
 
 // command is the iwork command line that starts the task by hand, for a
 // server that may not start it itself.
 func (r SpawnRequest) command() string {
-	parts := []string{"iwork", "--detach"}
+	parts := append([]string{"iwork", "--detach"}, r.agentFlags()...)
 	if r.Message != "" {
 		parts = append(parts, "-m", shellQuote(r.Message))
 	}

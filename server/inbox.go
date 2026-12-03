@@ -8,10 +8,10 @@ import (
 )
 
 // inboxItem is one row of Now's inbox: an agent waiting, a PR needing
-// attention, a ready follow-up, a tool that needs the operator, or the one
-// line that holds every open decide todo.
+// attention, a ready follow-up, a tool that needs the operator, a proposal of
+// the assistant, or the one line that holds every open decide todo.
 type inboxItem struct {
-	Kind string // agent, pr, ready, tool or decide
+	Kind string // agent, pr, ready, tool, proposal or decide
 	Chip string
 	Tone string // wait, bad, ready or decide
 	// Since is when it started waiting; the inbox puts the longest wait first.
@@ -21,10 +21,38 @@ type inboxItem struct {
 	PR      prAttention
 	Todo    Todo
 	Tool    ToolStatus
+	Prop    proposalRow
 	Decide  []Todo
 	Oldest  string
 	Today   int
 	pinned  bool
+}
+
+// proposalRow is a proposal of the assistant waiting for Start or Discard.
+type proposalRow struct {
+	ID       int64
+	ThreadID string
+	Kind     string // task or project
+	Title    string // the branch, or the project's name
+	Summary  string // what it would do, in a line
+}
+
+// proposals are this machine's pending proposals, the oldest first, as the
+// operator's inbox keeps them.
+func (s *Server) proposals(ctx context.Context) []AssistantAction {
+	acts, _ := s.store.PendingActions(ctx)
+	return acts
+}
+
+func proposalOf(a AssistantAction) proposalRow {
+	p := proposalRow{ID: a.ID, ThreadID: a.ThreadID, Kind: a.Kind}
+	switch {
+	case a.Task != nil:
+		p.Title, p.Summary = a.Task.Branch, oneLine(strings.TrimSpace(a.Task.Message), 240)
+	case a.Project != nil:
+		p.Title, p.Summary = a.Project.Name, oneLine(a.Project.Goal, 240)
+	}
+	return p
 }
 
 // inbox merges what waits on the operator into one list, the longest wait
@@ -51,6 +79,9 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 	}
 	for _, p := range b.Reviews {
 		out = append(out, inboxItem{Kind: "pr", Chip: "review requested", Tone: "wait", Since: p.Since, PR: p})
+	}
+	for _, a := range b.Proposals {
+		out = append(out, inboxItem{Kind: "proposal", Chip: "proposal", Tone: "decide", Since: a.CreatedAt, Prop: proposalOf(a)})
 	}
 	for _, a := range waiting {
 		sum := s.lastSaid(ctx, a.ID)

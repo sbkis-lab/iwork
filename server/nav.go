@@ -156,6 +156,8 @@ type board struct {
 	Tools     []ToolStatus
 	NeedTools []ToolStatus
 	Attention []prAttention
+	// Proposals are the assistant's, waiting for Start or Discard.
+	Proposals []AssistantAction
 	// Reviews wait for the review of Account, the GitHub login this
 	// machine's gh runs as.
 	Reviews   []prAttention
@@ -189,6 +191,7 @@ func (s *Server) board(ctx context.Context) (*board, error) {
 	b.Account = st.GHAccount(ctx)
 	b.Reviews = s.reviewsWaiting(ctx, b.Account)
 	b.Attention = s.prsNeedingAttention(ctx)
+	b.Proposals = s.proposals(ctx)
 	b.Queue, _ = st.Queue(ctx, QueueFilter{})
 	b.OpenTodos = st.OpenTodoCount(ctx)
 
@@ -263,7 +266,7 @@ func (b *board) PRCount() int { return len(b.Attention) + len(b.Reviews) }
 
 // NeedsYou is everything that waits on the operator, as Now's badge counts it.
 func (b *board) NeedsYou() int {
-	return countState(b.Sessions, "waiting") + len(b.Decide) + len(b.Ready) + len(b.NeedTools)
+	return countState(b.Sessions, "waiting") + len(b.Decide) + len(b.Ready) + len(b.NeedTools) + len(b.Proposals)
 }
 
 // liveTasks are every live task, in or outside a project, waiting first.

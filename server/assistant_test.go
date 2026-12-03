@@ -338,7 +338,7 @@ func TestAssistantProposalIsStartedOrDiscarded(t *testing.T) {
 	}
 	_, page := r.c.do("GET", "/assistant/"+id, nil, nil)
 	act := strconv.FormatInt(acts[0].ID, 10)
-	for _, want := range []string{"act-" + act, "/assistant/actions/" + act + "/start", "/new?action=" + act, "Investigate boom"} {
+	for _, want := range []string{`id="tr-` + act + `"`, "/assistant/actions/" + act + "/start", "/new?action=" + act, "Investigate boom"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("the card offers %s", want)
 		}
@@ -895,8 +895,8 @@ func TestAssistantDrawerSendsAndActsWithoutAPageReload(t *testing.T) {
 
 	card := strconv.FormatInt(acts[0].ID, 10)
 	code, out := r.c.do("POST", "/assistant/actions/"+card+"/discard", url.Values{}, fetch)
-	if code != 200 || !strings.Contains(out, "s-discarded") || !strings.Contains(out, `id="act-`+card+`"`) || strings.Contains(out, "<html") {
-		t.Fatalf("the card comes back as it now is: %d %s", code, out)
+	if code != 204 || out != "" || mustAction(t, r.store, acts[0].ID).State != "discarded" {
+		t.Fatalf("a fetched action answers with nothing, and the drawer reads the conversation again: %d %s", code, out)
 	}
 
 	// Without the script it is a form post, which lands on Now with nothing open.
@@ -910,4 +910,150 @@ func TestAssistantDrawerSendsAndActsWithoutAPageReload(t *testing.T) {
 		t.Fatalf("a form post goes back to Now: %d %s", res.StatusCode, res.Header.Get("Location"))
 	}
 	r.wait(id)
+}
+
+func TestAssistantProposalNamesItsAgentAndModel(t *testing.T) {
+	r := newAssistantRig(t, true, time.Minute)
+	ctx := context.Background()
+	th, _ := r.store.CreateThread(ctx, "an invoice error")
+	propose := func(extra url.Values) (int, string) {
+		form := url.Values{"thread": {th.ID}, "kind": {"task"}, "branch": {"fix/invoice-export"}, "repos": {"api"}, "message": {"Look into it"}}
+		for k, v := range extra {
+			form[k] = v
+		}
+		return r.c.do("POST", "/api/assistant/actions", form, nil)
+	}
+	for _, bad := range []url.Values{
+		{"effort": {"extreme"}}, {"model": {"gpt-9"}}, {"model": {"--model"}}, {"agent": {"emacs"}},
+	} {
+		if code, out := propose(bad); code != 400 {
+			t.Errorf("%v is refused: %d %s", bad, code, out)
+		}
+	}
+	if code, out := propose(url.Values{"agent": {"codex"}, "model": {"gpt-5-codex"}, "effort": {"high"}}); code != 201 {
+		t.Fatalf("codex has models the panel does not list: %d %s", code, out)
+	}
+	code, out := propose(url.Values{"agent": {"claude"}, "model": {"claude-opus-5-5"}, "effort": {"high"}, "why": {"money: invoices\n"}})
+	if code != 201 {
+		t.Fatalf("propose: %d %s", code, out)
+	}
+	acts, _ := r.store.Actions(ctx, th.ID)
+	a := acts[len(acts)-1]
+	if a.Task.Agent != "claude" || a.Task.Model != "claude-opus-5-5" || a.Task.Effort != "high" || a.Task.Why != "money: invoices" {
+		t.Fatalf("stored with its model and why: %+v", a.Task)
+	}
+	var payload string
+	_ = r.store.db.QueryRow(`SELECT payload FROM assistant_actions WHERE id = ?`, a.ID).Scan(&payload)
+	if strings.Contains(payload, "opus") {
+		t.Fatalf("the choice lives in its columns, so the dropdowns change it in one place: %s", payload)
+	}
+	if !strings.Contains(a.Task.request().command(), "--detach --agent claude --model claude-opus-5-5 --effort high -m") {
+		t.Fatalf("the command to run by hand: %s", a.Task.request().command())
+	}
+
+	id := strconv.FormatInt(a.ID, 10)
+	_, form := r.c.do("GET", "/new?action="+id, nil, nil)
+	for _, want := range []string{`<option value="claude" selected>`, `<option value="claude-opus-5-5" selected>`, `<option value="high" selected>`} {
+		if !strings.Contains(form, want) {
+			t.Errorf("Edit opens New task with the proposal's choices: lacks %s", want)
+		}
+	}
+	if code, out := r.c.do("POST", "/new", url.Values{"branch": {"fix/by-hand"}, "repos": {"api"}, "agent": {"codex"}, "model": {"gpt-5-codex"}, "effort": {"low"}}, nil); code != 200 || !strings.Contains(out, "Started") {
+		t.Fatalf("New task starts with its own choices: %d", code)
+	}
+	if got := r.read("spawn"); got != "--detach\n--agent\ncodex\n--model\ngpt-5-codex\n--effort\nlow\nfix/by-hand\n-r\napi\n" {
+		t.Fatalf("New task passes them on: %q", got)
+	}
+	if code, _ := r.c.do("POST", "/assistant/actions/"+id+"/start", url.Values{"model": {"claude-opus-4"}, "effort": {"high"}}, nil); code != 200 || mustAction(t, r.store, a.ID).State != "pending" || strings.Contains(r.read("spawn"), "claude-opus-4") {
+		t.Fatalf("a model the panel does not offer starts nothing: %d", code)
+	}
+	if code, _ := r.c.do("POST", "/assistant/actions/"+id+"/start", url.Values{"model": {"claude-sonnet-5-5"}, "effort": {"medium"}}, nil); code != 200 {
+		t.Fatalf("start: %d", code)
+	}
+	want := "--detach\n--agent\nclaude\n--model\nclaude-sonnet-5-5\n--effort\nmedium\n-m\nLook into it\nfix/invoice-export\n-r\napi\n"
+	if got := r.read("spawn"); got != want {
+		t.Fatalf("Start runs what the dropdowns showed: %q", got)
+	}
+	if got := mustAction(t, r.store, a.ID); got.State != "started" || got.Task.Model != "claude-sonnet-5-5" || got.Task.Effort != "medium" {
+		t.Fatalf("and records it: %+v", got)
+	}
+
+	b, err := r.store.AddAction(ctx, th.ID, AssistantAction{Kind: "task", Task: &ProposedTask{Branch: "fix/plain", Repos: []string{"api"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.c.do("POST", "/assistant/actions/"+strconv.FormatInt(b.ID, 10)+"/start", url.Values{"model": {""}, "effort": {""}}, nil)
+	if got := r.read("spawn"); got != "--detach\nfix/plain\n-r\napi\n" {
+		t.Fatalf("default model and effort add no flag: %q", got)
+	}
+}
+
+func TestAssistantTrayHoldsWhatIsPendingAndTheConversationOnlyMarksIt(t *testing.T) {
+	r := newAssistantRig(t, true, time.Minute)
+	ctx := context.Background()
+	th, _ := r.store.CreateThread(ctx, "an invoice error")
+	task := func(branch string, why string) AssistantAction {
+		a, err := r.store.AddAction(ctx, th.ID, AssistantAction{Kind: "task", Task: &ProposedTask{Branch: branch, Repos: []string{"api", "web"}, Project: "billing",
+			Message: "First line of the prompt.\nSecond line.", Brief: "# Brief\n\nthe details", Agent: "claude", Model: "claude-opus-5-5", Effort: "high", Why: why}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	pending := task("fix/pending", "money: invoices")
+	started := task("fix/started", "")
+	discarded := task("fix/discarded", "")
+	failed := task("fix/failed", "")
+	proj, _ := r.store.AddAction(ctx, th.ID, AssistantAction{Kind: "project", Project: &ProposedProject{Name: "exports", Goal: "Exports that work"}})
+	_ = r.store.DecideAction(ctx, started.ID, "started", "Started fix-started")
+	_ = r.store.DecideAction(ctx, discarded.ID, "discarded", "")
+	_ = r.store.DecideAction(ctx, failed.ID, "failed", "no such repo: web")
+
+	_, page := r.c.do("GET", "/assistant/"+th.ID, nil, nil)
+	tray := page[strings.Index(page, `class="as-tray-src"`):]
+	conv := page[:strings.Index(page, `class="as-tray-src"`)]
+	id := func(a AssistantAction) string { return strconv.FormatInt(a.ID, 10) }
+	for _, a := range []AssistantAction{pending, failed, proj} {
+		if !strings.Contains(tray, `id="tr-`+id(a)+`"`) || !strings.Contains(conv, `data-act="`+id(a)+`"`) {
+			t.Errorf("proposal %d is in the tray and marked in the conversation", a.ID)
+		}
+	}
+	for _, a := range []AssistantAction{started, discarded} {
+		if strings.Contains(page, `id="tr-`+id(a)+`"`) {
+			t.Errorf("a decided proposal (%d) leaves the tray", a.ID)
+		}
+	}
+	for _, want := range []string{"Proposed task <code>fix/pending</code>", "in the tray", "Started task <code>fix/started</code>", "open the task", `href="/t/fix-started"`,
+		"Discarded the proposal for task <code>fix/discarded</code>"} {
+		if !strings.Contains(conv, want) {
+			t.Errorf("the conversation says %q:\n%s", want, conv)
+		}
+	}
+	if strings.Contains(conv, "First line of the prompt") || strings.Contains(conv, "<select") {
+		t.Errorf("the conversation holds markers only:\n%s", conv)
+	}
+	for _, want := range []string{"api web", "billing", "claude", `<option value="claude-opus-5-5" selected>`, `<option value="high" selected>`, "/assistant/actions/" + id(pending) + "/start",
+		"/assistant/actions/" + id(pending) + "/discard", "data-review=\"" + id(pending) + "\"", "First line of the prompt.\nSecond line.", "the details", "money: invoices",
+		"/new?action=" + id(pending), "no such repo: web", "Retry", "Exports that work"} {
+		if !strings.Contains(tray, want) {
+			t.Errorf("the tray has %q:\n%s", want, tray)
+		}
+	}
+	if strings.Contains(tray, "max-height") || strings.Contains(tray, "<textarea") {
+		t.Errorf("the prompt is prose, not a box:\n%s", tray)
+	}
+	if strings.Index(tray, "fix/pending") > strings.Index(tray, "fix/failed") || strings.Index(tray, "fix/failed") > strings.Index(tray, "exports") {
+		t.Errorf("proposals stack in the order they were made")
+	}
+
+	// Without --allow-spawn there is no Start and no dropdown, but the model shows.
+	off := newAssistantRig(t, false, time.Minute)
+	th2, _ := off.store.CreateThread(ctx, "x")
+	if _, err := off.store.AddAction(ctx, th2.ID, AssistantAction{Kind: "task", Task: &ProposedTask{Branch: "fix/off", Repos: []string{"api"}, Model: "claude-opus-5-5", Effort: "high"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, page2 := off.c.do("GET", "/assistant/"+th2.ID, nil, nil)
+	if strings.Contains(page2, "/start") || strings.Contains(page2, "<select") || !strings.Contains(page2, "Opus 5.5 &middot; high") && !strings.Contains(page2, "Opus 5.5 · high") {
+		t.Errorf("no Start and no dropdowns when starting is off:\n%s", page2)
+	}
 }

@@ -1,0 +1,7 @@
+# timestamp	event	task	repos	ref	note	server
+2026-09-22T14:52:29+0000	opened	feat-one	api,web	feat/one		fixture-machine
+2026-09-23T10:00:00+0000	opened	feat-two	api	feat-two	from=feat/one	fixture-machine
+2026-09-24T10:00:00+0000	closed	feat-one			removed	fixture-machine
+2026-09-25T10:00:00+0000	opened	feat-one	api	feat/one-again		fixture-machine
+2026-12-02T10:00:00+0000	opened	feat-gone		feat/gone		fixture-machine
+2026-12-02T10:00:00+0000	closed	feat-gone			removed	fixture-machine
