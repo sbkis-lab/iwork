@@ -199,6 +199,9 @@ func (c AssistantConfig) deny() []string {
 
 const defaultAssistantModel = "claude-sonnet-5-5"
 
+// Each turn runs Claude Code and the operator's MCP servers.
+const assistantMaxTurns = 3
+
 type modelChoice struct{ ID, Label string }
 
 var assistantModels = []modelChoice{{"claude-sonnet-5-5", "Sonnet 5.5"}, {"claude-opus-5-5", "Opus 5.5"}, {"claude-haiku-5-5", "Haiku 5.5"}}
@@ -231,12 +234,13 @@ func (c AssistantConfig) claudeArgs(system, resume, newSession string) []string 
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--model", c.Model, "--permission-mode", "dontAsk", "--permission-prompts", "none",
 		"--tools", strings.Join(builtinTools(c.allow()), ","), "--append-system-prompt", system}
-	if c.Guard != "" {
-		hook := map[string]any{"type": "command", "command": shellQuote(c.Guard) + " assistant-guard"}
-		settings, _ := json.Marshal(map[string]any{"hooks": map[string]any{
-			"PreToolUse": []any{map[string]any{"matcher": "*", "hooks": []any{hook}}}}})
-		args = append(args, "--settings", string(settings))
-	}
+	// Claude Code lets a call through when a hook exits with anything but 2, so
+	// a guard that cannot run (moved, deleted) must still refuse; and the
+	// operator's disableAllHooks must not switch it off.
+	hook := map[string]any{"type": "command", "command": shellQuote(c.Guard) + " assistant-guard || exit 2"}
+	settings, _ := json.Marshal(map[string]any{"disableAllHooks": false, "hooks": map[string]any{
+		"PreToolUse": []any{map[string]any{"matcher": "*", "hooks": []any{hook}}}}})
+	args = append(args, "--settings", string(settings))
 	if resume != "" {
 		args = append(args, "--resume", resume)
 	} else {
@@ -669,6 +673,9 @@ func (a *assistant) Send(ctx context.Context, threadID, prompt, model string) (A
 		_ = a.s.store.RecordToolRun(ctx, ToolRun{Tool: "claude", Op: "assistant turn", Started: time.Now(), Err: err})
 		return AssistantThread{}, err
 	}
+	if st, err := os.Stat(a.cfg.Guard); a.cfg.Guard == "" || err != nil || st.Mode()&0o111 == 0 {
+		return AssistantThread{}, errors.New("the assistant is off: iworkd cannot find its own binary to guard the assistant's tools")
+	}
 	var th AssistantThread
 	var err error
 	if threadID == "" {
@@ -684,6 +691,10 @@ func (a *assistant) Send(ctx context.Context, threadID, prompt, model string) (A
 	if a.turns[th.ID] != nil {
 		a.mu.Unlock()
 		return th, conflictf("a turn is already running in this conversation; wait for it or stop it")
+	}
+	if len(a.turns) >= assistantMaxTurns {
+		a.mu.Unlock()
+		return th, conflictf("%d conversations are already working; wait for one to finish", len(a.turns))
 	}
 	runCtx, cancel := context.WithTimeout(a.base, a.cfg.TurnLimit)
 	t := &turn{cancel: cancel, prompt: prompt, model: model, started: time.Now(), done: make(chan struct{})}
@@ -751,7 +762,13 @@ func (a *assistant) start(reqCtx, runCtx context.Context, th AssistantThread, pr
 	// Its own process group, so a stop or a shutdown also ends the MCP
 	// servers and commands it started.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.Cancel = func() error {
+		pid := cmd.Process.Pid
+		// A child that ignores SIGTERM keeps the output pipe open and the turn
+		// with it; WaitDelay only kills the leader.
+		time.AfterFunc(5*time.Second, func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
+		return syscall.Kill(-pid, syscall.SIGTERM)
+	}
 	cmd.WaitDelay = 5 * time.Second
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

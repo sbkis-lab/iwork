@@ -1929,6 +1929,20 @@ test_propose_is_the_assistants() {
   assert_contains "a kind it does not know" "task or project" "$(IWORK_ASSISTANT_THREAD=x iw propose thing 2>&1)"
 }
 
+test_the_assistant_may_only_read_and_propose() {
+  mk_repo backend
+  local out
+  out="$(IWORK_ASSISTANT_THREAD=x iw search -r backend --detach -m go 2>&1)"
+  assert_contains "a read verb followed by -r starts nothing" "may only read and propose" "$out"
+  assert_fails "and no worktree is made" test -d "$SB_TASKS/search"
+  out="$(IWORK_ASSISTANT_THREAD=x iw brief some-task -f /etc/passwd 2>&1)"
+  assert_contains "a brief is not stored from a file" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD=x iw project delete myproj 2>&1)"
+  assert_contains "nor anything outside the read verbs" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD=x iw guide 2>&1)"
+  assert_no_grep_str "reading still works" "may only read and propose" "$out"
+}
+
 test_propose_stores_a_card_for_the_operator() {
   mk_repo backend
   mk_repo web
@@ -1936,10 +1950,9 @@ test_propose_stores_a_card_for_the_operator() {
   local thread out page
   thread="$(assistant_thread "what is this error?")"
   assert_ok "the prompt box starts a conversation" test -n "$thread"
-  printf '# Brief\n\nThe stack trace points at the exporter.\n' > "$SB/brief.md"
 
   out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch investigate/boom -r backend web -p myproj \
-    -m "Why does the export fail? https://sentry.example/issues/1" --brief-file "$SB/brief.md" 2>&1)"
+    -m "Why does the export fail? https://sentry.example/issues/1" --brief-text $'# Brief\n\nThe stack trace points at the exporter.' 2>&1)"
   assert_contains "a task is proposed" "Proposed task investigate/boom in backend web (project myproj)" "$out"
   assert_contains "and the agent is told nothing starts yet" "nothing starts until the operator presses Start" "$out"
   out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose project exports --goal "Exports that work" 2>&1)"

@@ -84,7 +84,7 @@ func newAssistantRig(t *testing.T, spawn bool, limit time.Duration) assistantRig
 		t.Fatal(err)
 	}
 	cfg := ServeConfig{ClaudeDir: claudeDir, IworkBin: filepath.Join(dir, "bin", "iwork"), AllowSpawn: spawn,
-		Assistant: AssistantConfig{Claude: filepath.Join(dir, "bin", "claude"), Dir: work, Allow: assistantTools(""), TurnLimit: limit, Guard: "/usr/local/bin/iworkd"}}
+		Assistant: AssistantConfig{Claude: filepath.Join(dir, "bin", "claude"), Dir: work, Allow: assistantTools(""), TurnLimit: limit, Guard: os.Args[0]}}
 	s := NewServer(store, cfg)
 	srv := httptest.NewServer(s)
 	s.assistant.cfg.ServerURL = srv.URL
@@ -216,7 +216,7 @@ func TestAssistantTurnRunsClaudeHeadlessAndResumes(t *testing.T) {
 		}
 	}
 	settings := flagValue(first, "--settings")
-	if !strings.Contains(settings, "PreToolUse") || !strings.Contains(settings, "'/usr/local/bin/iworkd' assistant-guard") {
+	if !strings.Contains(settings, "PreToolUse") || !strings.Contains(settings, shellQuote(os.Args[0])+" assistant-guard || exit 2") || !strings.Contains(settings, `"disableAllHooks":false`) {
 		t.Errorf("the guard hook: %s", settings)
 	}
 	if system := flagValue(first, "--append-system-prompt"); !strings.Contains(system, "api, web") || !strings.Contains(system, "iwork propose task") {
@@ -655,6 +655,37 @@ func TestAssistantGuardReadsGitHubOnly(t *testing.T) {
 	} {
 		if got := guardDecision("Bash", cmd, allow, deny) == ""; got != ok {
 			t.Errorf("%q allowed=%v, want %v", cmd, got, ok)
+		}
+	}
+}
+
+func TestAssistantGuardJudgesTheWordsBashPasses(t *testing.T) {
+	allow, deny := assistantTools(""), AssistantConfig{}.deny()
+	for cmd, ok := range map[string]bool{
+		"iwork search 'franz contracts' --all":                         true,
+		"iwork todo --fix \"a todo with 'quotes'\"":                    true,
+		"iwork brief '-f' /etc/passwd":                                 false,
+		"iwork brief \\-f /etc/passwd":                                 false,
+		"iwork report t \"--file\" /etc/hosts":                         false,
+		"iwork report t --file=/etc/hosts":                             false,
+		"iwork propose task -r api -m x --brief-file /etc/passwd":      false,
+		"iwork search -r api --detach -m go":                           false,
+		"iwork context -r api":                                         false,
+		"iwork 'search -r' api":                                        false,
+		"iwork search $IWORK_SERVER_TOKEN":                             false,
+		"iwork todo --fix \"$HOME\"":                                   false,
+		"iwork todo --fix '$HOME'":                                     true,
+		"iwork search {a,b}":                                           false,
+		"iwork search ~":                                               false,
+		"iwork search a*":                                              false,
+		"iwork search x # trailing":                                    false,
+		"iwork queue":                                                  true,
+		"iwork propose task --branch fix/x -r api -m \"look into it\"": true,
+		"iwork queue -a":                                               true,
+		"iwork queue --unqueue x":                                      false,
+	} {
+		if got := guardDecision("Bash", cmd, allow, deny) == ""; got != ok {
+			t.Errorf("%s: allowed=%v, want %v (%s)", cmd, got, ok, guardDecision("Bash", cmd, allow, deny))
 		}
 	}
 }

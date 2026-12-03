@@ -180,7 +180,7 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork whoami
        iwork guide
        iwork propose task --branch <branch> -r <repo|@group> ... [-p <project>]
-                     [--from <task|branch>] -m "<first prompt>" [--brief-file <file>]
+                     [--from <task|branch>] -m "<first prompt>" [--brief-text "<markdown>"]
        iwork propose project <project> [--goal "<one line>"]
 
        iwork server [build | start | stop | restart | status | url | install | rename]
@@ -9195,7 +9195,7 @@ cmd_guide() {
 propose_usage() {
   cat <<'EOF'
 usage: iwork propose task --branch <branch> -r <repo|@group> ... [-p <project>]
-                          [--from <task|branch>] -m "<first prompt>" [--brief-file <file>]
+                          [--from <task|branch>] -m "<first prompt>" [--brief-text "<markdown>"]
        iwork propose project <project> [--goal "<one line>"]
 
 For the assistant on the panel's Now page: stores the task or project as a
@@ -9212,7 +9212,7 @@ cmd_propose() {
   local project=""
   local from=""
   local message=""
-  local brief_file=""
+  local brief_text=""
   local name=""
   local goal=""
   local repos=()
@@ -9237,7 +9237,7 @@ cmd_propose() {
       -p|--project) [[ $# -ge 2 ]] || die "expected a project name after $1"; project="$2"; validate_project_name "$project"; shift 2 ;;
       --from) [[ $# -ge 2 ]] || die "expected a task or branch after $1"; from="$2"; shift 2 ;;
       -m|--message) [[ $# -ge 2 ]] || die "expected a prompt after $1"; message="$2"; shift 2 ;;
-      --brief-file) [[ $# -ge 2 ]] || die "expected a file after $1"; brief_file="$2"; shift 2 ;;
+      --brief-text) [[ $# -ge 2 ]] || die "expected the brief after $1"; brief_text="$2"; shift 2 ;;
       --goal) [[ $# -ge 2 ]] || die "expected a goal after $1"; goal="$2"; shift 2 ;;
       -h|--help) propose_usage; return 0 ;;
       -*) die "unknown option '$1' (run 'iwork propose -h')" ;;
@@ -9256,9 +9256,8 @@ cmd_propose() {
     [[ -n "$branch" ]] || die "name the branch: --branch <prefix/slug>"
     validate_branch "$branch"
     (( ${#repos[@]} > 0 )) || die "name the repos: -r <repo|@group> ..."
-    [[ -z "$brief_file" || -f "$brief_file" ]] || die "no such file: $brief_file"
     form+=("branch=$branch" "repos=${repos[*]}" "project=$project" "from=$from" "message=$message")
-    [[ -z "$brief_file" ]] || form+=("brief@$brief_file")
+    [[ -z "$brief_text" ]] || form+=("brief=$brief_text")
   else
     [[ -n "$name" ]] || die "name the project: iwork propose project <name>"
     validate_project_name "$name"
@@ -10105,6 +10104,33 @@ cmd_export() {
 
 if [[ $# -eq 0 ]]; then
   usage 0
+fi
+
+# The assistant on Now runs iwork with IWORK_ASSISTANT_THREAD set. iworkd's
+# guard already limits it to reading and proposing; this holds even if the
+# guard is bypassed, because any other shape can reach the new-task path.
+assistant_may_run() {
+  case "${1:-}" in
+    --hook|--complete-repos|whoami|guide|search|context|todos|decided|propose|brief|report) ;;
+    task) [[ "${2:-}" == show || "${2:-}" == list ]] || return 1 ;;
+    project) [[ "${2:-}" == show || "${2:-}" == list || "${2:-}" == agents ]] || return 1 ;;
+    doc) [[ "${2:-}" == ls || "${2:-}" == cat ]] || return 1 ;;
+    session) [[ "${2:-}" == tail ]] || return 1 ;;
+    todo) [[ "${2:-}" == --fix || "${2:-}" == --improve || "${2:-}" == --check || "${2:-}" == --decide ]] || return 1 ;;
+    pr) [[ "${2:-}" == -* ]] || return 1 ;;
+    queue) [[ $# -eq 1 || ( $# -eq 2 && "$2" == -a ) ]] || return 1 ;;
+    *) return 1 ;;
+  esac
+  [[ "${2:-}" != "-r" ]] || return 1
+  local a
+  for a in "$@"; do
+    case "$a" in
+      -f|--file|--file=*|--brief-file|--brief-file=*|--brief|--brief=*|--detach) return 1 ;;
+    esac
+  done
+}
+if [[ -n "${IWORK_ASSISTANT_THREAD:-}" ]] && ! assistant_may_run "$@"; then
+  die "the iwork assistant may only read and propose; 'iwork $*' is the operator's to run"
 fi
 
 while [[ $# -gt 0 ]]; do

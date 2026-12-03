@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -155,24 +156,29 @@ func nonEmptyLines(s string) []string {
 }
 
 // guardDecision is why a call is refused, or empty when the allowlist has it.
-// With no allowlist at all everything is refused.
+// With no allowlist at all everything is refused. A Bash command is judged by
+// the words bash would pass, so quoting cannot hide a flag from a pattern.
 func guardDecision(tool, command string, allow, deny []string) string {
 	if tool == "Bash" {
-		command = strings.TrimSpace(command)
-		if !simpleCommand(command) {
-			return "The iwork assistant runs one plain command per call: no ; & | < > ` $( or line breaks outside quotes."
+		words, ok := shellWords(strings.TrimSpace(command))
+		if !ok {
+			return "The iwork assistant runs one plain command per call: no ; & | < > ` $ ( ) { } * ? [ ] or line breaks outside quotes (quote them to pass them as text)."
+		}
+		command = strings.Join(words, " ")
+		if why := iworkArgsRefused(words); why != "" {
+			return why
 		}
 		for _, p := range deny {
-			if matchesBash(p, command) {
+			if matchesBash(p, words) {
 				return "'" + command + "' is the operator's to run, not the assistant's."
 			}
 		}
 		for _, p := range allow {
-			if matchesBash(p, command) {
+			if matchesBash(p, words) {
 				return ""
 			}
 		}
-		return "The iwork assistant may run only iwork's read commands, iwork propose, iwork todo and iwork decided; not '" + command + "'."
+		return "The iwork assistant may run only iwork's read commands, iwork propose, iwork todo, iwork decided and gh's read commands; not '" + command + "'."
 	}
 	for _, p := range deny {
 		if !strings.HasPrefix(p, "Bash(") && globMatch(toolName(p), tool) {
@@ -187,18 +193,51 @@ func guardDecision(tool, command string, allow, deny []string) string {
 	return tool + " is not on the assistant's tool list (IWORK_ASSISTANT_TOOLS)."
 }
 
+// iworkArgsRefused covers what no prefix pattern can: iwork reads "iwork <verb>
+// -r ..." as a new task named <verb>, and -f, --brief-file and --detach read
+// files or start work whatever the verb.
+func iworkArgsRefused(words []string) string {
+	if words[0] != "iwork" {
+		return ""
+	}
+	if len(words) > 2 && (words[2] == "-r" || words[2] == "--repos") {
+		return "iwork reads '" + strings.Join(words[:3], " ") + "' as starting a task; the assistant proposes tasks with iwork propose task."
+	}
+	for _, w := range words[1:] {
+		flag, _, _ := strings.Cut(w, "=")
+		switch flag {
+		case "-f", "--file", "--brief-file", "--brief", "--detach":
+			return "The iwork assistant may not pass " + flag + " to iwork."
+		}
+	}
+	return ""
+}
+
 // matchesBash reads a Bash(...) pattern as Claude Code does: "cmd:*" is cmd
-// alone or followed by arguments, "*" elsewhere matches anything.
-func matchesBash(pattern, command string) bool {
+// alone or followed by arguments, matched word by word; "*" elsewhere matches
+// anything in the words joined by single spaces.
+func matchesBash(pattern string, words []string) bool {
 	inner, ok := strings.CutPrefix(pattern, "Bash(")
 	if !ok || !strings.HasSuffix(inner, ")") {
 		return pattern == "Bash"
 	}
 	inner = strings.TrimSuffix(inner, ")")
 	if prefix, ok := strings.CutSuffix(inner, ":*"); ok {
-		return command == prefix || strings.HasPrefix(command, prefix+" ")
+		want := strings.Fields(prefix)
+		if len(words) < len(want) {
+			return false
+		}
+		for i, w := range want {
+			if words[i] != w {
+				return false
+			}
+		}
+		return true
 	}
-	return globMatch(inner, command)
+	if !strings.Contains(inner, "*") {
+		return slices.Equal(strings.Fields(inner), words)
+	}
+	return globMatch(inner, strings.Join(words, " "))
 }
 
 func globMatch(pattern, s string) bool {
@@ -220,38 +259,64 @@ func globMatch(pattern, s string) bool {
 	return strings.HasSuffix(s, parts[len(parts)-1])
 }
 
-// simpleCommand is a single command with no shell control outside quotes:
-// nothing chained, piped, redirected or substituted.
-func simpleCommand(c string) bool {
-	if c == "" {
-		return false
-	}
-	var quote byte
+// shellWords splits a command into the words bash would pass, for the plain
+// forms the assistant needs: quotes and backslashes, nothing bash would
+// expand, chain, redirect or substitute.
+func shellWords(c string) ([]string, bool) {
+	var words []string
+	var w strings.Builder
+	in := false
 	for i := 0; i < len(c); i++ {
 		ch := c[i]
 		switch {
-		case quote == '\'':
-			if ch == '\'' {
-				quote = 0
+		case ch == ' ' || ch == '\t':
+			if in {
+				words = append(words, w.String())
+				w.Reset()
+				in = false
 			}
+		case ch == '\'':
+			j := strings.IndexByte(c[i+1:], '\'')
+			if j < 0 {
+				return nil, false
+			}
+			w.WriteString(c[i+1 : i+1+j])
+			i += j + 1
+			in = true
+		case ch == '"':
+			for i++; i < len(c) && c[i] != '"'; i++ {
+				switch c[i] {
+				case '$', '`', '\n', '\r':
+					return nil, false
+				case '\\':
+					if i+1 < len(c) && strings.IndexByte("\"\\", c[i+1]) >= 0 {
+						i++
+					}
+				}
+				w.WriteByte(c[i])
+			}
+			if i >= len(c) {
+				return nil, false
+			}
+			in = true
 		case ch == '\\':
-			if i+1 < len(c) && (c[i+1] == '\n' || c[i+1] == '\r') {
-				return false
+			if i+1 >= len(c) || c[i+1] == '\n' || c[i+1] == '\r' {
+				return nil, false
 			}
 			i++
-		case quote == '"':
-			if ch == '"' {
-				quote = 0
-			} else if ch == '`' || (ch == '$' && i+1 < len(c) && c[i+1] == '(') {
-				return false
-			}
-		case ch == '\'' || ch == '"':
-			quote = ch
-		case strings.IndexByte(";&|<>`\n\r", ch) >= 0:
-			return false
-		case ch == '$' && i+1 < len(c) && c[i+1] == '(':
-			return false
+			w.WriteByte(c[i])
+			in = true
+		case strings.IndexByte("$`;&|<>(){}*?[]!\n\r", ch) >= 0:
+			return nil, false
+		case (ch == '~' || ch == '#') && !in:
+			return nil, false
+		default:
+			w.WriteByte(ch)
+			in = true
 		}
 	}
-	return quote == 0
+	if in {
+		words = append(words, w.String())
+	}
+	return words, len(words) > 0
 }

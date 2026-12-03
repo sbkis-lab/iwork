@@ -240,6 +240,10 @@ func (s *Server) startAction(ctx context.Context, a AssistantAction) error {
 		delete(as.starting, a.ID)
 		as.mu.Unlock()
 	}()
+	// Read again: another Start may have finished since the caller loaded it.
+	if cur, err := s.store.Action(ctx, a.ID); err == nil {
+		a = cur
+	}
 	if a.State != "pending" && a.State != "failed" {
 		return conflictf("this proposal was already %s", a.State)
 	}

@@ -244,7 +244,7 @@ links.
   it sent.
 - **Proposals.** The assistant never starts anything. `iwork propose task
   --branch <b> -r <repos> [-p <project>] [--from <base>] -m "<first prompt>"
-  [--brief-file <f>]` and `iwork propose project <name> [--goal "..."]` put a
+  [--brief-text "<markdown>"]` and `iwork propose project <name> [--goal "..."]` put a
   card in the conversation (it finds the conversation through
   `IWORK_ASSISTANT_THREAD`, which iworkd sets). Start does exactly what New
   task does (it needs `--allow-spawn`; without it the card shows the `iwork`
@@ -262,7 +262,15 @@ substitutes outside quotes, and keeps Read, Grep and Glob inside the
 assistant's folder, the task and project folders and the repositories
 (`IWORK_REPO_DIR`), never opening files that usually hold secrets (`.env*`,
 `*.pem`, `*.key`, `id_*` keys, credentials) anywhere. Fetching web pages is
-off unless added (`+WebFetch`). The default allowlist, in Claude Code's syntax
+off unless added (`+WebFetch`). The guard judges a Bash command by the words
+bash would pass it (quoting cannot hide a flag) and refuses anything bash would
+expand; `iwork` itself refuses, when run by the assistant, everything but its
+read verbs, `propose`, `todo` and `decided`, and any `-r` after a verb, `-f`
+or `--detach`, so a bypassed guard still cannot start work. The hook fails
+closed (a guard that cannot run refuses) and a turn does not start without it;
+at most three turns run at once. A gap to know: Grep over a repository searches
+every file git does not ignore, so a committed secret is readable. The default
+allowlist, in Claude Code's syntax
 (`cmd:*` is the command alone or with arguments; `*` in an MCP name is any
 text):
 
