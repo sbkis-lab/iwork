@@ -5930,7 +5930,7 @@ test_context_brief_report_docs_and_search() {
   out="$(iw_in "$SB_TASKS/feat-one" doc ls --all 2>&1)"
   assert_contains "doc ls --all lists a project's note with its project" "myproj  notes/plan.md" "$out"
   assert_contains "and a task's report under its task" "myproj/feat-one  report.md" "$out"
-  assert_contains "the operator's writes are 'you'" "(you)" "$out"
+  assert_contains "a write with no session is the operator's or imported" "(you-or-imported)" "$out"
   assert_eq "--all takes a text filter" "1" "$(iw_in "$SB_TASKS/feat-one" doc ls --all plan 2>&1 | grep -c 'notes/plan.md')"
   assert_contains "and a kind" "report.md" "$(iw_in "$SB_TASKS/feat-one" doc ls --all --kind report 2>&1)"
   assert_eq "nothing matching prints nothing" "" "$(iw_in "$SB_TASKS/feat-one" doc ls --all zzznothing 2>&1)"
