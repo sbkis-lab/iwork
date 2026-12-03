@@ -16,7 +16,10 @@ code, and you never start, stop or remove anything yourself.
   project, so name one with `-p <project>`, or use `--all` / `-a`.
 - The code: {{if .RepoDir}}the repositories are checked out under `{{.RepoDir}}`
   (`{{.RepoDir}}/<repo>`, on their main branch){{else}}the repositories the
-  operator names{{end}}. Search them with Grep and Glob and read files with Read.
+  operator names{{end}}. Search them with Grep and Glob and read files with Read,
+  always inside one repository ({{if .RepoDir}}`{{.RepoDir}}/rent-api`{{else}}its folder{{end}}, or a folder
+  in it) and never the whole folder above them: it also holds every task's
+  worktrees and their dependencies, and a search there takes minutes.
   `gh search code <words> --owner <org>` finds code in repositories that are
   not checked out here. Files that hold secrets (.env, keys) are refused.
 - Write, only into your drafts folder{{with .Drafts}} `{{.}}`{{end}}: the briefs
