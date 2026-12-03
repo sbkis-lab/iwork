@@ -13,12 +13,6 @@
   <div class="head"><h2>Needing attention <span class="count">{{len .Attention.Rows}}</span></h2><span class="muted small">checks failing, changes requested, a person's comment, a reviewer who has not answered, no reviewer, or approved but not merged</span></div>
   {{if .Attention.Rows}}{{template "prlist" .Attention}}{{else}}<p class="quiet-line">No PR needs you{{if .Attention.Older}} in {{.Window}}{{end}}.</p>{{template "prolder" .Attention}}{{end}}
 </section>
-</div>
-<aside class="panel mine" id="mine">
-  <div class="head"><h2>Your merged PRs <span class="count">{{len .Mine}}</span></h2><span class="muted small">the last {{len .Mine}}{{with .Account}} by {{.}}{{end}}</span></div>
-  {{if .Mine}}<ul class="prs">{{range .Mine}}<li><a class="t" href="{{.URL}}" target="_blank" rel="noopener noreferrer" title="{{.Title}}">{{.Title}}</a><span class="muted small">{{template "prref" .}} · merged {{ago .MergedAt}}{{if .ReleaseKnown}}{{if .ReleasedIn}} · released in <b class="rel">{{.ReleasedIn}}</b>{{else}} · not released yet{{end}}{{end}}</span></li>{{end}}</ul>{{else}}<p class="quiet-line">{{if .Account}}None merged lately.{{else}}The PR sync has not learned your GitHub account yet.{{end}}</p>{{end}}
-</aside>
-</div>
 
 {{if or .Reviewed.Rows .Reviewed.Older}}<section class="panel" id="reviewed">
   <div class="head"><h2>Reviewed by you <span class="count">{{len .Reviewed.Rows}}</span></h2><span class="muted small">open, no longer asking you; your latest review</span></div>
@@ -38,4 +32,10 @@
   {{if .Merged.Rows}}<ul class="prs">{{range .Merged.Rows}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul>{{else}}<p class="quiet-line">Nothing merged lately.</p>{{end}}
   {{if and .MergedOlder (not .All)}}<p class="quiet-line"><a href="/prs?all=1">{{.MergedOlder}} older · show</a></p>{{end}}
 </section>
+</div>
+<aside class="panel mine" id="mine">
+  <div class="head"><h2>Your merged PRs <span class="count">{{len .Mine}}</span></h2><span class="muted small">the last {{len .Mine}}{{with .Account}} by {{.}}{{end}}</span></div>
+  {{if .Mine}}<ul class="prs">{{range .Mine}}<li><a class="t" href="{{.URL}}" target="_blank" rel="noopener noreferrer" title="{{.Title}}">{{.Title}}</a><span class="muted small">{{template "prref" .}} · merged {{ago .MergedAt}}{{if .ReleaseKnown}}{{if .ReleasedIn}} · released in <b class="rel">{{.ReleasedIn}}</b>{{else}} · not released yet{{end}}{{end}}</span></li>{{end}}</ul>{{else}}<p class="quiet-line">{{if .Account}}None merged lately.{{else}}The PR sync has not learned your GitHub account yet.{{end}}</p>{{end}}
+</aside>
+</div>
 {{end}}

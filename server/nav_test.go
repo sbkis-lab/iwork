@@ -213,6 +213,9 @@ func TestNowIsAnInbox(t *testing.T) {
 	if !inOrder(inbox, `class="ib-row k-agent"`, ">feat-x<", `class="ib-row k-decide"`, "1 decision waiting for you") {
 		t.Error("the inbox holds the waiting agent, then the one line of decisions")
 	}
+	if !inOrder(inbox, `data-g="question"`, `Questions <span class="count">1</span>`, `class="ib-row k-agent"`, `data-g="decide"`, `Decisions <span class="count">`) {
+		t.Error("the inbox is grouped by kind, each group labelled with its count")
+	}
 	active := now[strings.Index(now, `id="active"`):strings.Index(now, `id="queue"`)]
 	if !inOrder(active, "<b>billing</b>", ">project<", "<b>loose-task</b>", ">task<") {
 		t.Error("Active work has projects and tasks outside projects, waiting first")
@@ -372,7 +375,7 @@ func TestReviewsWaitingShowOnNowThePRsPageAndThroughTheAPI(t *testing.T) {
 	if !inOrder(page, "Waiting for your review", "api#2", "api#1", "Needing attention", "api#3", "Reviewed by you", "api#4", "you: approved") {
 		t.Errorf("the PRs page, newest first:\n%s", page)
 	}
-	if !strings.Contains(page, "active 30h ago") {
+	if !strings.Contains(page, `<time class="pr-time" title="last activity on GitHub: `) || !strings.Contains(page, ">30h</time>") {
 		t.Errorf("each PR says when it last moved on GitHub")
 	}
 	if _, err := s.UpsertPRs(ctx, []PullRequest{pr(6, "someone", "success", 10*24*time.Hour, PRReviewer{Login: "me", Requested: true})}); err != nil {

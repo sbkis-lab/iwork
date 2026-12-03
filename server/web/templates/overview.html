@@ -20,9 +20,14 @@
 <div class="nowgrid">
 <section class="panel inbox{{if .Inbox}} on{{end}}" id="inbox">
   <div class="head"><h2>Inbox{{with .Inbox}} <span class="count">{{len .}}</span>{{end}}</h2><span class="muted small">waited longest first</span></div>
-  <ul class="ib">{{range .Inbox}}{{template "inboxrow" .}}{{else}}<li class="quiet-line">Nothing is waiting on you.</li>{{end}}
-  {{if .InboxOlder.Older}}<li class="ib-row k-older" data-f="pr">{{template "prolder" $.InboxOlder}}</li>{{end}}
-  <li class="quiet-line ib-none" hidden>Nothing of that kind is waiting.</li></ul>
+  <div class="ib-groups">
+  {{range .InboxGroups}}<div class="ib-g" data-g="{{.Key}}">
+    <h3 class="ib-gh">{{.Label}} <span class="count">{{.Count}}</span></h3>
+    <ul class="ib">{{range .Rows}}{{template "inboxrow" .}}{{end}}{{if and (eq .Key "pr") $.InboxOlder.Older}}
+    <li class="ib-row k-older" data-f="pr">{{template "prolder" $.InboxOlder}}</li>{{end}}</ul>
+  </div>{{else}}<p class="quiet-line">Nothing is waiting on you.</p>{{end}}
+  <p class="quiet-line ib-none" hidden>Nothing of that kind is waiting.</p>
+  </div>
 </section>
 <section class="panel active-work" id="active">
   <div class="head"><h2>Active work</h2><span class="muted small">{{.ActiveSpan}}{{with .ActiveMore}} · {{.}} more in the sidebar{{end}}</span></div>
@@ -81,29 +86,45 @@
 </details>
 {{end}}
 
+{{/* Every row: a kind chip, the thing itself on one line and its details muted on a second, the time, the actions; app.css lines the columns up. */}}
 {{define "inboxrow"}}<li class="ib-row k-{{.Kind}}" data-row="inbox" data-f="{{.Kind}}">
   <span class="st st-{{.Tone}}">{{.Chip}}</span>
-  {{if eq .Kind "agent"}}{{with .Agent}}<div class="ib-main" data-key="ia-{{.ID}}"><div class="clamp" data-key="ia-{{.ID}}-line"><a class="subj" href="{{if eq .Role "master"}}/p/{{.ProjectID}}{{else}}/t/{{.TaskID}}{{end}}">{{if eq .Role "master"}}master{{else}}{{.TaskName}}{{end}}</a>{{if .ProjectName}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{with .Attn}}{{if .Questions}}{{template "qtext" .First}}{{else}}{{with $.Summary}}<span class="sum">{{.}}</span>{{end}}{{end}}{{else}}{{with $.Summary}}<span class="sum">{{.}}</span>{{end}}{{end}}</div>
-    {{with .Attn}}{{with .MoreQuestions}}<details class="qmore" id="qm-{{$.Agent.ID}}"><summary>{{len .}} more question{{if ne (len .) 1}}s{{end}}</summary><ol>{{range .}}<li>{{template "qtext" .}}{{template "qacts" .}}</li>{{end}}</ol></details>{{end}}{{with .Actions}}<div class="cmds"><span class="muted small">to run:</span>{{range .}}<span class="cmd"><code>{{.}}</code><button type="button" class="minibtn" data-copy="{{.}}" title="Copy the command; nothing is run for you">copy</button></span>{{end}}</div>{{end}}{{end}}</div>
+  {{if eq .Kind "agent"}}{{with .Agent}}<div class="ib-main">
+    <div class="l1">{{if and .Attn .Attn.Questions}}<span class="q" title="{{.Attn.First.Text}}">{{.Attn.First.Text}}</span>{{else}}<span title="{{$.Summary}}">{{$.Summary}}</span>{{end}}</div>
+    <div class="l2"><div class="meta clamp" data-key="ia-{{.ID}}"><a class="subj" href="{{if eq .Role "master"}}/p/{{.ProjectID}}{{else}}/t/{{.TaskID}}{{end}}">{{if eq .Role "master"}}master{{else}}{{.TaskName}}{{end}}</a>{{if .ProjectName}}<a href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{if and .Attn .Attn.Questions}}{{with .Attn.First.Recommendation}}<span class="rec" title="What the agent recommends">recommends: {{.}}</span>{{end}}{{end}}</div>
+      {{with .Attn}}{{with .MoreQuestions}}<details class="qmore" id="qm-{{$.Agent.ID}}"><summary>{{len .}} more question{{if ne (len .) 1}}s{{end}}</summary><ol>{{range .}}<li>{{template "qtext" .}}{{template "qacts" .}}</li>{{end}}</ol></details>{{end}}{{with .Actions}}<details class="runf" id="run-{{$.Agent.ID}}"><summary>{{plural (len .) "command"}} to run</summary><div class="cmds">{{range .}}<span class="cmd"><code>{{.}}</code><button type="button" class="minibtn" data-copy="{{.}}" title="Copy the command; nothing is run for you">copy</button></span>{{end}}</div></details>{{end}}{{end}}</div>
+  </div>
   <time title="{{if eq .State "waiting"}}waiting since {{.StateAt}}{{else}}asked, and still open while it works{{end}}">{{dur $.Since}}</time>
   <span class="acts"><a class="minibtn" href="/s/{{.ID}}" title="The whole conversation">open</a>{{with .Attn}}{{if .Questions}}{{template "qacts" .First}}{{end}}{{end}}</span>{{end}}
-  {{else if eq .Kind "asked"}}{{with .Asked}}<div class="ib-main" data-key="iq-{{.SessionID}}"><div class="clamp" data-key="iq-{{.SessionID}}-line"><a class="subj" href="{{if .TaskID}}/t/{{.TaskID}}{{else}}/p/{{.ProjectID}}{{end}}">{{if .TaskName}}{{.TaskName}}{{else}}master{{end}}</a>{{if .ProjectName}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}<span class="muted">its session ended with {{plural (len .Questions) "question"}} open</span></div>
-    <ol class="qlist">{{range .Questions}}<li>{{template "qtext" .}}{{template "qacts" .}}</li>{{end}}</ol></div>
+  {{else if eq .Kind "asked"}}{{with .Asked}}{{$q := index .Questions 0}}<div class="ib-main">
+    <div class="l1"><span class="q" title="{{$q.Text}}">{{$q.Text}}</span></div>
+    <div class="l2"><div class="meta clamp" data-key="iq-{{.SessionID}}"><a class="subj" href="{{if .TaskID}}/t/{{.TaskID}}{{else}}/p/{{.ProjectID}}{{end}}">{{if .TaskName}}{{.TaskName}}{{else}}master{{end}}</a>{{if .ProjectName}}<a href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}<span>its session ended with {{plural (len .Questions) "question"}} open</span>{{with $q.Recommendation}}<span class="rec" title="What the agent recommends">recommends: {{.}}</span>{{end}}</div>
+      {{with slice .Questions 1}}<details class="qmore" id="qa-{{$.Asked.SessionID}}"><summary>{{len .}} more question{{if ne (len .) 1}}s{{end}}</summary><ol>{{range .}}<li>{{template "qtext" .}}{{template "qacts" .}}</li>{{end}}</ol></details>{{end}}</div>
+  </div>
   <time title="asked {{$.Since}}">{{dur $.Since}}</time>
-  <span class="acts"></span>{{end}}
-  {{else if eq .Kind "pr"}}<div class="ib-main">{{template "prrow" .Row}}</div>
+  <span class="acts">{{template "qacts" $q}}</span>{{end}}
+  {{else if eq .Kind "pr"}}{{template "prrow" .Row}}
   <time title="{{.PR.Why}}">{{dur .Since}}</time>
-  {{else if eq .Kind "ready"}}{{with .Todo}}<div class="ib-main clamp" data-key="d{{.ID}}" title="{{.Handle}}">{{template "todosel" .}}{{template "todokind" .}}{{with .Gate}}<span class="gate ready">{{gateDone .}}</span>{{end}}{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{template "todobadges" .}}{{.Text}}</div>
+  {{else if eq .Kind "ready"}}{{with .Todo}}<span class="ib-sel">{{template "todosel" .}}</span><div class="ib-main" title="{{.Handle}}">
+    <div class="l1" title="{{.Text}}">{{.Text}}</div>
+    <div class="l2"><div class="meta clamp" data-key="d{{.ID}}">{{template "todokind" .}}{{with .Gate}}<span class="gate ready">{{gateDone .}}</span>{{end}}{{if .ProjectID}}<a href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{template "todobadges" .}}</div></div>
+  </div>
   <time title="ready since {{$.Since}}">{{dur $.Since}}</time>
   {{template "todoacts" .}}{{end}}
-  {{else if eq .Kind "tool"}}{{with .Tool}}<div class="ib-main clamp" data-key="tool-{{.ServerID}}-{{.Tool}}"><a class="tool t-{{.State}} t-needs" href="/tools" title="{{.Tip}}">{{.Tool}}{{if multi}}<span class="on">{{.ServerName}}</span>{{end}}</a> {{if eq .State "off"}}{{.Reason}}{{else}}failing{{with .FailingSince}} for {{dur .}}{{end}}: {{.LastError}}{{end}}{{with .Fix}} <span class="fix">Fix: {{.}}</span>{{end}}</div>
+  {{else if eq .Kind "tool"}}{{with .Tool}}<div class="ib-main">
+    <div class="l1"><a class="tool t-{{.State}} t-needs" href="/tools" title="{{.Tip}}">{{.Tool}}{{if multi}}<span class="on">{{.ServerName}}</span>{{end}}</a> <span title="{{.LastError}}">{{if eq .State "off"}}{{.Reason}}{{else}}failing{{with .FailingSince}} for {{dur .}}{{end}}: {{.LastError}}{{end}}</span></div>
+    {{with .Fix}}<div class="l2"><div class="meta clamp" data-key="tool-{{$.Tool.ServerID}}-{{$.Tool.Tool}}"><span class="fix">Fix: {{.}}</span></div></div>{{end}}
+  </div>
   <time>{{dur $.Since}}</time>
   <span class="acts"><a class="minibtn" href="/tools">details</a></span>{{end}}
-  {{else if eq .Kind "proposal"}}{{with .Prop}}<div class="ib-main clamp" data-key="ipr-{{.ID}}"><a class="subj" href="/?thread={{.ThreadID}}&amp;act={{.ID}}" data-thread="{{.ThreadID}}" data-act="{{.ID}}" hx-boost="false">{{.Title}}</a><span class="muted">new {{.Kind}}</span> {{with .Summary}}<span class="sum" title="{{.}}">{{.}}</span>{{end}}</div>
+  {{else if eq .Kind "proposal"}}{{with .Prop}}<div class="ib-main">
+    <div class="l1"><a class="subj" href="/?thread={{.ThreadID}}&amp;act={{.ID}}" data-thread="{{.ThreadID}}" data-act="{{.ID}}" hx-boost="false" title="{{.Title}}">{{.Title}}</a></div>
+    <div class="l2"><div class="meta clamp" data-key="ipr-{{.ID}}"><span>new {{.Kind}}</span>{{with .Summary}}<span class="sum" title="{{.}}">{{.}}</span>{{end}}</div></div>
+  </div>
   <time title="proposed {{$.Since}}">{{dur $.Since}}</time>
   <span class="acts"><a class="minibtn" href="/?thread={{.ThreadID}}&amp;act={{.ID}}" data-thread="{{.ThreadID}}" data-act="{{.ID}}" hx-boost="false" title="Open the conversation with this proposal expanded">Review</a></span>{{end}}
-  {{else if eq .Kind "decide"}}<details class="decisions ib-main" id="decisions-waiting">
-    <summary>{{template "selall" "todo"}}<span><b>{{len .Decide}} decision{{if ne (len .Decide) 1}}s{{end}} waiting for you</b> <span class="muted">· oldest {{ago .Oldest}}{{with .Today}}, {{.}} new today{{end}}</span></span></summary>
+  {{else if eq .Kind "decide"}}<span class="ib-sel">{{template "selall" "todo"}}</span><details class="decisions ib-main" id="decisions-waiting">
+    <summary><span class="l1">{{len .Decide}} decision{{if ne (len .Decide) 1}}s{{end}} waiting for you</span><span class="l2"><span class="meta"><span>oldest {{ago .Oldest}}</span>{{with .Today}}<span>{{.}} new today</span>{{end}}</span></span></summary>
     <ul class="rows">{{range .Decide}}{{template "todo" .}}{{end}}</ul>
   </details>
   <time title="newest {{.Since}}">{{dur .Since}}</time>{{end}}

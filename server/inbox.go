@@ -184,6 +184,52 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 	return out
 }
 
+// inboxGroup is one labelled part of the inbox, its rows in the inbox's order.
+type inboxGroup struct {
+	Key   string // the kind its rows share, or "question" for agents and ended sessions
+	Label string
+	Count int
+	Rows  []inboxItem
+}
+
+var inboxGroupOrder = []struct{ key, label string }{
+	{"tool", "Tools"}, {"question", "Questions"}, {"pr", "Pull requests"},
+	{"proposal", "Proposals"}, {"ready", "Follow-ups"}, {"decide", "Decisions"},
+}
+
+// inboxGroups splits the inbox by kind; olderPRs keeps the PR group when the
+// window leaves only older PRs, so the line that shows them has a place.
+func inboxGroups(items []inboxItem, olderPRs bool) []inboxGroup {
+	by := map[string]*inboxGroup{}
+	for _, it := range items {
+		key := it.Kind
+		if key == "agent" || key == "asked" {
+			key = "question"
+		}
+		g := by[key]
+		if g == nil {
+			g = &inboxGroup{Key: key}
+			by[key] = g
+		}
+		g.Rows = append(g.Rows, it)
+		g.Count++
+		if key == "decide" {
+			g.Count = len(it.Decide)
+		}
+	}
+	if olderPRs && by["pr"] == nil {
+		by["pr"] = &inboxGroup{Key: "pr"}
+	}
+	var out []inboxGroup
+	for _, o := range inboxGroupOrder {
+		if g := by[o.key]; g != nil {
+			g.Label = o.label
+			out = append(out, *g)
+		}
+	}
+	return out
+}
+
 // olderPRRows are the PRs of the inbox that the window leaves out, as rows
 // for the line that shows them.
 func (b *board) olderPRRows() []prRow {
