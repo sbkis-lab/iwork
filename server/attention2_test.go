@@ -562,3 +562,48 @@ func TestCatchUpReadsTheTurnsThatEndedUnread(t *testing.T) {
 		t.Errorf("a turn already read is not read again: %d runs", len(r.runs()))
 	}
 }
+
+// An answer typed in the session closes the question when it is sent, not
+// when the agent's reply ends its turn.
+func TestAnAnswerTypedInTheSessionClosesTheQuestionAtOnce(t *testing.T) {
+	ctx := context.Background()
+	old := promptSettle
+	promptSettle = 0
+	t.Cleanup(func() { promptSettle = old })
+	r := newAttnRig(t, true)
+	p := r.transcript(r.claudeDir, "a.jsonl", cUser("look into it", tsAt(1)), cAssistant(longReport, tsAt(2)))
+	r.task("feat-a", "s-a", "claude", p, "waiting")
+	q, _, err := r.store.AddQuestion(ctx, "s-a", "Should I write the refusal on this branch?", "yes", "classifier", tsAt(2)+"#a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.appendTo(p, cUser("agreed", tsAt(5)))
+	r.s.promptArrived(ctx, "s-a")
+	if open, _ := r.store.OpenQuestions(ctx, QuestionFilter{SessionID: "s-a"}); len(open) != 0 {
+		t.Fatalf("a short yes to the only open question closes it: %+v", open)
+	}
+	if len(r.runs()) != 0 {
+		t.Error("and needs no model to say so")
+	}
+	_ = q
+
+	// A longer reply, or several open questions, is read by the classifier,
+	// which only closes questions: the session's turn is not touched.
+	p2 := r.transcript(r.claudeDir, "b.jsonl", cUser("look into it", tsAt(1)), cAssistant(longReport, tsAt(2)))
+	r.task("feat-b", "s-b", "claude", p2, "working")
+	q1, _, _ := r.store.AddQuestion(ctx, "s-b", "Refund automatically or send it to staff?", "refund", "classifier", tsAt(2)+"#b")
+	q2, _, _ := r.store.AddQuestion(ctx, "s-b", "Staff action in this PR or a follow-up?", "follow-up", "classifier", tsAt(2)+"#b")
+	r.answer(fmt.Sprintf(`{"kind":"report","resolved":[{"id":%d,"by":"operator"}]}`, q1.ID))
+	r.appendTo(p2, cUser("refund it automatically; I have not decided the other one yet", tsAt(6)))
+	r.s.promptArrived(ctx, "s-b")
+	eventually(t, "the answer read", func() bool {
+		open, _ := r.store.OpenQuestions(ctx, QuestionFilter{SessionID: "s-b"})
+		return len(open) == 1 && open[0].ID == q2.ID
+	})
+	if row, _ := r.store.attentionRow(ctx, "s-b", layerTurn); row != nil {
+		t.Errorf("reading an answer leaves the working turn alone: %+v", row)
+	}
+	if in := r.stdin(); !strings.Contains(in, "refund it automatically") || !strings.Contains(in, "has not replied yet") {
+		t.Errorf("the classifier is given the operator's message and told the agent has not replied:\n%s", in)
+	}
+}

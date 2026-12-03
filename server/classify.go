@@ -53,9 +53,17 @@ type classifyJob struct {
 	operator string
 	message  string
 	open     []QuestionItem
+	// answersOnly reads only whether the operator's new message answered the
+	// open questions, before the agent has replied.
+	answersOnly bool
 }
 
-func (j classifyJob) key() string { return j.sessionID + "\x00" + j.turnKey }
+func (j classifyJob) key() string {
+	if j.answersOnly {
+		return j.sessionID + "\x00answers\x00" + shortHash(j.operator)
+	}
+	return j.sessionID + "\x00" + j.turnKey
+}
 
 type classifier struct {
 	s    *Server
@@ -156,6 +164,21 @@ func (c *classifier) classify(ctx context.Context, j classifyJob) {
 func (c *classifier) apply(ctx context.Context, j classifyJob, cl Classification, run *ToolRun) {
 	store := c.s.store
 	ctx = context.WithoutCancel(ctx)
+	if j.answersOnly {
+		var closed []int64
+		for _, id := range cl.Resolved {
+			for _, q := range j.open {
+				if q.ID == id {
+					closed = append(closed, id)
+				}
+			}
+		}
+		run.Op = "read an answer"
+		if len(closed) > 0 {
+			_, run.Err = store.CloseQuestions(ctx, QuestionFilter{SessionID: j.sessionID}, closed, questionAnswered, byInSession, "")
+		}
+		return
+	}
 	row := cl.row(j.sessionID, j.turnKey)
 	current, err := store.UpdateTurnAttention(ctx, row)
 	if err != nil {
@@ -476,6 +499,66 @@ func (s *Server) catchUpTurns(ctx context.Context) {
 	}
 }
 
+// promptArrived reads the operator's new message to a session with open
+// questions as soon as it is sent, so an answer typed in the session closes
+// the question then, not when the agent's reply ends its turn.
+func (s *Server) promptArrived(ctx context.Context, id string) {
+	open, _ := s.store.OpenQuestions(ctx, QuestionFilter{SessionID: id})
+	if len(open) == 0 || !s.store.ClassifySettings(ctx).Enabled || !s.classifier.on() {
+		return
+	}
+	// A question belongs to the agent message that asked it (the turn key
+	// starts with its time); it may be recorded seconds later, by when the
+	// operator could already have answered.
+	newest := ""
+	for _, q := range open {
+		at, _, ok := strings.Cut(q.TurnKey, "#")
+		if !ok || at == "" {
+			at = q.CreatedAt
+		}
+		newest = max(newest, at)
+	}
+	agent, path, err := s.store.sessionFile(ctx, id)
+	if err != nil || path == "" {
+		return
+	}
+	var said []string
+	for try := 0; try < 8 && len(said) == 0; try++ {
+		if try > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(promptSettle):
+			}
+		}
+		for _, p := range s.harness(agent).Turn(path).Prompts {
+			if p.At > newest {
+				said = append(said, p.Text)
+			}
+		}
+	}
+	if len(said) == 0 {
+		return
+	}
+	last := strings.ToLower(strings.Trim(strings.TrimSpace(said[len(said)-1]), ".!"))
+	if len(open) == 1 && len(said) == 1 && shortAnswers[last] {
+		_, _ = s.store.CloseQuestions(ctx, QuestionFilter{SessionID: id}, []int64{open[0].ID}, questionAnswered, byInSession, said[0])
+		return
+	}
+	s.classifier.submit(classifyJob{sessionID: id, answersOnly: true, open: open,
+		operator: promptTags.Replace(headAndTail(strings.Join(said, "\n---\n"), classifyPrompt)),
+		message:  "(The agent has not replied yet: judge only whether the operator's messages answer the open questions.)"})
+}
+
+// A reply this short to the only open question is its answer.
+var shortAnswers = map[string]bool{"yes": true, "y": true, "yep": true, "yeah": true, "no": true, "ok": true, "okay": true, "sure": true,
+	"agreed": true, "agree": true, "go ahead": true, "do it": true, "go": true, "approved": true, "lgtm": true, "sounds good": true,
+	"please do": true, "yes please": true, "go for it": true, "ship it": true, "correct": true, "right": true, "both": true}
+
+// promptSettle is how long promptArrived waits for the operator's message to
+// reach the transcript.
+var promptSettle = 300 * time.Millisecond
+
 // saidItself is whether the agent's own signal decides the session whatever
 // its last message says, so reading the message would be wasted: it waits on
 // something no pull request ends, or asked the operator this turn.
@@ -504,6 +587,7 @@ func (s *Server) sessionStateChanged(ctx context.Context, id, state string) {
 	switch state {
 	case "working":
 		_ = s.store.ClearAttention(ctx, id)
+		go s.promptArrived(s.streams, id)
 		if !s.store.ClassifySettings(ctx).Enabled || !s.classifier.on() {
 			_, _ = s.store.CloseQuestions(ctx, QuestionFilter{SessionID: id}, nil, questionAnswered, byAssumed, "")
 		}
