@@ -89,7 +89,7 @@
     </details>
     {{end}}
     <details id="record"><summary>Record a decision, note or todo</summary>
-      <form method="post" action="/p/{{$p.ID}}/capture" class="capture">
+      <form method="post" action="/p/{{$p.ID}}/capture" hx-post="/p/{{$p.ID}}/capture" hx-swap="none" data-reset class="capture">
         <textarea name="text" rows="2" required placeholder="What you settled, shipped or noticed" aria-label="Text"></textarea>
         <div class="inline"><select name="kind" aria-label="Kind"><option value="decision">decision</option><option value="note">note</option><option value="shipped">shipped</option><option value="todo">todo</option></select>
           <span class="todo-only">{{template "kindselect" "todo_kind"}}<input name="after" class="after" placeholder="after (optional)" aria-label="After" title="Hold it back until: api#12 merges, api#12 deploys, a date (2026-12-24), or anything you will confirm by hand"></span>

@@ -14,14 +14,7 @@
 <table class="grid todos">
   <colgroup><col class="w-when"><col class="w-handle"><col class="w-proj"><col class="w-task"><col><col class="w-acts"></colgroup>
   <thead><tr><th>Raised</th><th>Handle</th><th>Project</th><th>Task</th><th>{{template "selall" "todo"}}Todo</th><th></th></tr></thead>
-  <tbody>{{range .Todos}}<tr class="s-{{.Status}}{{template "gatecls" .}}">
-    <td class="muted" title="{{.CreatedAt}}">{{ago .CreatedAt}}</td>
-    <td class="muted"><code>{{.Handle}}</code></td>
-    <td>{{if .ProjectID}}<a href="/p/{{.ProjectID}}" title="{{.ProjectName}}">{{.ProjectName}}</a>{{end}}</td>
-    <td>{{if .TaskID}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{else}}<span class="muted">project</span>{{end}}</td>
-    <td class="wrap"><div class="clamp" data-key="d{{.ID}}">{{template "todosel" .}}{{template "todokind" .}}{{template "todogate" .}}{{.Text}}</div>{{if or .Supersedes .ClosedAt (and multi .ServerName)}}<div class="muted small">{{if .Supersedes}}supersedes <code>{{.Supersedes}}</code> {{end}}{{if .ClosedAt}}closed {{ago .ClosedAt}}{{with .ClosedBy}} by {{.}}{{end}} {{end}}{{if multi}}{{.ServerName}}{{end}}</div>{{end}}</td>
-    <td>{{template "todoacts" .}}</td>
-  </tr>{{end}}</tbody>
+  <tbody>{{range .Todos}}{{template "todorow" .}}{{end}}</tbody>
 </table>
 {{else}}<p class="quiet-line">Nothing matches.</p>{{end}}
 </section>

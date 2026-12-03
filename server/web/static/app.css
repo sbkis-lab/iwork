@@ -273,6 +273,11 @@ form.queue-add input[name=text] { flex: 1; min-width: 160px; }
 .tool.t-failing .age, .tool.t-needs .age { color: inherit; }
 a.tool:hover { text-decoration: none; filter: brightness(1.06); }
 .flash { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin: 10px 20px 0; padding: 6px 12px; background: var(--wait-soft); color: var(--wait); border: 1px solid var(--wait); border-radius: 6px; }
+.flash.inl { grid-column: 1 / -1; flex-basis: 100%; margin: 4px 0 0; padding: 3px 8px; font-size: 12px; }
+.row.pending, tr.pending { opacity: .6; }
+.row.pending .acts, tr.pending .acts { pointer-events: none; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 140ms; }
+@media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none; } }
 .err { color: var(--danger); }
 .fix { color: var(--text); font-weight: 600; }
 

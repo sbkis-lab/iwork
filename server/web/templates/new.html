@@ -9,7 +9,7 @@
 {{with .AssignError}}<p class="error">Todos not assigned: {{.}}</p>{{end}}
 {{if .Output}}<pre class="text">{{.Output}}</pre>{{end}}
 {{with .Action}}<p class="note">Proposed by the assistant; its conversation is under History in the Ask drawer.</p>{{end}}
-<form method="post" action="/new" class="stack">
+<form method="post" action="/new" hx-post="/new" hx-push-url="true" hx-headers='{"X-Iwork-Nav":"1"}' class="stack">
   {{with .Action}}<input type="hidden" name="action" value="{{.ID}}">{{end}}
   <label>Project
     <select name="project"><option value="">none</option>{{range .Projects}}<option{{if eq2 .Name $.Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select>

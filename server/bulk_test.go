@@ -136,10 +136,11 @@ func TestPanelBulkRoutes(t *testing.T) {
 	}
 
 	fetch := func(path string, form url.Values) (int, string) {
-		return c.do("POST", path, form, map[string]string{"X-Iwork-Fetch": "1"})
+		r := hxDo(t, c, "POST", path, form, hx)
+		return r.code, r.body + r.h.Get("HX-Trigger")
 	}
 	code, out := fetch("/todos/bulk", url.Values{"todo": {id(x.ID), id(y.ID), "999999"}, "action": {"kind"}, "kind": {"fix"}})
-	if code != 200 || !strings.Contains(out, `"applied": 2`) || !strings.Contains(out, "it no longer exists") {
+	if code != 204 || !strings.Contains(out, `"iwork:bulk"`) || !strings.Contains(out, "it no longer exists") {
 		t.Fatalf("as the script asks: %d %s", code, out)
 	}
 	if code, out = fetch("/todos/bulk", url.Values{"todo": {id(x.ID)}, "action": {"gate"}, "after": {"nowhere#5 merges"}}); code != 400 || !strings.Contains(out, "cannot tell whose repo") {
@@ -152,12 +153,15 @@ func TestPanelBulkRoutes(t *testing.T) {
 	if code, out = fetch("/log/bulk", url.Values{"entry": {id(e.ID)}}); code != 400 || !strings.Contains(out, "say why") {
 		t.Fatalf("revoke needs a reason: %d %s", code, out)
 	}
-	if code, out = fetch("/log/bulk", url.Values{"entry": {id(e.ID)}, "reason": {"changed course"}}); code != 200 || !strings.Contains(out, `"summary": "1 revoked"`) {
+	if code, out = fetch("/log/bulk", url.Values{"entry": {id(e.ID)}, "reason": {"changed course"}}); code != 204 || !strings.Contains(out, "1 revoked") {
 		t.Fatalf("revoke: %d %s", code, out)
 	}
 
-	if code, out := fetch("/todos/"+id(y.ID)+"/queue", nil); code != 204 || out != "" {
-		t.Fatalf("a row action made by the script is no page to land on: %d %q", code, out)
+	if code, out := fetch("/todos/"+id(y.ID)+"/queue", nil); code != 409 || !strings.Contains(out, "waits") {
+		t.Fatalf("a row action the script made is refused with its message: %d %q", code, out)
+	}
+	if code, out := fetch("/todos/"+id(x.ID)+"/unqueue", nil); code != 204 || !strings.Contains(out, "iwork:changed") {
+		t.Fatalf("one the page cannot draw is left to its refresh: %d %q", code, out)
 	}
 	if code, out := fetch("/todos/"+id(x.ID)+"/nope", nil); code != 400 || strings.Contains(out, "<html") {
 		t.Fatalf("and an error is its message: %d %q", code, out)

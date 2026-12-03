@@ -7,7 +7,7 @@
     <p class="muted small"><span class="badge kind-{{$d.Kind}}">{{$d.Kind}}</span> {{bytes $d.Size}}{{if $d.UpdatedAt}} · updated {{ago $d.UpdatedAt}}{{end}}{{with $d.ServerName}} on {{.}}{{end}}{{if .Revisions}} · {{len .Revisions}} earlier version{{if ne (len .Revisions) 1}}s{{end}}{{end}}</p>
   </div>
   <div class="head-meta">
-    {{if $d.ID}}<a href="{{.Raw}}">raw</a>{{end}}
+    {{if $d.ID}}<a href="{{.Raw}}" hx-boost="false">raw</a>{{end}}
     {{if and $d.ID (ne $d.Kind "archive") (ne .Kind "binary") (ne .Kind "image")}}<a class="button" href="/doc?id={{$d.ID}}&edit=1">Edit</a>{{end}}
   </div>
 </div>
@@ -18,6 +18,6 @@
 {{else if eq .Kind "text"}}<pre class="text">{{.Body}}</pre>
 {{else if eq .Kind "image"}}<img src="{{.Raw}}" alt="{{$d.Path}}">
 {{else if eq .Kind "html"}}<iframe class="html" sandbox="allow-scripts" src="{{.Raw}}"></iframe>
-{{else}}<p>Binary file ({{$d.Mime}}). <a href="{{.Raw}}">Download</a>.</p>{{end}}
+{{else}}<p>Binary file ({{$d.Mime}}). <a href="{{.Raw}}" hx-boost="false">Download</a>.</p>{{end}}
 </article>
 {{end}}
