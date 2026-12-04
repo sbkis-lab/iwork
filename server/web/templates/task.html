@@ -50,7 +50,7 @@
       {{template "subagents" $i.Subagents}}</li>{{else}}<li class="muted">No live session.</li>{{end}}</ul>
   </section>
   <section class="panel" id="repos">
-    <div class="head"><h2>Repositories <span class="count">{{len .Repos}}</span></h2></div>
+    <div class="head"><h2>Repositories <span class="count">{{len .Repos}}</span></h2>{{if .CanAddRepos}}<details class="pop add-repo"><summary class="minibtn" title="Add repositories to this task, as iwork add-repo does">+ Add</summary><div class="pop-body" hx-get="/t/{{.T.ID}}/repos/add" hx-trigger="toggle once from:closest details" hx-swap="innerHTML"><p class="quiet-line">Loading the repositories…</p></div></details>{{end}}</div>
     <ul class="repos">{{range .Repos}}<li><div class="repo-line"><strong>{{.Repo}}</strong>{{if not (or .Branches .PRs)}} <span class="muted small">no PR yet</span>{{end}}</div>
       {{range .Branches}}<div class="branch-line{{if not .Current}} past{{end}}"><code title="{{.Name}}{{if not .Current}} (no longer checked out){{end}}">{{.Name}}</code>{{if and .Current (not .PRs)}} <span class="muted small">no PR yet</span>{{end}}</div>
       {{with .PRs}}<ul class="prs">{{range .}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul>{{end}}{{end}}
@@ -75,3 +75,11 @@
 </aside>
 </div>
 {{end}}
+
+{{define "addrepos"}}<form method="post" action="/t/{{.T.ID}}/repos" hx-post="/t/{{.T.ID}}/repos" hx-swap="none" class="add-repos">
+  <p class="small muted">Worktrees on the task's branch, and the live session told about them (iwork add-repo).</p>
+  {{if or .Groups .Opts}}<input type="search" placeholder="Filter" data-filter="add-repo-choices" autocomplete="off">
+  <div id="add-repo-choices" class="choice-grid">{{range .Groups}}<label class="choice"><input type="checkbox" name="repo" value="@{{.Name}}"> <span>@{{.Name}}</span></label>{{end}}{{range .Opts}}<label class="choice"><input type="checkbox" name="repo" value="{{.}}"> {{.}}</label>{{end}}</div>{{end}}
+  <label class="small">Not listed? <input name="repos" placeholder="repo or @group, by name"></label>
+  <div><button class="mini">Add to {{.T.Name}}</button></div>
+</form>{{end}}

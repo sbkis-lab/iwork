@@ -582,6 +582,8 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("POST /log/{id}/{action}", s.uiLogAction)
 	m.HandleFunc("POST /queue", s.uiQueueAdd)
 	m.HandleFunc("GET /t/{ref}", s.uiTask)
+	m.HandleFunc("GET /t/{ref}/repos/add", s.uiAddReposForm)
+	m.HandleFunc("POST /t/{ref}/repos", s.uiAddRepos)
 	m.HandleFunc("GET /s/{id}/tail", s.uiTile)
 	m.HandleFunc("GET /s/{id}", s.uiSession)
 	m.HandleFunc("GET /doc", s.uiDoc)
@@ -1677,7 +1679,8 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "task", pageData{
 		"TemplateName": tmplName, "RoleName": roleName,
 		"Title": t.Name, "Project": t.ProjectID, "T": t, "Here": "/t/" + t.ID, "board": b, "Next": nextFrom(b, "/t/"+t.ID),
-		"Siblings": strip, "SibMore": more, "AllSiblings": siblings, "Events": events, "Repos": repos, "OtherPRs": otherPRs, "Log": entries, "Todos": todos, "InProgress": inProgress, "TodoCount": len(todos) + len(inProgress), "Docs": docs,
+		"CanAddRepos": s.config.AllowSpawn && s.config.IworkBin != "" && s.store.TaskHere(ctx, t.ID),
+		"Siblings":    strip, "SibMore": more, "AllSiblings": siblings, "Events": events, "Repos": repos, "OtherPRs": otherPRs, "Log": entries, "Todos": todos, "InProgress": inProgress, "TodoCount": len(todos) + len(inProgress), "Docs": docs,
 		"Sessions": sessions, "Tiles": tiles, "Agents": agents, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body),
 		"MemorySlug": slug, "MemoryFiles": files, "Asked": asked, "AskedForms": s.answerForms(ctx, asked, waiting, false), "Sent": sent, "Assumed": s.store.QuestionsAssumed(ctx, t.ID),
 	})

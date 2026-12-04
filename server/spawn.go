@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
@@ -236,6 +238,123 @@ func (r SpawnRequest) command() string {
 		parts = append(parts, "-p", r.Project)
 	}
 	return strings.Join(parts, " ")
+}
+
+// TaskHere is whether the task has a folder on this server's machine, where
+// the iwork the server runs can change it.
+func (s *Store) TaskHere(ctx context.Context, taskID string) bool {
+	var n int
+	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM task_locations WHERE task_id = ? AND server_id = ? AND removed_at IS NULL`, taskID, s.Self).Scan(&n)
+	return n > 0
+}
+
+// AddRepos adds repositories to a task as 'iwork add-repo <task> -r ...' does
+// from a terminal: worktrees on the task's branch, and a live session told of
+// them. Only for a task on this machine, and only where the panel may start work.
+func (s *Server) AddRepos(ctx context.Context, t Task, repos []string) (string, error) {
+	if !s.config.AllowSpawn || s.config.IworkBin == "" {
+		return "", errors.New("changing tasks from the panel is off on this server (iworkd serve --allow-spawn --iwork <path>)")
+	}
+	if len(repos) == 0 {
+		return "", errors.New("name at least one repo")
+	}
+	for _, repo := range repos {
+		if !repoRe.MatchString(repo) {
+			return "", errors.New("invalid repo name: " + repo)
+		}
+	}
+	if !s.store.TaskHere(ctx, t.ID) {
+		return "", errors.New("the task's folder is on another machine; run iwork add-repo " + t.Name + " -r ... there")
+	}
+	args := append([]string{"add-repo", t.Name, "-r"}, repos...)
+	// Not the request's context: closing the tab must not stop iwork halfway
+	// through making worktrees.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, s.config.IworkBin, args...)
+	cmd.Env = append(os.Environ(), "IWORK_ASSUME_YES=1")
+	cmd.WaitDelay = 5 * time.Second
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
+	run := ToolRun{Tool: "iwork", Op: "add repos to " + t.Name, Started: start}
+	if err != nil {
+		run.Err = fmt.Errorf("%v: %s", err, lastLine(string(out)))
+	}
+	_ = s.store.RecordToolRun(ctx, run)
+	return string(out), err
+}
+
+// uiAddReposForm is the picker the task page's + opens: the repositories and
+// groups iwork knows on this machine, less those the task has.
+func (s *Server) uiAddReposForm(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	t, err := s.store.ResolveTask(ctx, r.PathValue("ref"))
+	if err != nil {
+		http.Error(w, "No such task.", http.StatusNotFound)
+		return
+	}
+	have := map[string]bool{}
+	for _, repo := range t.Repos {
+		have[strings.ToLower(repo.Repo)] = true
+	}
+	var opts []string
+	for _, repo := range s.repoChoices(ctx) {
+		if !have[strings.ToLower(repo)] {
+			opts = append(opts, repo)
+		}
+	}
+	groups, _ := s.store.RepoGroups(ctx)
+	var b bytes.Buffer
+	if err := pages["task"].ExecuteTemplate(&b, "addrepos", pageData{"T": t, "Opts": opts, "Groups": groups}); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(b.Bytes())
+}
+
+// uiAddRepos adds the repositories ticked (or typed) on a task's page.
+func (s *Server) uiAddRepos(w http.ResponseWriter, r *http.Request) {
+	if actor(Scope{SessionID: strings.TrimSpace(r.Header.Get("X-Iwork-Session"))}) == "agent" {
+		http.Error(w, "Only the operator adds repositories from the panel; an agent runs iwork add-repo.", http.StatusForbidden)
+		return
+	}
+	ctx := r.Context()
+	t, err := s.store.ResolveTask(ctx, r.PathValue("ref"))
+	if err != nil {
+		refuse(w, r, http.StatusNotFound, "No such task.", "/")
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		refuse(w, r, http.StatusBadRequest, "Could not read the form.", "/t/"+t.ID)
+		return
+	}
+	seen := map[string]bool{}
+	var repos []string
+	for _, v := range append(append([]string{}, r.PostForm["repo"]...), strings.Fields(strings.Join(r.PostForm["repos"], " "))...) {
+		if v = strings.TrimSpace(v); v != "" && !seen[v] {
+			seen[v] = true
+			repos = append(repos, v)
+		}
+	}
+	if len(repos) == 0 {
+		refuse(w, r, http.StatusBadRequest, "Tick or type a repository first.", "/t/"+t.ID)
+		return
+	}
+	out, err := s.AddRepos(ctx, t, repos)
+	if err != nil {
+		msg := err.Error()
+		if l := lastLine(out); l != "" {
+			msg += ": " + l
+		}
+		refuse(w, r, http.StatusConflict, msg, "/t/"+t.ID)
+		return
+	}
+	flash(w, r, "Added "+strings.Join(repos, ", ")+" to "+t.Name+".")
+	back(w, r, "/t/"+t.ID)
 }
 
 func lastLine(s string) string {

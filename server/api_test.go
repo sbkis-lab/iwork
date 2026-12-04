@@ -569,3 +569,50 @@ func readFile(t *testing.T, path string) string {
 	}
 	return string(b)
 }
+
+// The task page's + adds repositories the way iwork add-repo does, for a task
+// on this machine, from the operator only.
+func TestAddingRepositoriesToATaskFromThePanel(t *testing.T) {
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "iwork")
+	args := filepath.Join(dir, "args")
+	script := "#!/bin/sh\nif [ \"$1\" = --complete-repos ]; then printf 'api\\nweb\\nshared-lib\\n'; exit 0; fi\nprintf '%s\\n' \"$@\" > " + args + "\necho added\n"
+	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, c := newTestServer(t, ServeConfig{IworkBin: stub, AllowSpawn: true})
+	ctx := context.Background()
+	here, err := s.CreateTask(ctx, NewTask{Name: "feat-here", Branch: "feat/here", Path: filepath.Join(dir, "feat-here"), Repos: []TaskRepo{{Repo: "api", Branch: "feat/here"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, page := c.do("GET", "/t/"+here.ID, nil, nil); !strings.Contains(page, "/t/"+here.ID+"/repos/add") {
+		t.Fatalf("a task on this machine offers + Add:\n%s", page)
+	}
+	if _, form := c.do("GET", "/t/"+here.ID+"/repos/add", nil, nil); !strings.Contains(form, `value="web"`) || !strings.Contains(form, `value="shared-lib"`) || strings.Contains(form, `value="api"`) {
+		t.Fatalf("the picker offers the repositories the task does not have:\n%s", form)
+	}
+	rr := hxDo(t, c, "POST", "/t/"+here.ID+"/repos", url.Values{"repo": {"web"}, "repos": {"shared-lib web"}}, hx)
+	if rr.code != 200 && rr.code != 204 {
+		t.Fatalf("%d %s", rr.code, rr.body)
+	}
+	if got, _ := os.ReadFile(args); string(got) != "add-repo\nfeat-here\n-r\nweb\nshared-lib\n" {
+		t.Fatalf("iwork add-repo with each repository once: %q", got)
+	}
+
+	elsewhere, _ := s.CreateTask(ctx, NewTask{Name: "feat-there", Branch: "feat/there"})
+	if _, page := c.do("GET", "/t/"+elsewhere.ID, nil, nil); strings.Contains(page, "/repos/add") {
+		t.Error("a task with no folder on this machine offers no + Add")
+	}
+	if rr = hxDo(t, c, "POST", "/t/"+elsewhere.ID+"/repos", url.Values{"repo": {"web"}}, hx); rr.code != 409 || !strings.Contains(rr.body, "another machine") {
+		t.Errorf("refused for a task elsewhere: %d %s", rr.code, rr.body)
+	}
+	if rr = hxDo(t, c, "POST", "/t/"+here.ID+"/repos", url.Values{"repos": {"bad;name"}}, hx); rr.code != 409 || !strings.Contains(rr.body, "invalid repo name") {
+		t.Errorf("a malformed name is refused: %d %s", rr.code, rr.body)
+	}
+	agent := c
+	agent.session = "s-agent"
+	if code, _ := agent.do("POST", "/t/"+here.ID+"/repos", url.Values{"repo": {"web"}}, hx); code != 403 {
+		t.Errorf("not for an agent: %d", code)
+	}
+}
