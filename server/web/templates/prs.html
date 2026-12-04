@@ -9,17 +9,17 @@
   {{if .Reviews.Rows}}{{template "prlist" .Reviews}}{{else}}<p class="quiet-line">No review is waiting for you{{if .Reviews.Older}} in {{.Window}}{{end}}.</p>{{template "prolder" .Reviews}}{{end}}
 </section>
 
+{{if or .Reviewed.Rows .Reviewed.Older}}<section class="prsec" id="reviewed">
+  <div class="head"><h2>Reviewed by you <span class="count">{{len .Reviewed.Rows}}</span></h2><span class="muted small">open, no longer asking you; your latest review</span></div>
+  {{template "prlist" .Reviewed}}
+</section>{{end}}
+
 <section class="prsec" id="open">
   <div class="head"><h2>Your open PRs <span class="count">{{.Yours.Shown}}{{with .Yours.Need}} · {{.}} need you{{end}}</span></h2><span class="head-meta"><span class="muted small">those needing you first, then by latest activity</span>
     <span class="seg" id="pr-group" role="group" aria-label="Group by" data-explicit="{{if .GroupExplicit}}1{{end}}"><span class="muted small">Group by</span><a href="{{.NoneURL}}" hx-replace-url="true" data-group="none"{{if not .Grouped}} class="on" aria-current="true"{{end}}>none</a><a href="{{.ProjectURL}}" hx-replace-url="true" data-group="project"{{if .Grouped}} class="on" aria-current="true"{{end}}>project</a></span></span></div>
   {{if .Yours.Groups}}{{template "prgroups" .Yours.Groups}}{{else}}<p class="quiet-line">No open PR of yours{{if .Yours.Older}} in {{.Window}}{{end}}.</p>{{end}}
   {{with .Yours.Older}}<details class="older" id="older-open"><summary class="quiet-line">{{$.Yours.OlderCount}} older · show</summary>{{template "prgroups" .}}</details>{{end}}
 </section>
-
-{{if or .Reviewed.Rows .Reviewed.Older}}<section class="prsec" id="reviewed">
-  <div class="head"><h2>Reviewed by you <span class="count">{{len .Reviewed.Rows}}</span></h2><span class="muted small">open, no longer asking you; your latest review</span></div>
-  {{template "prlist" .Reviewed}}
-</section>{{end}}
 
 <section class="prsec" id="merged">
   <div class="head"><h2>Recently merged by others <span class="count">{{len .Merged.Rows}}</span></h2><span class="muted small">merged in {{.Window}} (at most the last 30 days) in the repos you work in; newest first</span></div>

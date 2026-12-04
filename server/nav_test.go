@@ -372,7 +372,7 @@ func TestReviewsWaitingShowOnNowThePRsPageAndThroughTheAPI(t *testing.T) {
 	}
 
 	_, page := c.do("GET", "/prs", nil, nil)
-	if !inOrder(page, "Waiting for your review", "api#2", "api#1", "Your open PRs", "api#3", "Reviewed by you", "api#4", "you: approved") {
+	if !inOrder(page, "Waiting for your review", "api#2", "api#1", "Reviewed by you", "api#4", "you: approved", "Your open PRs", "api#3") {
 		t.Errorf("the PRs page, newest first:\n%s", page)
 	}
 	if !strings.Contains(page, `<time class="pr-time" title="last activity on GitHub: `) || !strings.Contains(page, ">30h</time>") {

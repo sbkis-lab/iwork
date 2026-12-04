@@ -26,7 +26,7 @@
     {{with .Assumed}}<details class="qmore" id="assumed"><summary>{{len .}} probably answered by your next prompt</summary><ul class="qlist">{{range .}}<li>{{template "qtext" .}} <span class="muted small">{{ago .ResolvedAt}}</span></li>{{end}}</ul></details>{{end}}
   </section>{{end}}
   {{if .Tiles}}<div class="tiles solo">{{range .Tiles}}{{template "tile" .}}{{end}}</div>{{end}}
-  {{with .Reviews}}<section class="panel" id="reviews"><div class="head"><h2>PR reviews <span class="count">{{len .}}</span></h2><a class="small" href="/reviews">all</a></div>{{template "reviewtable" .}}</section>{{end}}
+  {{with .ReviewGroups}}<section class="panel" id="reviews"><div class="head"><h2>PR reviews <span class="count">{{len $.Reviews}}</span></h2><a class="small" href="/reviews">all</a></div>{{template "reviewtable" .}}</section>{{end}}
   {{if .Brief}}<details class="panel prose" id="brief"{{if not .Tiles}} open{{end}}><summary><h2>Brief</h2></summary>{{md .Brief}}</details>{{end}}
   <div class="split">
     <section class="panel">

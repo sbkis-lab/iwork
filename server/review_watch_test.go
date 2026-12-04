@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -236,6 +237,14 @@ func TestAFailedTriageIsTriedAgainOnceThenWaits(t *testing.T) {
 	_ = r.s.triage(ctx, id)
 	if rv := r.only(); rv.State != "failed" || rv.Attempts != 2 {
 		t.Fatalf("second failure waits for the operator: %+v", rv)
+	}
+	if code, _ := r.c.do("POST", "/reviews/watch", url.Values{"on": {"off"}}, nil); code != 200 && code != 303 || r.store.ReviewSettings(ctx).On {
+		t.Fatalf("the switch turns it off: %d", code)
+	}
+	r.gh.queries = nil
+	r.s.reviewRound(ctx)
+	if len(r.gh.queries) != 0 {
+		t.Error("off, nothing is polled")
 	}
 	if n := r.store.ActiveReviews(ctx); n != 1 {
 		t.Errorf("a failed review counts in the sidebar: %d", n)

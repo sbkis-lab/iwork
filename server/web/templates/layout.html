@@ -225,22 +225,25 @@
 
 {{define "tilepoll"}}{{template "tilebody" .Items}}<div id="info-{{.ID}}" hx-swap-oob="innerHTML">{{template "infoinner" .Info}}</div>{{end}}
 
+{{/* One pull request's rounds of review under its name, newest first; the PR with the newest round leads. */}}
 {{define "reviewtable"}}{{if .}}<table class="grid reviews">
-  <colgroup><col class="w-rv-pr"><col class="w-rv-cm"><col class="w-rv-pipe"><col></colgroup>
-  <thead><tr><th>Pull request</th><th>Comments</th><th>Pipeline</th><th>Triage</th></tr></thead>
-  <tbody>{{range .}}<tr class="rv-{{.State}}">
-    <td class="wrap">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer" class="prref">{{repoShort .Repo}}#{{.Number}}</a>{{else}}<span class="prref">{{repoShort .Repo}}#{{.Number}}</span>{{end}}{{with .HeadOID}} <code class="muted">{{short7 .}}</code>{{end}}{{with .Title}}<div class="rv-title" title="{{.}}">{{.}}</div>{{end}}
-      <div class="muted small"><a href="/t/{{.TaskID}}">{{.TaskName}}</a> · <span title="{{.CreatedAt}}">{{ago .CreatedAt}}</span></div></td>
+  <colgroup><col class="w-rv-round"><col class="w-rv-cm"><col class="w-rv-pipe"><col></colgroup>
+  <thead><tr><th>Round</th><th>Comments</th><th>Pipeline</th><th>Triage</th></tr></thead>
+  {{range .}}<tbody class="rv-group">
+  <tr class="rv-head"><td colspan="4">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer" class="prref">{{repoShort .Repo}}#{{.Number}}</a>{{else}}<span class="prref">{{repoShort .Repo}}#{{.Number}}</span>{{end}}{{with .Title}} <span class="rv-title" title="{{.}}">{{.}}</span>{{end}}
+    <span class="muted small">· <a href="/t/{{.TaskID}}">{{.TaskName}}</a> · {{plural (len .Rounds) "round"}}{{if .Cost}} · ${{printf "%.2f" .Cost}}{{end}}</span></td></tr>
+  {{range .Rounds}}<tr class="rv-{{.State}}">
+    <td class="wrap"><b>#{{.Round}}</b>{{with .HeadOID}} <code class="muted">{{short7 .}}</code>{{end}}<div class="muted small" title="{{.CreatedAt}}">{{ago .CreatedAt}}</div></td>
     <td class="wrap"><details class="rv-comments"><summary>{{.Count}} from {{join .Authors ", "}}</summary>
       <ul>{{range .Comments}}<li><div class="muted small">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Head}}</a>{{else}}{{.Head}}{{end}}</div><div class="rv-body">{{.Body}}</div></li>{{end}}</ul></details></td>
     <td class="wrap"><ol class="pipe">{{range .Steps}}<li class="ps-{{.Class}}"{{with .Tip}} title="{{.}}"{{end}}>{{.Name}}</li>{{end}}</ol>
       <div class="muted small" title="{{.Since}}">{{if eq .State "collecting"}}last comment {{ago .Since}}{{else if eq .State "triaging"}}for {{dur .Since}}{{else}}{{ago .Since}}{{end}}{{if .Note}} · <span class="{{if eq .State "failed"}}err{{end}}">{{.Note}}</span>{{end}}</div></td>
-    <td class="wrap">{{if .DocPath}}<a href="/doc?task={{.TaskID}}&amp;path={{query .DocPath}}">{{.Fix}} fix · {{.Decline}} decline · {{.Escalate}} for you</a>{{with .Summary}}<div class="small">{{.}}</div>{{end}}{{end}}
+    <td class="wrap">{{if .DocPath}}<a href="/doc?task={{.TaskID}}&amp;path={{query .DocPath}}">{{.Fix}} fix · {{.Decline}} decline · {{.Escalate}} for you{{with .Quiet}} · {{.}} nothing to do{{end}}</a>{{with .Summary}}<div class="small">{{.}}</div>{{end}}{{end}}
       {{if .Model}}<div class="muted small">{{modelLabel .Model .Model}}{{with .Effort}} · {{.}}{{end}}{{with .Seconds}} · {{.}}{{end}}{{if .CostUSD}} · ${{printf "%.2f" .CostUSD}}{{end}}</div>{{end}}
       <div class="rv-acts">{{if or (eq .State "collecting") (eq .State "failed") (eq .State "dropped")}}<form method="post" action="/reviews/{{.ID}}/triage" hx-post="/reviews/{{.ID}}/triage" hx-swap="none"><button class="mini">{{if eq .State "collecting"}}Triage now{{else}}Triage again{{end}}</button></form>{{end}}
       {{if eq .State "held"}}<form method="post" action="/reviews/{{.ID}}/deliver" hx-post="/reviews/{{.ID}}/deliver" hx-swap="none"><button class="mini">Hand on</button></form>{{end}}
       {{if or (eq .State "collecting") (eq .State "held") (eq .State "failed") (eq .State "ready")}}<form method="post" action="/reviews/{{.ID}}/drop" hx-post="/reviews/{{.ID}}/drop" hx-swap="none"><button class="mini quiet">Drop</button></form>{{end}}</div></td>
-  </tr>{{end}}</tbody>
+  </tr>{{end}}</tbody>{{end}}
 </table>{{else}}<p class="quiet-line">No reviews yet. One starts when a new comment lands on an open pull request of an active task.</p>{{end}}{{end}}
 
 {{define "earlier"}}{{if .Before}}<div class="earlier"><button class="mini" hx-get="/s/{{.ID}}?before={{.Before}}" hx-target="closest .earlier" hx-swap="outerHTML">Load earlier</button></div>{{end}}{{end}}

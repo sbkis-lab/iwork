@@ -10,6 +10,7 @@ import (
 
 func (s *Server) reviewRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /reviews", s.uiReviews)
+	m.HandleFunc("POST /reviews/watch", s.uiReviewWatch)
 	m.HandleFunc("POST /reviews/{id}/{action}", s.uiReviewAction)
 }
 
@@ -21,8 +22,24 @@ func (s *Server) uiReviews(w http.ResponseWriter, r *http.Request) {
 	}
 	watched, _ := s.store.watchedPRs(r.Context())
 	set := s.store.ReviewSettings(r.Context())
-	s.render(w, r, "reviews", pageData{"Title": "PR reviews", "Reviews": rs, "Watched": len(watched), "Set": set,
+	s.render(w, r, "reviews", pageData{"Title": "PR reviews", "Reviews": rs, "Groups": groupReviews(rs), "Watched": len(watched), "Set": set,
 		"Sync": s.store.PRSyncStatus(), "Type": s.triageType(r.Context(), set.AgentType), "Live": true, "Poll": "15s"})
+}
+
+// uiReviewWatch is the kill switch: off, nothing is collected, triaged or
+// handed on until it is on again; a triage already running finishes.
+func (s *Server) uiReviewWatch(w http.ResponseWriter, r *http.Request) {
+	if actor(Scope{SessionID: strings.TrimSpace(r.Header.Get("X-Iwork-Session"))}) == "agent" {
+		http.Error(w, "Only the operator turns PR review triage on or off.", http.StatusForbidden)
+		return
+	}
+	on := r.FormValue("on") == "on"
+	if err := s.store.SetSettings(r.Context(), map[string]string{settingReviewWatch: map[bool]string{true: "on", false: "off"}[on]}); err != nil {
+		s.uiStoreError(w, r, err)
+		return
+	}
+	flash(w, r, map[bool]string{true: "PR review triage is on.", false: "PR review triage is off."}[on])
+	back(w, r, "/reviews")
 }
 
 // uiReviewAction moves a review on by hand: triage now what is still
@@ -84,6 +101,41 @@ func (s *Server) uiReviewAction(w http.ResponseWriter, r *http.Request) {
 	}
 	back(w, r, "/reviews")
 }
+
+// reviewGroup is one pull request's rounds of review, newest first.
+type reviewGroup struct {
+	Repo, Title, URL, TaskID, TaskName string
+	Number                             int
+	Rounds                             []PRReview
+	Cost                               float64
+}
+
+// groupReviews gathers rounds by pull request, the PR with the newest round
+// first, numbering each PR's rounds from its first.
+func groupReviews(rs []PRReview) []reviewGroup {
+	var out []reviewGroup
+	at := map[string]int{}
+	for _, r := range rs {
+		k := strings.ToLower(r.Repo) + "#" + strconv.Itoa(r.Number) + "|" + r.TaskID
+		i, ok := at[k]
+		if !ok {
+			i = len(out)
+			at[k] = i
+			out = append(out, reviewGroup{Repo: r.Repo, Number: r.Number, Title: r.Title, URL: r.URL, TaskID: r.TaskID, TaskName: r.TaskName})
+		}
+		out[i].Rounds = append(out[i].Rounds, r)
+		out[i].Cost += r.CostUSD
+	}
+	for _, g := range out {
+		for j := range g.Rounds {
+			g.Rounds[j].Round = len(g.Rounds) - j
+		}
+	}
+	return out
+}
+
+// Quiet counts the comments the triage found nothing to do about.
+func (r PRReview) Quiet() int { return max(0, r.Count-r.Fix-r.Decline-r.Escalate) }
 
 type reviewStep struct {
 	Name, Class, Tip string

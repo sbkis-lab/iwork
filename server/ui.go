@@ -1687,7 +1687,7 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 		"Title": t.Name, "Project": t.ProjectID, "T": t, "Here": "/t/" + t.ID, "board": b, "Next": nextFrom(b, "/t/"+t.ID),
 		"CanAddRepos": s.config.AllowSpawn && s.config.IworkBin != "" && s.store.TaskHere(ctx, t.ID),
 		"Siblings":    strip, "SibMore": more, "AllSiblings": siblings, "Events": events, "Repos": repos, "OtherPRs": otherPRs, "Log": entries, "Todos": todos, "InProgress": inProgress, "TodoCount": len(todos) + len(inProgress), "Docs": docs,
-		"Sessions": sessions, "Tiles": tiles, "Agents": agents, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body), "Reviews": reviews,
+		"Sessions": sessions, "Tiles": tiles, "Agents": agents, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body), "Reviews": reviews, "ReviewGroups": groupReviews(reviews),
 		"MemorySlug": slug, "MemoryFiles": files, "Asked": asked, "AskedForms": s.answerForms(ctx, asked, waiting, false), "Sent": sent, "Assumed": s.store.QuestionsAssumed(ctx, t.ID),
 	})
 }

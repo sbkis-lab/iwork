@@ -239,9 +239,12 @@ table.tasks { width: 100%; border-collapse: collapse; }
 .ti.calls > .ti.result { padding-left: 26px; }
 .ti.calls .cf { color: var(--danger); }
 table.reviews td { vertical-align: top; }
-col.w-rv-pr { width: 27%; } col.w-rv-cm { width: 23%; } col.w-rv-pipe { width: 250px; }
+col.w-rv-round { width: 96px; } col.w-rv-cm { width: 26%; } col.w-rv-pipe { width: 250px; }
+table.reviews tr.rv-head td { padding-top: 14px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+table.reviews tbody.rv-group:first-of-type tr.rv-head td { padding-top: 4px; }
+table.reviews tr.rv-head .rv-title { font-weight: 600; }
 table.reviews td.wrap { overflow-wrap: anywhere; }
-.rv-title { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-title { font-size: 12.5px; }
 .rv-comments > summary { cursor: pointer; }
 .rv-comments ul { list-style: none; margin: 4px 0 0; padding: 0; }
 .rv-comments li { margin: 0 0 8px; }
@@ -253,6 +256,8 @@ table.reviews td.wrap { overflow-wrap: anywhere; }
 .pipe .ps-wait { background: var(--wait-soft); color: var(--wait); font-weight: 600; }
 .pipe .ps-bad { background: var(--danger-soft); color: var(--danger); font-weight: 600; }
 .pipe .ps-off { text-decoration: line-through; opacity: .6; }
+.rv-switch { display: flex; align-items: center; gap: 8px; }
+.rv-switch .on { color: var(--work); }
 .rv-acts { margin-top: 3px; }
 .rv-acts:empty { display: none; }
 .rv-acts form { display: inline; }

@@ -65,15 +65,17 @@ type PRReview struct {
 	MessageID   int64        `json:"message_id"`
 	// MessageState is the hand-off message's: queued until the executor's
 	// turn ends, then delivered.
-	MessageState string      `json:"message_state"`
-	CreatedAt    string      `json:"created_at"`
-	LastComment  string      `json:"last_comment"`
-	StartedAt    string      `json:"started_at"`
-	FinishedAt   string      `json:"finished_at"`
-	DeliveredAt  string      `json:"delivered_at"`
-	UpdatedAt    string      `json:"updated_at"`
-	Count        int         `json:"comments"`
-	Comments     []PRComment `json:"-"`
+	MessageState string `json:"message_state"`
+	CreatedAt    string `json:"created_at"`
+	LastComment  string `json:"last_comment"`
+	StartedAt    string `json:"started_at"`
+	FinishedAt   string `json:"finished_at"`
+	DeliveredAt  string `json:"delivered_at"`
+	UpdatedAt    string `json:"updated_at"`
+	Count        int    `json:"comments"`
+	// Round is its place among its PR's reviews on the page, from 1.
+	Round    int         `json:"-"`
+	Comments []PRComment `json:"-"`
 }
 
 const prReviewCols = `r.id, r.task_id, t.name, r.repo, r.number, coalesce(pr.title, ''), coalesce(pr.url, ''), r.head_oid, r.state,
