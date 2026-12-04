@@ -244,3 +244,25 @@ func TestAFailedTriageIsTriedAgainOnceThenWaits(t *testing.T) {
 		t.Errorf("an agent cannot move a review on: %d", code)
 	}
 }
+
+func TestAnEditedCommentIsNewsOfItsOwn(t *testing.T) {
+	r := newReviewRig(t, true)
+	ctx := context.Background()
+	r.s.reviewRound(ctx)
+	first := r.only()
+	if _, err := r.store.reviewMove(ctx, first.ID, []string{"collecting"}, "dropped", nil); err != nil {
+		t.Fatal(err)
+	}
+	later := r.store.now().Add(2 * time.Minute)
+	r.store.now = func() time.Time { return later }
+	edited := later.Add(-30 * time.Second).UTC().Format(time.RFC3339)
+	r.gh.graphql = strings.Replace(r.gh.graphql, `"body":"Two findings.",`, `"body":"Three findings now.","lastEditedAt":"`+edited+`",`, 1)
+	r.s.reviewRound(ctx)
+	rs, err := r.store.PRReviews(ctx, PRReviewFilter{})
+	if err != nil || len(rs) != 2 || rs[0].Count != 1 || rs[0].Comments[0].Body != "Three findings now." || !strings.Contains(rs[0].Comments[0].Head(), "edited") {
+		t.Fatalf("the edit starts a review of its own: %v %+v", err, rs)
+	}
+	if rs[1].Count != 3 || rs[1].Comments[0].Body != "Two findings." {
+		t.Fatalf("the first review keeps the version it had: %+v", rs[1])
+	}
+}

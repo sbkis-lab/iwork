@@ -139,8 +139,8 @@ func reviewQuery(prs []watchedPR) string {
 	for i, w := range prs {
 		owner, name, _ := splitRepo(w.Repo)
 		fmt.Fprintf(&b, " p%d: repository(owner:%s,name:%s){pullRequest(number:%d){"+
-			"reviews(last:40){nodes{id state body submittedAt url %s commit{oid} comments(first:60){nodes{id body path line originalLine createdAt url %s commit{oid}}}}} "+
-			"comments(last:60){nodes{id body createdAt url %s}}}}",
+			"reviews(last:40){nodes{id state body submittedAt lastEditedAt url %s commit{oid} comments(first:60){nodes{id body path line originalLine createdAt lastEditedAt url %s commit{oid}}}}} "+
+			"comments(last:60){nodes{id body createdAt lastEditedAt url %s}}}}",
 			i, strconv.Quote(owner), strconv.Quote(name), w.Number, author, author, author)
 	}
 	b.WriteString("}")
@@ -161,6 +161,7 @@ type ghCommentNode struct {
 	OriginalLine *int             `json:"originalLine"`
 	CreatedAt    string           `json:"createdAt"`
 	SubmittedAt  string           `json:"submittedAt"`
+	LastEditedAt string           `json:"lastEditedAt"`
 	URL          string           `json:"url"`
 	Author       *ghCommentAuthor `json:"author"`
 	Commit       *struct {
@@ -188,7 +189,7 @@ func parseReviewPR(raw json.RawMessage, bots map[string]bool) ([]PRComment, bool
 	var out []PRComment
 	add := func(n ghCommentNode, kind string) {
 		c := PRComment{ID: n.ID, Kind: kind, Author: "ghost", Body: n.Body, URL: n.URL, Path: n.Path, State: strings.ToLower(n.State),
-			CreatedAt: cmp.Or(n.SubmittedAt, n.CreatedAt)}
+			CreatedAt: cmp.Or(n.SubmittedAt, n.CreatedAt), EditedAt: n.LastEditedAt}
 		if n.Author != nil {
 			c.Author = n.Author.Login
 			l := strings.ToLower(n.Author.Login)
@@ -431,6 +432,9 @@ func commentHead(c PRComment) string {
 	}
 	if c.CommitOID != "" {
 		parts = append(parts, "on "+shortOID(c.CommitOID))
+	}
+	if c.EditedAt != "" {
+		parts = append(parts, "edited")
 	}
 	if c.URL != "" {
 		parts = append(parts, c.URL)

@@ -60,8 +60,8 @@ var settingDefs = []SettingDef{
 		Help: "This machine watches the open pull requests of its active tasks: every minute while one has news, every five otherwise. New comments are collected until they stop for 90 seconds, then an agent triages them in the task's worktree (fix, decline, or a question for you) and its findings are handed to the task's agent after its current turn. The PR reviews page shows each one as it goes."},
 	{Key: settingReviewType, Label: "Agent type that triages them", Kind: "text", Default: "pr-comment-analyzer",
 		Help: "The slug of an agent type on the Agents page: its instructions guide the triage, with its model and effort (Sonnet 5.5 at high effort when it sets none). It always runs on Claude Code, read-only."},
-	{Key: settingReviewIgnore, Label: "Do not triage comments from", Kind: "list", Default: "github-actions[bot], codecov[bot], dependabot[bot], renovate[bot], vercel[bot], netlify[bot], sonarcloud[bot], changeset-bot[bot]",
-		Help: "Comma-separated GitHub logins whose comments are status reports rather than review: CI, coverage, deploy previews, dependency bots."},
+	{Key: settingReviewIgnore, Label: "Do not triage comments from", Kind: "list", Default: "codecov[bot], dependabot[bot], renovate[bot], vercel[bot], netlify[bot], changeset-bot[bot]",
+		Help: "Comma-separated GitHub logins whose comments are status reports rather than review: coverage, deploy previews, dependency bots. github-actions is not listed by default: its API schema-diff comment flags breaking changes."},
 }
 
 func settingDef(key string) (SettingDef, bool) {

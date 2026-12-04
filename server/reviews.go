@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -27,6 +28,8 @@ type PRComment struct {
 	CommitOID string `json:"commit,omitempty"`
 	State     string `json:"state,omitempty"`
 	CreatedAt string `json:"created_at"`
+	// EditedAt is set on an edited version, which is a comment of its own.
+	EditedAt string `json:"edited_at,omitempty"`
 }
 
 type Escalation struct {
@@ -174,7 +177,7 @@ type reviewComment struct {
 }
 
 func (s *Store) commentsOf(ctx context.Context, where string, args ...any) ([]reviewComment, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, repo, number, kind, author, bot, body, url, path, coalesce(line, 0), commit_oid, state, created_at, review_id
+	rows, err := s.db.QueryContext(ctx, `SELECT id, repo, number, kind, author, bot, body, url, path, coalesce(line, 0), commit_oid, state, created_at, edited_at, review_id
 		FROM pr_comments WHERE `+where+` ORDER BY created_at, id`, args...)
 	if err != nil {
 		return nil, err
@@ -183,7 +186,7 @@ func (s *Store) commentsOf(ctx context.Context, where string, args ...any) ([]re
 	var out []reviewComment
 	for rows.Next() {
 		var c reviewComment
-		if err := rows.Scan(&c.ID, &c.Repo, &c.Number, &c.Kind, &c.Author, &c.Bot, &c.Body, &c.URL, &c.Path, &c.Line, &c.CommitOID, &c.State, &c.CreatedAt, &c.review); err != nil {
+		if err := rows.Scan(&c.ID, &c.Repo, &c.Number, &c.Kind, &c.Author, &c.Bot, &c.Body, &c.URL, &c.Path, &c.Line, &c.CommitOID, &c.State, &c.CreatedAt, &c.EditedAt, &c.review); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -268,21 +271,25 @@ func (s *Store) recordPRComments(ctx context.Context, w watchedPR, viewer string
 				skipped = "own"
 			case ignore[strings.ToLower(c.Author)]:
 				skipped = "ignored"
-			case c.CreatedAt < since:
+			case cmp.Or(c.EditedAt, c.CreatedAt) < since:
 				skipped = "history"
+			}
+			id := c.ID
+			if c.EditedAt != "" {
+				id += "@" + c.EditedAt
 			}
 			var line any
 			if c.Line > 0 {
 				line = c.Line
 			}
-			res, err := tx.ExecContext(ctx, `INSERT INTO pr_comments(id, repo, number, kind, author, bot, body, url, path, line, commit_oid, state, created_at, seen_at, skipped)
-				VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
-				c.ID, w.Repo, w.Number, c.Kind, c.Author, c.Bot, c.Body, c.URL, c.Path, line, c.CommitOID, c.State, c.CreatedAt, at, skipped)
+			res, err := tx.ExecContext(ctx, `INSERT INTO pr_comments(id, repo, number, kind, author, bot, body, url, path, line, commit_oid, state, created_at, edited_at, seen_at, skipped)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+				id, w.Repo, w.Number, c.Kind, c.Author, c.Bot, c.Body, c.URL, c.Path, line, c.CommitOID, c.State, c.CreatedAt, c.EditedAt, at, skipped)
 			if err != nil {
 				return err
 			}
 			if n, _ := res.RowsAffected(); n == 1 && skipped == "" {
-				fresh = append(fresh, c.ID)
+				fresh = append(fresh, id)
 			}
 		}
 		if len(fresh) == 0 {
