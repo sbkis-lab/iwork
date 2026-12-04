@@ -248,6 +248,8 @@ table.tasks { width: 100%; border-collapse: collapse; }
 .tile-body { flex: 1; overflow-y: auto; padding: 6px 10px 8px; font-size: 12.5px; line-height: 1.45; display: flex; flex-direction: column-reverse; }
 .tile-body > .tb { flex: none; min-width: 0; margin-bottom: auto; }
 .ti { margin: 3px 0; overflow-wrap: anywhere; }
+.ti.user.peer { background: var(--row); border-left: 2px solid var(--check); }
+.ti.peer .peer-from { font-size: 11px; color: var(--check); margin-bottom: 1px; }
 .ti.user { background: var(--accent-soft); border-radius: 5px; padding: 3px 8px; margin: 8px 0 4px; white-space: pre-wrap; }
 .clamp6 { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; }
 .ti.assistant { font-size: 12.5px; line-height: 1.5; }

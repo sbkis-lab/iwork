@@ -36,6 +36,32 @@ func TestTileFoldsCallRunsAndKeepsMessages(t *testing.T) {
 	}
 }
 
+func TestMessagesThatArriveMidTurnAreShown(t *testing.T) {
+	human := `{"type":"attachment","timestamp":"t1","attachment":{"type":"queued_command","prompt":"Why frozen? Address legit findings.","origin":{"kind":"human"}}}`
+	peer := `{"type":"attachment","timestamp":"t2","attachment":{"type":"queued_command","prompt":"<cross-session-message from=\"uds:/tmp/x.sock\" from-name=\"feat-card\" from-mode=\"prompting\">\nUnderstood: no freeze.\n</cross-session-message>","origin":{"kind":"peer"}}}`
+	asUser := `{"type":"user","isMeta":true,"origin":{"kind":"peer"},"timestamp":"t3","message":{"role":"user","content":"Another Claude session sent a message:\n<cross-session-message from=\"uds:/tmp/x.sock\" from-name=\"feat-card\">\nCI is green.\n<artifact-content-authored-by x>junk</artifact-content-authored-by>\n</cross-session-message>"}}`
+	other := `{"type":"attachment","timestamp":"t4","attachment":{"type":"deferred_tools_record","tools":[]}}`
+	var got []TranscriptItem
+	for _, l := range []string{human, peer, asUser, other} {
+		got = append(got, parseTranscriptLine([]byte(l))...)
+	}
+	if len(got) != 3 {
+		t.Fatalf("items: %+v", got)
+	}
+	if got[0].Kind != "user" || got[0].Text != "Why frozen? Address legit findings." {
+		t.Errorf("the operator's mid-turn message: %+v", got[0])
+	}
+	if got[1].Kind != "peer" || got[1].From != "feat-card" || got[1].Text != "Understood: no freeze." {
+		t.Errorf("another session's, mid-turn: %+v", got[1])
+	}
+	if got[2].Kind != "peer" || got[2].Text != "CI is green." {
+		t.Errorf("another session's, as a turn of its own: %+v", got[2])
+	}
+	if !conversationLine([]byte(`{"type":"attachment"`), 100) {
+		t.Error("attachment lines are read")
+	}
+}
+
 func TestTileDropsToolPlumbing(t *testing.T) {
 	for in, want := range map[string]string{
 		"(dispatched #161)":   "",

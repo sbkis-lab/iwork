@@ -31,10 +31,12 @@ const (
 )
 
 type TranscriptItem struct {
-	Kind string // user, assistant, tool, result, compact
+	Kind string // user, peer (another session's message), assistant, tool, result, compact
 	Text string
 	At   string
 	Err  bool
+	// From names the session a peer message came from.
+	From string
 }
 
 // scanBack walks the lines of f that end at or before before, newest first,
@@ -152,7 +154,7 @@ func conversationLine(prefix []byte, n int64) bool {
 		return false
 	}
 	if t, ok := lineType(prefix); ok {
-		return t == "user" || t == "assistant"
+		return t == "user" || t == "assistant" || t == "attachment"
 	}
 	return true
 }
@@ -305,6 +307,14 @@ type transcriptLine struct {
 	IsSidechain bool            `json:"isSidechain"`
 	IsSummary   bool            `json:"isCompactSummary"`
 	Message     json.RawMessage `json:"message"`
+	// Attachment is what Claude Code adds to a turn; a message typed while
+	// the agent works arrives as one (queued_command), not as a user line.
+	Attachment json.RawMessage `json:"attachment"`
+	// Origin's kind is peer for a message another session sent, which Claude
+	// Code marks as meta although an agent wrote it.
+	Origin struct {
+		Kind string `json:"kind"`
+	} `json:"origin"`
 }
 
 type transcriptBlock struct {
@@ -332,7 +342,10 @@ func parseTranscriptLine(line []byte) []TranscriptItem {
 	if len(bytes.TrimSpace(line)) == 0 || json.Unmarshal(line, &l) != nil {
 		return nil
 	}
-	if (l.Type != "user" && l.Type != "assistant") || l.IsMeta || l.IsSidechain || len(l.Message) == 0 {
+	if l.Type == "attachment" && !l.IsSidechain {
+		return queuedItem(l)
+	}
+	if (l.Type != "user" && l.Type != "assistant") || (l.IsMeta && l.Origin.Kind != "peer") || l.IsSidechain || len(l.Message) == 0 {
 		return nil
 	}
 	var m struct {
@@ -388,10 +401,50 @@ func promptItem(kind, text, at string, summary bool) (TranscriptItem, bool) {
 		return TranscriptItem{}, false
 	case kind == "user" && (summary || strings.HasPrefix(text, compactStart)):
 		return TranscriptItem{Kind: "compact", Text: text, At: at}, true
+	case kind == "user" && strings.Contains(text, "<cross-session-message"):
+		return peerItem(text, at)
 	case kind == "user" && (strings.HasPrefix(text, "<") || strings.HasPrefix(text, "Caveat:")):
 		return TranscriptItem{}, false
 	}
 	return TranscriptItem{Kind: kind, Text: text, At: at}, true
+}
+
+// queuedItem is a message that reached the agent mid-turn: the operator's,
+// or another session's.
+func queuedItem(l transcriptLine) []TranscriptItem {
+	var a struct {
+		Type   string `json:"type"`
+		Prompt string `json:"prompt"`
+	}
+	if json.Unmarshal(l.Attachment, &a) != nil || a.Type != "queued_command" {
+		return nil
+	}
+	if it, ok := promptItem("user", a.Prompt, l.Timestamp, false); ok {
+		return []TranscriptItem{it}
+	}
+	return nil
+}
+
+var peerFromRe = regexp.MustCompile(`<cross-session-message[^>]*\bfrom-name="([^"]*)"[^>]*>`)
+
+// peerItem is a message another agent session sent: who from, and what it
+// said, without the envelope it came in.
+func peerItem(text, at string) (TranscriptItem, bool) {
+	loc := peerFromRe.FindStringSubmatchIndex(text)
+	if loc == nil {
+		return TranscriptItem{}, false
+	}
+	body := text[loc[1]:]
+	for _, end := range []string{"</cross-session-message>", "<artifact-content"} {
+		if i := strings.Index(body, end); i >= 0 {
+			body = body[:i]
+		}
+	}
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return TranscriptItem{}, false
+	}
+	return TranscriptItem{Kind: "peer", Text: body, From: text[loc[2]:loc[3]], At: at}, true
 }
 
 func toolLine(name string, input json.RawMessage) string {
