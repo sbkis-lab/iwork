@@ -126,7 +126,7 @@ func TestThePRWindowIsAppliedEverywhere(t *testing.T) {
 	}
 
 	_, nav := c.do("GET", "/nav?path=/", nil, nil)
-	if !strings.Contains(nav, `title="2 pull requests opened in the last 5 days need attention; 3 older not counted"`) || !strings.Contains(nav, `<span class="nb" title="2 pull`) {
+	if !strings.Contains(nav, `title="2 pull requests opened or active in the last 5 days need attention; 3 older not counted"`) || !strings.Contains(nav, `<span class="nb" title="2 pull`) {
 		t.Errorf("the badge counts the window and says what it leaves out:\n%s", nav)
 	}
 	_, now1 := c.do("GET", "/", nil, nil)
@@ -137,9 +137,22 @@ func TestThePRWindowIsAppliedEverywhere(t *testing.T) {
 	if strings.Count(inbox, `class="ib-row k-pr`) != 2 || !strings.Contains(inbox, "3 older · show") || !inOrder(inbox, "k-older", "api#2", "api#5", "api#3") {
 		t.Errorf("the inbox rows are the window's, and older ones are behind a line that shows them in place:\n%s", inbox)
 	}
+	// An old PR that starts moving again counts as recent.
+	moving := pr(6, 20*day, "failure")
+	moving.UpdatedAt = ts(day)
+	if _, err := s.UpsertPRs(ctx, []PullRequest{moving}); err != nil {
+		t.Fatal(err)
+	}
+	if _, nav6 := c.do("GET", "/nav?path=/", nil, nil); !strings.Contains(nav6, "3 pull requests opened or active in the last 5 days need attention") {
+		t.Errorf("an old PR that moved within the window is counted:\n%s", nav6)
+	}
+	moving.State = "closed"
+	if _, err := s.UpsertPRs(ctx, []PullRequest{moving}); err != nil {
+		t.Fatal(err)
+	}
 	_, page := c.do("GET", "/prs", nil, nil)
 	if !inOrder(page, "id=\"reviews\"", "api#4", "1 older · show", "api#5", "id=\"open\"", "api#1", "2 older · show", "api#2", "api#3") ||
-		!strings.Contains(page, "opened in the last 5 days") {
+		!strings.Contains(page, "opened or active in the last 5 days") {
 		t.Errorf("the PRs page: a line under each list:\n%s", page)
 	}
 
@@ -148,13 +161,13 @@ func TestThePRWindowIsAppliedEverywhere(t *testing.T) {
 	}
 	_, nav = c.do("GET", "/nav?path=/", nil, nil)
 	_, now2 := c.do("GET", "/", nil, nil)
-	if !strings.Contains(nav, "5 pull requests opened in any time need attention") || strings.Contains(nav, "older not counted") || strings.Contains(now2, "older ·") {
+	if !strings.Contains(nav, "5 pull requests opened or active in any time need attention") || strings.Contains(nav, "older not counted") || strings.Contains(now2, "older ·") {
 		t.Errorf("no limit leaves nothing out:\n%s", nav)
 	}
 	if err := s.SetSettings(ctx, map[string]string{settingPRWindow: "30"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, nav = c.do("GET", "/nav?path=/", nil, nil); !strings.Contains(nav, "5 pull requests opened in the last 30 days need attention") {
+	if _, nav = c.do("GET", "/nav?path=/", nil, nil); !strings.Contains(nav, "5 pull requests opened or active in the last 30 days need attention") {
 		t.Errorf("a wider window counts them all:\n%s", nav)
 	}
 }

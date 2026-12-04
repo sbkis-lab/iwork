@@ -228,7 +228,7 @@ func TestPRSyncRecordsLinksAndIsIdempotent(t *testing.T) {
 	for _, c := range f.calls {
 		queries = append(queries, strings.Join(c, " "))
 	}
-	if len(queries) != 6 || !strings.Contains(queries[0], "q=is:pr author:@me created:>=2026-11-22") || !strings.Contains(queries[1], "after=page1") ||
+	if len(queries) != 6 || !strings.Contains(queries[0], "q=is:pr author:@me updated:>=2026-11-22") || !strings.Contains(queries[1], "after=page1") ||
 		!strings.Contains(queries[2], "q=is:pr is:open user-review-requested:@me") || !strings.Contains(queries[3], "q=is:pr reviewed-by:@me updated:>=2026-11-22") ||
 		!strings.Contains(queries[4], "p0: repository(owner: \"acme\", name: \"api\") { pullRequest(number: 77)") ||
 		!strings.Contains(queries[5], "q=is:pr is:merged merged:>=2026-11-25 repo:") {

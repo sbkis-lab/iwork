@@ -1,6 +1,6 @@
 {{define "content"}}
 <div class="page-head">
-  <div class="title-line"><h1>Pull requests</h1><span class="muted small">{{.Open}} open · {{if .All}}every one opened, whenever{{else}}listed: opened in {{.Window}}{{end}}{{with .Sync}}{{if .On}}{{with .LastSuccess}} · synced {{ago .}}{{end}}{{else}} · sync off{{with .Reason}}: {{.}}{{end}}{{end}}{{end}}</span>{{if .All}}<a class="minibtn" href="{{.WindowURL}}">only {{.Window}}</a>{{else if .Older}}<a class="minibtn" href="{{.AllURL}}">show {{.Older}} older needing you</a>{{end}}<a class="minibtn" href="/settings" title="Change the window">window</a></div>
+  <div class="title-line"><h1>Pull requests</h1><span class="muted small">{{.Open}} open · {{if .All}}every one opened, whenever{{else}}listed: opened or active in {{.Window}}{{end}}{{with .Sync}}{{if .On}}{{with .LastSuccess}} · synced {{ago .}}{{end}}{{else}} · sync off{{with .Reason}}: {{.}}{{end}}{{end}}{{end}}</span>{{if .All}}<a class="minibtn" href="{{.WindowURL}}">only {{.Window}}</a>{{else if .Older}}<a class="minibtn" href="{{.AllURL}}">show {{.Older}} older needing you</a>{{end}}<a class="minibtn" href="/settings" title="Change the window">window</a></div>
 </div>
 
 <div class="prtop"><div class="main-col">

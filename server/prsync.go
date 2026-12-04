@@ -218,7 +218,8 @@ func (p *prSyncer) round(ctx context.Context) error {
 	set := p.store.PRSettings(ctx)
 	from := now.AddDate(0, 0, -p.syncDays(set)).UTC().Format("2006-01-02")
 	prs, repos, login, answered, err := p.fetch(ctx, []prSearch{
-		{op: "search PRs", query: "is:pr author:@me created:>=" + from},
+		// updated, not created: an old PR that moves again is fetched too.
+		{op: "search PRs", query: "is:pr author:@me updated:>=" + from},
 		{op: "search PRs asking for a review", query: "is:pr is:open user-review-requested:@me"},
 		{op: "search PRs reviewed", query: "is:pr reviewed-by:@me updated:>=" + from},
 	}, extra)

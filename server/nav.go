@@ -257,9 +257,9 @@ func (s *Server) board(ctx context.Context) (*board, error) {
 	b.Set = st.PRSettings(ctx)
 	b.Open, _ = st.PRs(ctx, PRFilter{State: "open"})
 	b.Rows = s.newRowCtx(ctx, b.Open)
-	opened := func(a prAttention) string { return a.CreatedAt }
-	b.Reviews, b.ReviewsOlder = windowSplit(s.reviewsWaiting(ctx, b.Account, b.Rows), b.Set.WindowDays, opened)
-	b.Attention, b.AttentionOlder = windowSplit(s.prsNeedingAttention(ctx, b.Open, b.Rows, b.Set), b.Set.WindowDays, opened)
+	moved := func(a prAttention) string { return lastMoved(a.PullRequest) }
+	b.Reviews, b.ReviewsOlder = windowSplit(s.reviewsWaiting(ctx, b.Account, b.Rows), b.Set.WindowDays, moved)
+	b.Attention, b.AttentionOlder = windowSplit(s.prsNeedingAttention(ctx, b.Open, b.Rows, b.Set), b.Set.WindowDays, moved)
 	b.Proposals = s.proposals(ctx)
 	b.Asked = s.endedQuestions(ctx, b.Sessions)
 	b.NoMaster = masterlessProjects(b.All, b.Sessions)
@@ -344,22 +344,27 @@ func (b *board) PROlder() int { return len(b.AttentionOlder) + len(b.ReviewsOlde
 
 // prCountTip says what the sidebar badge and Now's counter count.
 func (b *board) prCountTip() string {
-	tip := plural(b.PRCount(), "pull request") + " opened in " + b.Set.WindowLabel() + " need attention"
+	tip := plural(b.PRCount(), "pull request") + " opened or active in " + b.Set.WindowLabel() + " need attention"
 	if n := b.PROlder(); n > 0 {
 		tip += "; " + strconv.Itoa(n) + " older not counted"
 	}
 	return tip
 }
 
-// windowSplit divides items, in their order, into those opened within the PR
-// window and the older ones; a window of 0 leaves nothing out.
-func windowSplit[T any](items []T, days int, opened func(T) string) (recent, older []T) {
+// lastMoved is when a PR was opened or last active, whichever is later: an old
+// PR that starts moving again belongs with the recent ones.
+func lastMoved(p PullRequest) string { return max(p.CreatedAt, p.UpdatedAt) }
+
+// windowSplit divides items, in their order, into those that moved (were
+// opened or active) within the PR window and the older ones; a window of 0
+// leaves nothing out.
+func windowSplit[T any](items []T, days int, moved func(T) string) (recent, older []T) {
 	if days <= 0 {
 		return items, nil
 	}
 	cutoff := time.Now().AddDate(0, 0, -days)
 	for _, it := range items {
-		if t, err := time.Parse(time.RFC3339, opened(it)); err == nil && t.Before(cutoff) {
+		if t, err := time.Parse(time.RFC3339, moved(it)); err == nil && t.Before(cutoff) {
 			older = append(older, it)
 		} else {
 			recent = append(recent, it)
@@ -842,7 +847,7 @@ func (s *Server) yourOpenPRs(ctx context.Context, b *board, mine []PullRequest, 
 	if all {
 		days = 0
 	}
-	recent, older := windowSplit(items, days, func(it item) string { return it.row.CreatedAt })
+	recent, older := windowSplit(items, days, func(it item) string { return lastMoved(it.row.PullRequest) })
 	rowsOf := func(its []item) []prRow {
 		out := make([]prRow, len(its))
 		for i, it := range its {
@@ -933,7 +938,7 @@ func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 		days = 0
 	}
 	opened := func(p PullRequest) string { return p.CreatedAt }
-	recent, olderReviewed := windowSplit(newestFirst(reviewed, opened), days, opened)
+	recent, olderReviewed := windowSplit(newestFirst(reviewed, opened), days, lastMoved)
 	reviewedList := prList{Key: "reviewed", Rows: arrangeRows(rc.rows(recent, "page")), Older: arrangeRows(rc.rows(olderReviewed, "page"))}
 	reviews := prList{Key: "reviews", Rows: attentionRows(b.Reviews)}
 	if all {
