@@ -82,6 +82,86 @@ func (s *Server) reviewRound(ctx context.Context) {
 			_ = s.deliverReview(ctx, id)
 		}
 	}
+	_ = s.settleHandOffs(ctx)
+}
+
+// handOffWait is how long a hand-off waits for the agent's turn to end before
+// it is typed in mid-turn, which the agent reads at its next step: an agent
+// waiting inside its turn (on CI, on a watcher of its own) would otherwise not
+// see it until much later.
+const handOffWait = 5 * time.Minute
+
+// settleHandOffs looks at the hand-offs still waiting for their agent's turn
+// to end: an event that is no longer true by then is withdrawn, and one that
+// has waited handOffWait is typed in now.
+func (s *Server) settleHandOffs(ctx context.Context) error {
+	ids, err := s.store.queuedHandOffs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		rv, err := s.store.PRReview(ctx, id)
+		if err != nil || rv.MessageState != msgQueued {
+			continue
+		}
+		if !s.eventStillTrue(ctx, rv) {
+			if _, err := s.store.DismissMessage(ctx, rv.MessageID); err == nil {
+				_, _ = s.store.reviewMove(ctx, id, []string{"delivered"}, "dropped", map[string]any{"note": "resolved before the agent read it"})
+			}
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339, rv.DeliveredAt); err == nil && s.store.now().Sub(at) >= handOffWait {
+			_ = s.typeQueuedNow(ctx, rv.SessionID, rv.MessageID)
+		}
+	}
+	return nil
+}
+
+// eventStillTrue is whether what an event tells is still so: the head still
+// failing, the PR still conflicting, still out of the queue. Comments are
+// always still news.
+func (s *Server) eventStillTrue(ctx context.Context, rv PRReview) bool {
+	if rv.Kind == "" || rv.Kind == "comments" {
+		return true
+	}
+	p, err := s.store.PR(ctx, PRRef{Repo: rv.Repo, Number: rv.Number})
+	if err != nil {
+		return true
+	}
+	switch rv.Kind {
+	case "ci":
+		return p.State == "open" && p.HeadOID == rv.HeadOID && p.Checks == "failure"
+	case "conflict":
+		return p.State == "open" && p.Mergeable == "conflicting"
+	case "queue":
+		return p.State == "open" && !p.InQueue
+	}
+	return true
+}
+
+// typeQueuedNow types a queued message in while its agent is still working.
+func (s *Server) typeQueuedNow(ctx context.Context, sessionID string, msgID int64) error {
+	s.answerMu.Lock()
+	defer s.answerMu.Unlock()
+	m, err := s.store.message(ctx, msgID)
+	if err != nil || m.State != msgQueued {
+		return err
+	}
+	ts, err := s.store.deliveryTargets(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	t, ok := ts[sessionID]
+	if !ok || t.Ended {
+		return nil
+	}
+	if mode, _ := s.store.answerMode(t); mode != "send" {
+		return nil
+	}
+	if err := s.typeMessage(ctx, t, m, true); err != nil {
+		return s.store.MessageFailed(ctx, m.ID, err.Error())
+	}
+	return s.store.MessageDelivered(ctx, m)
 }
 
 // queueSettle is how long a PR must stay out of the merge queue, and open,
@@ -606,6 +686,10 @@ func reviewAuthors(cs []PRComment) []string {
 func (s *Server) deliverReview(ctx context.Context, id int64) error {
 	rv, err := s.store.PRReview(ctx, id)
 	if err != nil {
+		return err
+	}
+	if !s.eventStillTrue(ctx, rv) {
+		_, err := s.store.reviewMove(ctx, id, []string{"ready", "held"}, "dropped", map[string]any{"note": "resolved before it was handed on"})
 		return err
 	}
 	sessions, err := s.store.LiveSessions(ctx, SessionFilter{TaskID: rv.TaskID})

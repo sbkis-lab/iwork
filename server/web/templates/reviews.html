@@ -8,7 +8,7 @@
   </form>
 </div>
 <p class="muted small">{{if not .Set.On}}<b>Turned off:</b> new comments are not collected, triaged or handed on.{{else if not .Sync.On}}<b>Not watching: {{or .Sync.Reason "the PR sync is off"}}.</b>{{else}}Watching {{plural .Watched "open pull request"}} of active tasks: every minute while one has news, every five otherwise.{{end}}
-  Failing checks, conflicts and drops from the merge queue are told to the task's agent as they happen. New comments are collected until they stop for 90 seconds, triaged by <a href="/agents/types/{{.Type.Slug}}">{{or .Type.Name .Type.Slug}}</a> ({{modelLabel .Type.Model .Type.Model}}, {{.Type.Effort}} effort) in the task's worktree, then handed to the task's agent after its current turn.</p>
+  Failing checks, conflicts and drops from the merge queue are told to the task's agent as they happen. New comments are collected until they stop for 90 seconds, triaged by <a href="/agents/types/{{.Type.Slug}}">{{or .Type.Name .Type.Slug}}</a> ({{modelLabel .Type.Model .Type.Model}}, {{.Type.Effort}} effort) in the task's worktree, then handed to the task's agent after its current turn, or typed in mid-turn once it has waited five minutes. A failing check, conflict or queue drop that is resolved before the agent reads it is withdrawn.</p>
 <section class="panel">
 {{template "reviewtable" .Groups}}
 </section>

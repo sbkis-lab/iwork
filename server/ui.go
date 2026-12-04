@@ -1166,7 +1166,7 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 		"Title":        p.Name, "Project": p.ID, "P": p, "Here": "/p/" + p.ID, "board": b, "Next": nextFrom(b, "/p/"+p.ID), "Summary": sum, "Log": entries, "Older": older, "Filter": f, "TaskFilter": q.Get("task"),
 		"Decisions": decisions, "Revised": revised, "Queue": queue, "QueueCount": queued, "Unqueued": unqueued, "Todos": topTodos, "TodoCount": len(todos), "Waiting": waiting, "Working": working,
 		"Handoffs": handoffs, "Handoff": handoff, "DocGroups": groupDocs(notes), "LiveTasks": live, "PastTasks": past,
-		"LogOpen": f.Kind != "" || f.Query != "" || f.TaskID != "" || before > 0,
+		"LogOpen":    f.Kind != "" || f.Query != "" || f.TaskID != "" || before > 0,
 		"MemorySlug": memSlug, "MemoryFiles": memFiles,
 		"TKind": tkind, "WaitingOn": waitingOn, "WaitingCount": waitingCount, "Ready": ready, "Decide": decide,
 		"PRs": b.Rows.rows(prs, "project"), "PRsMore": prsMore, "NeedsCount": len(waiting) + len(decide),

@@ -367,6 +367,13 @@ func (s *Store) addPREvent(ctx context.Context, w watchedPR, kind, head, summary
 	})
 }
 
+// queuedHandOffs are this machine's hand-offs whose message still waits for
+// the agent's turn to end.
+func (s *Store) queuedHandOffs(ctx context.Context) ([]int64, error) {
+	return s.reviewIDs(ctx, `SELECT id FROM pr_reviews WHERE state = 'delivered'
+		AND EXISTS(SELECT 1 FROM session_messages m WHERE m.id = pr_reviews.message_id AND m.state = 'queued')`+reviewHere+` ORDER BY id`, s.Self)
+}
+
 // touchReview marks a try that changed nothing, for the retry's backoff.
 func (s *Store) touchReview(ctx context.Context, id int64) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE pr_reviews SET updated_at = ? WHERE id = ?`, s.at(), id)

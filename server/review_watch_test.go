@@ -404,3 +404,51 @@ func TestAgentsAreToldTheirPRsAreWatchedOnlyWhileTheyAre(t *testing.T) {
 		t.Errorf("with the watch off nothing says so:\n%s", off)
 	}
 }
+
+func TestAWaitingHandOffIsWithdrawnWhenResolvedOrTypedInAfterFiveMinutes(t *testing.T) {
+	r := newReviewRig(t, true)
+	ctx := context.Background()
+	if err := r.store.SetSessionState(ctx, "exec-1", "working"); err != nil {
+		t.Fatal(err)
+	}
+	r.gh.graphql = `{"data":{"viewer":{"login":"operator"},"p0":{"pullRequest":{"reviews":{"nodes":[]},"comments":{"nodes":[]}}}}}`
+	base := PullRequest{Repo: "acme/api", Number: 7, Title: "Fix the handler", State: "open", HeadRef: "fix-x", BaseRef: "main", Checks: "success", Review: "none",
+		HeadOID: "abc1234def", CreatedAt: r.store.at(), UpdatedAt: r.store.at()}
+	set := func(mod func(*PullRequest)) {
+		p := base
+		mod(&p)
+		if _, err := r.store.UpsertPRs(ctx, []PullRequest{p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(func(*PullRequest) {})
+	r.s.reviewRound(ctx)
+	set(func(p *PullRequest) { p.Mergeable = "conflicting" })
+	r.s.reviewRound(ctx)
+	rv := r.only()
+	if rv.Kind != "conflict" || rv.MessageState != msgQueued {
+		t.Fatalf("told after the agent's turn: %+v", rv)
+	}
+	set(func(p *PullRequest) { p.Mergeable = "mergeable" })
+	r.s.reviewRound(ctx)
+	if rv = r.only(); rv.State != "dropped" || !strings.Contains(rv.Note, "resolved before") {
+		t.Fatalf("a conflict resolved before the agent read it is withdrawn: %+v", rv)
+	}
+	if ms := r.messages("exec-1"); len(ms) != 1 || ms[0].State != msgDismissed {
+		t.Fatalf("and its message is not typed in: %+v", ms)
+	}
+
+	set(func(p *PullRequest) {
+		p.HeadOID = "fff0000aaa"
+		p.Checks = "failure"
+		p.FailingChecks = []PRCheck{{Name: "unit", State: "failure"}}
+	})
+	r.s.reviewRound(ctx)
+	later := r.store.now().Add(6 * time.Minute)
+	r.store.now = func() time.Time { return later }
+	r.s.reviewRound(ctx)
+	ms := r.messages("exec-1")
+	if len(ms) != 2 || ms[1].State != msgDelivered || !strings.Contains(ms[1].Text, "Checks failed") {
+		t.Fatalf("a hand-off that waited five minutes is typed in mid-turn: %+v", ms)
+	}
+}
