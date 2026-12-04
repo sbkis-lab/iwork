@@ -3757,6 +3757,25 @@ test_resurrect_opens_a_window_for_a_task_that_has_none() {
     "$(tmux_t list-windows -t '=tasks' -F '#{window_name}' 2>/dev/null | tr '\n' ' ')"
 }
 
+test_resurrect_restarts_only_what_the_server_says_is_live() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  iw feat/one -r backend >/dev/null 2>&1
+  iw feat/two -r backend >/dev/null 2>&1
+  printf 'half done\n' > "$SB_TASKS/feat-two/backend/scratch.txt"
+  iw archive feat-two >/dev/null 2>&1
+  assert_dir "the archived task kept its folder" "$SB_TASKS/feat-two"
+
+  local out
+  out="$(WANT_TMUX=1 iw resurrect 2>&1)"
+  assert_contains "a live task is brought back" "feat-one: opened a window" "$out"
+  assert_contains "an archived one whose folder stayed is not" "feat-two: not a live task in iwork; left alone" "$out"
+  assert_no_grep_str "and gets no window" "feat-two" "$(tmux_t list-windows -a -F '#{window_name}' 2>/dev/null | tr '\n' ' ')"
+
+  assert_contains "without the server it restarts nothing" "resurrect needs the iwork server" \
+    "$(WANT_SERVER_URL=http://127.0.0.1:9 WANT_TMUX=1 iw resurrect 2>&1)"
+}
+
 test_resurrect_closes_a_window_whose_task_is_gone() {
   command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
   mk_repo backend
@@ -5243,13 +5262,10 @@ test_archive_keeps_uncommitted_work_on_disk_and_out_of_every_list() {
   out="$(iw archive feat-one 2>&1)"
   assert_contains "it says what it keeps" "uncommitted changes in backend" "$out"
   assert_dir "the folder stays" "$SB_TASKS/feat-one"
-  assert_file "marked archived" "$SB_TASKS/feat-one/.iwork/archived"
-  assert_no_grep_str "and out of the task list resurrect reads" "feat-one" "$(iw list 2>&1)"
   assert_contains "archived in iwork, saying what was kept" '"close_note": "kept on disk: uncommitted changes in backend' "$(sbcurl -s -H 'Accept: application/json' "$SB_SERVER_URL/api/tasks/feat-one")"
 
   out="$(iw restore feat-one 2>&1)"
   assert_contains "restore brings it back" "Restored 'feat-one'" "$out"
-  assert_no_file "the marker goes" "$SB_TASKS/feat-one/.iwork/archived"
   assert_contains "and it is active again" "active" "$(sbcurl -s "$SB_SERVER_URL/api/tasks/feat-one")"
 }
 

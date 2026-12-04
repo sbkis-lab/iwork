@@ -960,9 +960,6 @@ list_worktree_folders() {
 
   for path in "$TASKS_DIR"/*; do
     [[ -d "$path" ]] || continue
-    # An archived task kept on disk for its uncommitted work is out of every
-    # list, resurrect's included.
-    [[ ! -f "$path/$ARCHIVE_MARKER" ]] || continue
     name="${path##*/}"
 
     if [[ "$name" == "$prefix"* ]]; then
@@ -3894,13 +3891,8 @@ task_cull_blockers() {
 # what it recorded. It stops the task's agents first (the operator asked for
 # it, so an agent at work is no reason to refuse), then removes what git can
 # give back exactly as cull would. What git cannot vouch for (uncommitted
-# changes, stray files, orphaned directories) stays on disk, named, with a
-# marker that keeps resurrect and the task lists away from the folder.
-ARCHIVE_MARKER=".iwork/archived"
-
-task_archived_on_disk() {
-  [[ -f "$TASKS_DIR/$1/$ARCHIVE_MARKER" ]]
-}
+# changes, stray files, orphaned directories) stays on disk, named; the
+# server, which resurrect asks, is what keeps it down.
 
 archive_one_task() {
   local folder="$1"
@@ -3933,8 +3925,6 @@ archive_one_task() {
   fi
 
   note="kept on disk: $(printf '%s' "$blockers" | paste -sd ';' - | sed 's/;/; /g')"
-  mkdir -p "$TASKS_DIR/$folder/.iwork"
-  date -u +%Y-%m-%dT%H:%M:%SZ > "$TASKS_DIR/$folder/$ARCHIVE_MARKER"
   echo "  -> stopped; kept on disk, as git cannot give this back:"
   while IFS= read -r reason; do [[ -z "$reason" ]] || echo "     - $reason"; done <<< "$blockers"
   id="$(task_id_of "$folder")" || { warn "task '$folder' is not registered with the iwork server"; return 0; }
@@ -4024,9 +4014,8 @@ cmd_restore() {
   fi
   [[ -n "$task" ]] || die "usage: iwork restore <task> | iwork restore -p <project>"
   server_post "/api/tasks/$task/restore" || die_server "could not restore '$task'"
-  if [[ -f "$TASKS_DIR/$task/$ARCHIVE_MARKER" ]]; then
-    rm -f "$TASKS_DIR/$task/$ARCHIVE_MARKER"
-    echo "Restored '$task': its folder was kept, so nothing else to do."
+  if [[ -d "$TASKS_DIR/$task" ]]; then
+    echo "Restored '$task': its folder was kept, so it is back as it was; 'iwork claude $task' starts its agent."
     return 0
   fi
   echo "Restored '$task' in iwork. Its worktrees were removed when it was archived: 'iwork <branch> --from <branch> -r <repos>' recreates them from the branches."
@@ -5945,6 +5934,10 @@ resurrect_tasks() {
 
   while IFS= read -r folder; do
     [[ -n "$folder" ]] || continue
+    if [[ ! -d "$TASKS_DIR/$folder" ]]; then
+      echo "  $folder: live in iwork but its folder is gone here; left alone ('iwork archive $folder' closes it)"
+      continue
+    fi
 
     if line="$(locate_task_window "$folder")"; then
       IFS=' ' read -r session window_id window_name <<< "$line"
@@ -5992,6 +5985,14 @@ resurrect_tasks() {
 
     live="$(resolve_session_name "$home" || printf '%s' "$home")"
     echo "  $folder: opened a window in session '$live' running '$(resurrect_agent_cmd)'"
+  done <<< "$RESURRECT_TASKS"
+
+  # Folders the server has no live task for (archived, closed, or never
+  # registered) are named and left as they are.
+  while IFS= read -r folder; do
+    [[ -n "$folder" ]] || continue
+    printf '%s\n' "$RESURRECT_TASKS" | grep -qxF -- "$folder" ||
+      echo "  $folder: not a live task in iwork; left alone"
   done < <(list_worktree_folders)
 
   IWORK_BIG="$saved_big"
@@ -6191,7 +6192,14 @@ cmd_resurrect() {
     [[ -d "$TASKS_DIR/$folder" ]] || die "no such task: $folder"
   done
 
-  # Resurrect walks the whole tasks directory, so every window it opens is
+  # Which tasks are live here is the server's to say, not the tasks folder's:
+  # an archived or closed task can keep its folder (work git cannot give back)
+  # and must stay down. Without the server nothing is restarted.
+  server_request GET "/api/tasks?status=active&server=self" ||
+    die "resurrect needs the iwork server, which says which tasks are live on this machine: $SERVER_BODY"
+  RESURRECT_TASKS="$(printf '%s\n' "$SERVER_BODY" | cut -f1 | sed '/^$/d' | sort)"
+
+  # Resurrect walks every live task, so every window it opens is
   # opened in the background: switching to each in turn would end with the
   # client parked on whichever task happened to sort last.
   IWORK_DETACH=1
