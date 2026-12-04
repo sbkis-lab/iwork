@@ -32,7 +32,7 @@ var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 var pages = map[string]*template.Template{}
 
 func init() {
-	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs", "settings", "search_log", "agents", "agent_type", "task_template", "reviews"} {
+	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs", "settings", "search_log", "agents", "agent_type", "task_template", "reviews", "archived", "cleanup"} {
 		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/nav.html", "web/templates/assistant.html", "web/templates/"+page+".html"))
 	}
 }
@@ -617,6 +617,7 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("GET /search/log", s.uiSearchLog)
 	s.reviewRoutes(m)
 	s.masterRoutes(m)
+	s.archiveRoutes(m)
 	m.HandleFunc("POST /assistant", s.uiAssistantSend)
 	m.HandleFunc("GET /assistant/threads", s.uiAssistantThreads)
 	m.HandleFunc("GET /assistant/{id}", s.uiAssistantConv)

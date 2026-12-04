@@ -687,7 +687,13 @@ func (s *Server) taskAction(w http.ResponseWriter, r *http.Request) {
 	case "unrepo":
 		err = s.store.RemoveRepos(ctx, t.ID, r.Form["repo"], sc.SessionID)
 	case "close":
-		err = s.store.CloseTask(ctx, t.ID, r.FormValue("reason"), sc.SessionID)
+		if r.FormValue("reason") == "archived" {
+			err = s.store.ArchiveTask(ctx, t.ID, sc.SessionID, r.FormValue("note"), cmp.Or(r.FormValue("by"), actor(sc)))
+		} else {
+			err = s.store.CloseTask(ctx, t.ID, r.FormValue("reason"), sc.SessionID)
+		}
+	case "restore":
+		_, err = s.store.RestoreTask(ctx, t.ID, sc.SessionID)
 	case "move":
 		err = s.store.MoveTask(ctx, t.ID, r.FormValue("path"), sc.SessionID)
 	default:

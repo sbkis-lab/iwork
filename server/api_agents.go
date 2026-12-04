@@ -26,6 +26,7 @@ func (s *Server) agentRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/task-templates/{slug}/reset", s.resetTaskTemplate)
 	m.HandleFunc("GET /api/projects/{ref}/master", s.getProjectMaster)
 	m.HandleFunc("POST /api/projects/{ref}/master/retire", s.retireProjectMaster)
+	m.HandleFunc("POST /api/projects/{ref}/archive", s.archiveProject)
 }
 
 func operatorOnly(w http.ResponseWriter, r *http.Request) bool {
@@ -245,6 +246,28 @@ func (s *Server) getProjectMaster(w http.ResponseWriter, r *http.Request) {
 
 // retireProjectMaster is 'iwork master --take-over': the live master stops
 // being the master, keeps running, and the next one to register takes the role.
+// archiveProject takes a project out of sight (archived=0 brings it back); its
+// master is retired with it. Its tasks are archived one by one by the CLI on
+// the machine that holds them.
+func (s *Server) archiveProject(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.projectRef(w, r)
+	if !ok {
+		return
+	}
+	on := r.FormValue("archived") != "0"
+	if on {
+		if _, err := s.store.RetireMaster(r.Context(), p.ID); err != nil {
+			fail(w, err, "master of '"+p.Name+"'")
+			return
+		}
+	}
+	if err := s.store.ArchiveProject(r.Context(), p.ID, on); err != nil {
+		fail(w, err, "project '"+p.Name+"'")
+		return
+	}
+	writeText(w, http.StatusOK, "")
+}
+
 func (s *Server) retireProjectMaster(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.projectRef(w, r)
 	if !ok {

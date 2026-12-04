@@ -5219,6 +5219,64 @@ commit_in_task() {
   [[ -z "$push" ]] || git -C "$SB_TASKS/$task/$repo" push -q -u origin HEAD >/dev/null 2>&1
 }
 
+test_archive_removes_what_git_gives_back_and_closes_the_task_as_archived() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  commit_in_task feat-one backend push
+
+  local out
+  out="$(iw archive feat-one 2>&1)"
+  assert_no_file "the folder is gone" "$SB_TASKS/feat-one"
+  assert_ok "the branch stays" git -C "$SB_REPOS/backend" rev-parse --verify feat/one
+  local js
+  js="$(sbcurl -s -H 'Accept: application/json' "$SB_SERVER_URL/api/tasks/feat-one")"
+  assert_contains "the task is archived in iwork" '"close_reason": "archived"' "$js"
+}
+
+test_archive_keeps_uncommitted_work_on_disk_and_out_of_every_list() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  commit_in_task feat-one backend push
+  printf 'half done\n' > "$SB_TASKS/feat-one/backend/scratch.txt"
+
+  local out
+  out="$(iw archive feat-one 2>&1)"
+  assert_contains "it says what it keeps" "uncommitted changes in backend" "$out"
+  assert_dir "the folder stays" "$SB_TASKS/feat-one"
+  assert_file "marked archived" "$SB_TASKS/feat-one/.iwork/archived"
+  assert_no_grep_str "and out of the task list resurrect reads" "feat-one" "$(iw list 2>&1)"
+  assert_contains "archived in iwork, saying what was kept" '"close_note": "kept on disk: uncommitted changes in backend' "$(sbcurl -s -H 'Accept: application/json' "$SB_SERVER_URL/api/tasks/feat-one")"
+
+  out="$(iw restore feat-one 2>&1)"
+  assert_contains "restore brings it back" "Restored 'feat-one'" "$out"
+  assert_no_file "the marker goes" "$SB_TASKS/feat-one/.iwork/archived"
+  assert_contains "and it is active again" "active" "$(sbcurl -s "$SB_SERVER_URL/api/tasks/feat-one")"
+}
+
+test_archive_takes_a_project_with_its_tasks_and_restore_brings_it_back() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  commit_in_task feat-one backend push
+
+  local out
+  out="$(iw archive -p myproj 2>&1)"
+  assert_contains "it archives the project" "Archived project 'myproj'" "$out"
+  assert_no_file "its tasks go" "$SB_TASKS/feat-one"
+  assert_no_grep_str "it leaves the project list" "myproj" "$(iw project list 2>&1)"
+
+  out="$(iw restore -p myproj 2>&1)"
+  assert_contains "restore brings the project back" "Restored project 'myproj'" "$out"
+  assert_contains "into the list" "myproj" "$(iw project list 2>&1)"
+}
+
+test_archive_dry_run_changes_nothing() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  commit_in_task feat-one backend push
+  assert_contains "it says what it would do" "would stop its agents and remove it" "$(iw archive -n feat-one 2>&1)"
+  assert_dir "and does nothing" "$SB_TASKS/feat-one"
+}
+
 test_cull_removes_a_task_git_can_give_back() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1

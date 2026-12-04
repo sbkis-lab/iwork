@@ -13,8 +13,10 @@
       {{with $t.Template}}<span class="muted" title="The template it started with, and the agent type it runs as">template <a href="/agents/templates/{{.}}">{{$.TemplateName}}</a>{{with $.RoleName}} as {{.}}{{end}} · </span>{{end}}
       <span class="muted">opened {{ago $t.CreatedAt}}{{if $t.ClosedAt}} · closed {{ago $t.ClosedAt}}{{end}}{{with $t.Location}} · {{if multi}}on {{.ServerName}}{{if not .Online}} (offline){{end}} {{end}}<code title="{{.Path}}">{{.Path}}</code>{{end}}{{if multi}} · created on {{$t.CreatedOnName}}{{end}}</span></p>
   </div>
-  <div class="head-meta">{{template "nextbtn" .Next}}</div>
+  <div class="head-meta">{{if eq $t.Status "active"}}<details class="pop arch"><summary class="minibtn" title="Stop its agents, keep it out of resurrect, remove its worktrees where git keeps everything">Archive</summary><div class="pop-body" hx-get="/t/{{$t.ID}}/archive" hx-trigger="toggle once from:closest details" hx-swap="innerHTML"><p class="quiet-line">Working out what archiving would do…</p></div></details>{{end}}{{template "nextbtn" .Next}}</div>
 </div>
+{{if eq $t.CloseReason "archived"}}<div class="panel archived-band"><strong>Archived</strong> <span class="muted small">{{ago $t.ClosedAt}}{{with $t.ClosedBy}} by {{.}}{{end}}</span>{{with $t.CloseNote}}<div class="small warn-text">{{.}}</div>{{end}}
+  <form method="post" action="/t/{{$t.ID}}/restore" hx-post="/t/{{$t.ID}}/restore" hx-swap="none" class="inline"><button class="mini">Restore</button></form></div>{{end}}
 {{if .Siblings}}<nav class="sibs" aria-label="The project's tasks">{{range .Siblings}}<a class="sib{{if .Current}} on{{end}}" href="{{.URL}}" title="{{.Name}}{{with .State}}: {{.}}{{end}}"{{if .Current}} aria-current="page"{{end}}>{{template "dot" .State}}{{.Name}}{{with .Needs}}<span class="nb">{{.}}</span>{{end}}</a>{{end}}{{with .SibMore}}<a class="sib more" href="/p/{{$t.ProjectID}}" title="Every task of the project">+{{.}}</a>{{end}}</nav>{{end}}
 
 <div class="cols">

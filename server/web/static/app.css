@@ -285,6 +285,12 @@ table.reviews td.wrap { overflow-wrap: anywhere; }
 .rv-switch { display: flex; align-items: center; gap: 8px; }
 .rv-switch .on { color: var(--work); }
 .rv-kind { color: var(--danger); font-weight: 600; }
+.arch-plan { white-space: pre-wrap; font-size: 12px; max-width: 520px; max-height: 260px; overflow: auto; margin: 0 0 6px; }
+.archived-band { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; border-color: var(--wait); }
+.warn-text { color: var(--wait); }
+.arow, .crow { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding: 4px 0; border-top: 1px solid var(--line); }
+.arow:first-child, .crow:first-child { border-top: 0; }
+.arow form { margin-left: auto; }
 .rv-acts { margin-top: 3px; }
 .rv-acts:empty { display: none; }
 .rv-acts form { display: inline; }

@@ -21,6 +21,7 @@
   {{if .Memories}}<a class="si{{if eq .Path "/memories"}} on{{end}}" href="/memories" title="Memories">{{template "ico" "memory"}}<span class="nm">Memories</span></a>{{end}}
   <a class="si{{if eq .Path "/docs"}} on{{end}}" href="/docs" title="Documents">{{template "ico" "template"}}<span class="nm">Documents</span>{{with .AgentDocs}}<span class="ct" title="{{.}} last written by an agent">{{.}}</span>{{end}}</a>
   <a class="si{{if eq .Path "/templates"}} on{{end}}" href="/templates" title="Templates">{{template "ico" "template"}}<span class="nm">Templates</span></a>
+  <a class="si{{if or (eq .Path "/cleanup") (eq .Path "/archived")}} on{{end}}" href="/cleanup" title="Clean up: archive what looks finished">{{template "ico" "todo"}}<span class="nm">Clean up</span></a>
   <a class="si{{if eq .Path "/tools"}} on{{end}}" href="/tools" title="Tools">{{template "ico" "tools"}}<span class="nm">Tools</span></a>
   <a class="si{{if hasPrefix .Path "/agents"}} on{{end}}" href="/agents" title="Agents">{{template "ico" "agents"}}<span class="nm">Agents</span></a>
   <a class="si{{if eq .Path "/settings"}} on{{end}}" href="/settings" title="Settings">{{template "ico" "settings"}}<span class="nm">Settings</span></a>

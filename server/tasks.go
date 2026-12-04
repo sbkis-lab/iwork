@@ -23,16 +23,19 @@ type TaskLocation struct {
 }
 
 type Task struct {
-	ID            string        `json:"id"`
-	Name          string        `json:"name"`
-	ProjectID     string        `json:"project_id"`
-	ProjectName   string        `json:"project_name"`
-	Branch        string        `json:"branch"`
-	BaseTaskID    string        `json:"base_task_id"`
-	BaseTaskName  string        `json:"base_task_name"`
-	BaseRef       string        `json:"base_ref"`
-	Status        string        `json:"status"`
-	CloseReason   string        `json:"close_reason"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	ProjectID    string `json:"project_id"`
+	ProjectName  string `json:"project_name"`
+	Branch       string `json:"branch"`
+	BaseTaskID   string `json:"base_task_id"`
+	BaseTaskName string `json:"base_task_name"`
+	BaseRef      string `json:"base_ref"`
+	Status       string `json:"status"`
+	CloseReason  string `json:"close_reason"`
+	// CloseNote says what closing left behind; ClosedBy who closed it.
+	CloseNote     string        `json:"close_note,omitempty"`
+	ClosedBy      string        `json:"closed_by,omitempty"`
 	CreatedOn     string        `json:"created_on"`
 	CreatedOnName string        `json:"created_on_name"`
 	CreatedAt     string        `json:"created_at"`
@@ -55,14 +58,14 @@ func (t Task) Base() string {
 
 const taskCols = `t.id, t.name, coalesce(t.project_id, ''), coalesce(p.name, ''), t.branch, coalesce(t.base_task_id, ''),
 	coalesce(bt.name, ''), t.base_ref, t.status, coalesce(t.close_reason, ''), t.created_on, coalesce(sv.name, ''),
-	t.created_at, coalesce(t.closed_at, ''), t.template, t.agent_type`
+	t.created_at, coalesce(t.closed_at, ''), t.template, t.agent_type, t.close_note, t.closed_by`
 const taskFrom = ` FROM tasks t LEFT JOIN projects p ON p.id = t.project_id LEFT JOIN tasks bt ON bt.id = t.base_task_id
 	LEFT JOIN servers sv ON sv.id = t.created_on `
 
 func scanTask(row interface{ Scan(...any) error }) (Task, error) {
 	var t Task
 	err := row.Scan(&t.ID, &t.Name, &t.ProjectID, &t.ProjectName, &t.Branch, &t.BaseTaskID, &t.BaseTaskName, &t.BaseRef,
-		&t.Status, &t.CloseReason, &t.CreatedOn, &t.CreatedOnName, &t.CreatedAt, &t.ClosedAt, &t.Template, &t.AgentType)
+		&t.Status, &t.CloseReason, &t.CreatedOn, &t.CreatedOnName, &t.CreatedAt, &t.ClosedAt, &t.Template, &t.AgentType, &t.CloseNote, &t.ClosedBy)
 	return t, err
 }
 
@@ -444,8 +447,48 @@ func (s *Store) DetachTask(ctx context.Context, taskID, sessionID string) error 
 }
 
 func (s *Store) CloseTask(ctx context.Context, taskID, reason, sessionID string) error {
+	return s.closeTask(ctx, taskID, reason, sessionID, "", "")
+}
+
+// ArchiveTask closes a task as archived: out of sight and out of resurrect,
+// its memory kept, restorable. note says what was left on disk.
+func (s *Store) ArchiveTask(ctx context.Context, taskID, sessionID, note, by string) error {
+	return s.closeTask(ctx, taskID, "archived", sessionID, note, by)
+}
+
+// RestoreTask brings an archived task back to the active ones; its worktrees
+// are the CLI's to recreate.
+func (s *Store) RestoreTask(ctx context.Context, taskID, sessionID string) (Task, error) {
+	t, err := s.Task(ctx, taskID)
+	if err != nil {
+		return t, err
+	}
+	if t.Status != "closed" || t.CloseReason != "archived" {
+		return t, invalidf("task '%s' is not archived", t.Name)
+	}
+	var clash int
+	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM tasks WHERE name = ? AND status = 'active'`, t.Name).Scan(&clash)
+	if clash > 0 {
+		return t, invalidf("another active task is named '%s'; archive or rename it first", t.Name)
+	}
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = 'active', close_reason = NULL, closed_at = NULL, close_note = '', closed_by = '' WHERE id = ?`, taskID); err != nil {
+			return err
+		}
+		if err := s.taskEvent(ctx, tx, taskID, t.ProjectID, "reopened", sessionID, map[string]any{"from": "archived"}); err != nil {
+			return err
+		}
+		return s.change(ctx, tx, "task", t.ProjectID, taskID)
+	})
+	if err != nil {
+		return t, err
+	}
+	return s.Task(ctx, taskID)
+}
+
+func (s *Store) closeTask(ctx context.Context, taskID, reason, sessionID, note, by string) error {
 	switch reason {
-	case "removed", "culled", "gone":
+	case "removed", "culled", "gone", "archived":
 	default:
 		return invalidf("invalid close reason %q", reason)
 	}
@@ -458,7 +501,7 @@ func (s *Store) CloseTask(ctx context.Context, taskID, reason, sessionID string)
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		now := s.at()
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = 'closed', close_reason = ?, closed_at = ? WHERE id = ?`, reason, now, taskID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = 'closed', close_reason = ?, closed_at = ?, close_note = ?, closed_by = ? WHERE id = ?`, reason, now, tidy(note, 2000), by, taskID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE task_locations SET removed_at = ? WHERE task_id = ? AND removed_at IS NULL`, now, taskID); err != nil {
@@ -467,7 +510,7 @@ func (s *Store) CloseTask(ctx context.Context, taskID, reason, sessionID string)
 		if _, err := tx.ExecContext(ctx, `UPDATE task_branches SET current = 0, last_seen = ? WHERE task_id = ? AND current = 1`, now, taskID); err != nil {
 			return err
 		}
-		if err := s.taskEvent(ctx, tx, taskID, t.ProjectID, "closed", sessionID, map[string]any{"reason": reason}); err != nil {
+		if err := s.taskEvent(ctx, tx, taskID, t.ProjectID, "closed", sessionID, map[string]any{"reason": reason, "note": note}); err != nil {
 			return err
 		}
 		if err := s.requeueAssigned(ctx, tx, taskID, now); err != nil {

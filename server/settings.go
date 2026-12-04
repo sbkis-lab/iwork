@@ -39,6 +39,8 @@ const (
 	settingReviewWatch   = "pr_review_watch"
 	settingReviewType    = "pr_review_type"
 	settingReviewIgnore  = "pr_review_ignore"
+	settingCleanupPRDays = "cleanup_pr_days"
+	settingCleanupDays   = "cleanup_days"
 
 	defaultClassifierModel = "claude-haiku-5-5"
 )
@@ -60,6 +62,10 @@ var settingDefs = []SettingDef{
 		Help: "This machine watches the open pull requests of its active tasks: every minute while one has news, every five otherwise. New comments are collected until they stop for 90 seconds, then an agent triages them in the task's worktree (fix, decline, or a question for you) and its findings are handed to the task's agent after its current turn. The PR reviews page shows each one as it goes."},
 	{Key: settingReviewType, Label: "Agent type that triages them", Kind: "text", Default: "pr-comment-analyzer",
 		Help: "The slug of an agent type on the Agents page: its instructions guide the triage, with its model and effort (Sonnet 5.5 at high effort when it sets none). It always runs on Claude Code, read-only."},
+	{Key: settingCleanupPRDays, Label: "Offer to archive a task whose PRs are all merged or closed after", Unit: "days", Default: "3", Min: 1, Max: 365,
+		Help: "The Clean up page lists such a task once nothing has happened in it for this long, no agent is working or waiting on you, and it has no open question."},
+	{Key: settingCleanupDays, Label: "Offer to archive a task with no PR after", Unit: "days", Default: "2", Min: 1, Max: 365,
+		Help: "The same for a task that never opened a pull request, often an investigation; its report stays readable once it is archived."},
 	{Key: settingReviewIgnore, Label: "Do not triage comments from", Kind: "list", Default: "codecov[bot], dependabot[bot], renovate[bot], vercel[bot], netlify[bot], changeset-bot[bot]",
 		Help: "Comma-separated GitHub logins whose comments are status reports rather than review: coverage, deploy previews, dependency bots. github-actions is not listed by default: its API schema-diff comment flags breaking changes."},
 }
@@ -287,6 +293,27 @@ func (s *Store) ReviewSettings(ctx context.Context) ReviewSettings {
 		}
 	}
 	return set
+}
+
+type CleanupSettings struct {
+	PRDays, NoPRDays int
+}
+
+func (s *Store) CleanupSettings(ctx context.Context) CleanupSettings {
+	stored := s.settingValues(ctx)
+	get := func(key string) int {
+		d, _ := settingDef(key)
+		v, ok := stored[key]
+		if !ok {
+			v = d.Default
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			n, _ = strconv.Atoi(d.Default)
+		}
+		return n
+	}
+	return CleanupSettings{PRDays: get(settingCleanupPRDays), NoPRDays: get(settingCleanupDays)}
 }
 
 // ClassifySettings are the settings the turn classifier reads.
