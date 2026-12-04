@@ -231,8 +231,13 @@ table.tasks { width: 100%; border-collapse: collapse; }
 .ti.assistant h1, .ti.assistant h2, .ti.assistant h3 { font-size: 13px; margin: 6px 0 2px; }
 .ti.assistant pre { font-size: 11.5px; padding: 4px 6px; }
 .ti.tool, .ti.result { font-family: var(--mono); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
-.ti.tool::before { content: "▸ "; }
 .ti.result { opacity: .65; padding-left: 12px; }
+.ti.calls { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+.ti.calls > summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ti.calls > summary:hover { color: var(--text); }
+.ti.calls > .ti { padding-left: 14px; }
+.ti.calls > .ti.result { padding-left: 26px; }
+.ti.calls .cf { color: var(--danger); }
 .ti.result.err { color: var(--danger); }
 .mission-side .rows .row { position: relative; grid-template-columns: 46px minmax(0, 1fr); }
 .mission-side .rows .row.q { grid-template-columns: 18px minmax(0, 1fr); }

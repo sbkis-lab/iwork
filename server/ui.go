@@ -54,6 +54,8 @@ var templateFuncs = template.FuncMap{
 	"repos":     func(rs []TaskRepo) string { return strings.Join(repoNames(rs), ", ") },
 	"branch":    shownBranch,
 	"md":        renderMarkdown,
+	"foldCalls": foldCalls,
+	"openCalls": openCalls,
 	"short":     shortID,
 	"query":     url.QueryEscape,
 	"bytes":     humanBytes,

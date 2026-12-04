@@ -362,7 +362,9 @@ func parseTranscriptLine(line []byte) []TranscriptItem {
 		case "tool_use":
 			items = append(items, TranscriptItem{Kind: "tool", Text: toolLine(b.Name, b.Input), At: l.Timestamp})
 		case "tool_result":
-			items = append(items, TranscriptItem{Kind: "result", Text: oneLine(hookRefusal(blockText(b.Content)), 160), At: l.Timestamp, Err: b.IsError})
+			if text := withoutHarness(hookRefusal(blockText(b.Content))); text != "" {
+				items = append(items, TranscriptItem{Kind: "result", Text: oneLine(text, 160), At: l.Timestamp, Err: b.IsError})
+			}
 		}
 	}
 	return items

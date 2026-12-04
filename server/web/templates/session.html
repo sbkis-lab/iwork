@@ -12,6 +12,6 @@
   </div>
 </div>
 <div class="tile-info wide" id="info-{{.ID}}">{{template "infoinner" .Info}}</div>
-<div class="fullbody">{{template "earlier" .}}{{template "tilebody" .Items}}</div>
+<div class="fullbody">{{template "earlier" .}}{{template "tileparts" (openCalls .Items)}}</div>
 {{template "msgbox" $s}}
 {{end}}

@@ -227,11 +227,14 @@
 
 {{define "earlier"}}{{if .Before}}<div class="earlier"><button class="mini" hx-get="/s/{{.ID}}?before={{.Before}}" hx-target="closest .earlier" hx-swap="outerHTML">Load earlier</button></div>{{end}}{{end}}
 
-{{define "pagefrag"}}{{template "earlier" .}}{{if .Items}}{{template "tilebody" .Items}}{{end}}{{end}}
+{{define "pagefrag"}}{{template "earlier" .}}{{if .Items}}{{template "tileparts" (openCalls .Items)}}{{end}}{{end}}
 
-{{define "tilebody"}}{{range .}}{{if eq .Kind "assistant"}}<div class="ti assistant prose">{{md .Text}}</div>
+{{define "tilebody"}}{{template "tileparts" (foldCalls .)}}{{end}}
+
+{{/* Messages show in full; each run of tool calls between them is one line that opens to the calls. */}}
+{{define "tileparts"}}{{range .}}{{with .Item}}{{if eq .Kind "assistant"}}<div class="ti assistant prose">{{md .Text}}</div>
 {{else if eq .Kind "user"}}<div class="ti user"><div class="clamp6">{{.Text}}</div></div>
-{{else if eq .Kind "compact"}}<details class="ti compact"><summary>context compacted (earlier conversation summarised)</summary><div class="summary">{{.Text}}</div></details>
-{{else if eq .Kind "tool"}}<div class="ti tool" title="{{.Text}}">{{.Text}}</div>
-{{else}}<div class="ti result{{if .Err}} err{{end}}" title="{{.Text}}">{{.Text}}</div>
+{{else}}<details class="ti compact"><summary>context compacted (earlier conversation summarised)</summary><div class="summary">{{.Text}}</div></details>
+{{end}}{{else}}<details class="ti calls" data-key="{{.Key}}"{{if .Open}} open{{end}}><summary title="{{.Tally}}">{{.Tally}}{{with .Failed}} <span class="cf">· {{.}} failed</span>{{end}}{{with .Exited}} <span class="ce">· {{.}} non-zero exit</span>{{end}}</summary>
+{{range .Calls}}<div class="ti {{.Kind}}{{if .Failure}} err{{end}}" title="{{.Text}}">{{.Text}}</div>{{end}}</details>
 {{end}}{{else}}<p class="quiet-line">No transcript to show.</p>{{end}}{{end}}

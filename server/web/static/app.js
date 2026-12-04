@@ -59,8 +59,21 @@
     if (!t.classList || !t.classList.contains("tile-body")) return;
     scrolled[t.id] = t.scrollTop + t.clientHeight < t.scrollHeight - 24 ? t.scrollTop : null;
   }, true);
+  // A run of calls the reader opened stays open through the tile's polling.
+  var openRuns = {};
+  document.addEventListener("toggle", function (e) {
+    var d = e.target;
+    var t = d.matches && d.matches("details.calls") && d.closest(".tile-body");
+    if (!t) return;
+    var k = t.id + "|" + d.dataset.key;
+    if (d.open) openRuns[k] = true;
+    else delete openRuns[k];
+  }, true);
   function pinTiles(root) {
     root.querySelectorAll(".tile-body").forEach(function (t) {
+      t.querySelectorAll("details.calls:not([open])").forEach(function (d) {
+        if (openRuns[t.id + "|" + d.dataset.key]) d.open = true;
+      });
       var at = scrolled[t.id];
       t.scrollTop = at == null ? t.scrollHeight : at;
     });
