@@ -845,3 +845,6 @@ form.stack textarea.mono { font-family: var(--mono); font-size: 13px; }
 .add-repo > .pop-body { position: absolute; right: 0; top: 26px; z-index: 20; width: min(420px, 80vw); max-height: 60vh; overflow-y: auto; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 20px rgba(0, 0, 0, .25); }
 .add-repos { display: flex; flex-direction: column; gap: 8px; }
 .add-repos .choice-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.add-repo > summary { list-style: none; }
+.add-repo > summary::-webkit-details-marker { display: none; }
+.add-repo > summary::before, .add-repo > summary::marker { content: none; display: none; }
