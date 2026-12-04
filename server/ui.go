@@ -616,6 +616,7 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("GET /api/switch", s.apiSwitch)
 	m.HandleFunc("GET /search/log", s.uiSearchLog)
 	s.reviewRoutes(m)
+	s.masterRoutes(m)
 	m.HandleFunc("POST /assistant", s.uiAssistantSend)
 	m.HandleFunc("GET /assistant/threads", s.uiAssistantThreads)
 	m.HandleFunc("GET /assistant/{id}", s.uiAssistantConv)
@@ -1161,7 +1162,7 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 	}
 	master, tasks, grid := s.projectSessions(w, r, sum, b)
 	s.render(w, r, "project", pageData{
-		"Master": master, "TaskRows": tasks, "Grid": grid,
+		"Master": master, "TaskRows": tasks, "Grid": grid, "HasMaster": hasMaster(master),
 		"TemplateOpts": templateOpts(templates, s.store.ProjectTemplate(ctx, p.ID), "the default ("+global+")"),
 		"Title":        p.Name, "Project": p.ID, "P": p, "Here": "/p/" + p.ID, "board": b, "Next": nextFrom(b, "/p/"+p.ID), "Summary": sum, "Log": entries, "Older": older, "Filter": f, "TaskFilter": q.Get("task"),
 		"Decisions": decisions, "Revised": revised, "Queue": queue, "QueueCount": queued, "Unqueued": unqueued, "Todos": topTodos, "TodoCount": len(todos), "Waiting": waiting, "Working": working,
@@ -1319,9 +1320,15 @@ func (s *Server) uiSession(w http.ResponseWriter, r *http.Request) {
 		s.fragment(w, "pagefrag", map[string]any{"ID": id, "Items": items, "Before": earlier})
 		return
 	}
+	hasMaster := ""
+	if head.ProjectID != "" {
+		if _, ok := s.store.LiveMaster(ctx, head.ProjectID, id); ok {
+			hasMaster = "1"
+		}
+	}
 	s.render(w, r, "session", pageData{
 		"Title": "Session", "Project": head.ProjectID, "S": head, "Info": h.Info(head.Transcript, true),
-		"ID": id, "Items": items, "Before": earlier, "Live": false,
+		"ID": id, "Items": items, "Before": earlier, "Live": false, "HasMaster": hasMaster,
 	})
 }
 

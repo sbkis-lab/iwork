@@ -157,6 +157,14 @@ func (s *Store) StartSession(ctx context.Context, n NewSession) error {
 // starts a new session in it) is the same master carrying on; a claude the
 // master runs in its pane is another process, and is refused like any other.
 func (s *Store) RegisterSession(ctx context.Context, n NewSession) (role, note string, err error) {
+	// A master made from the panel never had IWORK_MASTER_OF, so after a /clear
+	// its process starts a session that claims nothing: it is the same master
+	// carrying on all the same.
+	if n.Role == "project" && n.TaskID == "" {
+		if m, ok := s.lastMaster(ctx, n.ProjectID, n.ID); ok && sameAgent(m, n, s.Self) {
+			n.Role = "master"
+		}
+	}
 	if n.Role == "master" {
 		if m, ok := s.LiveMaster(ctx, n.ProjectID, n.ID); ok {
 			if sameAgent(m, n, s.Self) {
@@ -200,6 +208,65 @@ func (s *Store) LiveMaster(ctx context.Context, projectID, except string) (Sessi
 		}
 	}
 	return Session{}, false
+}
+
+// PromoteMaster makes a live project session the project's master, retiring
+// the one there is (it carries on as a plain project session). It returns
+// the sessions retired.
+func (s *Store) PromoteMaster(ctx context.Context, projectID, sessionID string) ([]string, error) {
+	ss, err := s.LiveSessions(ctx, SessionFilter{ProjectID: projectID})
+	if err != nil {
+		return nil, err
+	}
+	var target *Session
+	for i := range ss {
+		if ss[i].ID == sessionID {
+			target = &ss[i]
+		}
+	}
+	switch {
+	case target == nil:
+		return nil, ErrNotFound
+	case target.TaskID != "":
+		return nil, invalidf("a task's session cannot be its project's master")
+	case target.Agent != "claude":
+		return nil, invalidf("only a Claude Code session can be the master")
+	case target.Role == "master":
+		return nil, nil
+	}
+	retired, err := s.RetireMaster(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	masterType := s.MasterType(ctx).Slug
+	return retired, s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET role = 'master', agent_type = ? WHERE id = ? AND ended_at IS NULL`, masterType, sessionID); err != nil {
+			return err
+		}
+		return s.change(ctx, tx, "session", projectID, "")
+	})
+}
+
+// lastMaster is the project's newest master session other than except, live
+// or ended in the last quarter hour.
+func (s *Store) lastMaster(ctx context.Context, projectID, except string) (Session, bool) {
+	var x Session
+	var pid sql.NullInt64
+	var pane, ended sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT id, server_id, pid, pane, ended_at FROM sessions
+		WHERE project_id = ? AND role = 'master' AND task_id IS NULL AND id <> ? ORDER BY started_at DESC LIMIT 1`, projectID, except).
+		Scan(&x.ID, &x.ServerID, &pid, &pane, &ended)
+	if err != nil {
+		return x, false
+	}
+	x.PID, x.Pane = int(pid.Int64), pane.String
+	if ended.Valid {
+		at, err := time.Parse(time.RFC3339, ended.String)
+		if err != nil || s.now().Sub(at) > 15*time.Minute {
+			return x, false
+		}
+	}
+	return x, true
 }
 
 // RetireMaster takes the role from the project's master, which carries on as

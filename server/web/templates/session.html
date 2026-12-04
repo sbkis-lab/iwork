@@ -6,7 +6,7 @@
     <div class="title-line">
       <h1>Conversation</h1>
       <span class="muted id">{{$s.ID}}</span>
-      {{if eq $s.State "ended"}}<span class="badge">ended</span>{{else}}{{template "state" $s.State}}{{end}}
+      {{if eq $s.State "ended"}}<span class="badge">ended</span>{{else}}{{template "state" $s.State}}{{if and (eq $s.Role "project") (eq $s.Agent "claude")}}{{template "makemaster" (list $s.ProjectID $s.ID .HasMaster)}}{{end}}{{end}}
     </div>
     {{with .Info}}{{if .Line}}<p class="meta-line">{{.Line}}{{with .Version}} <span class="muted">· {{$.Info.Product}} {{.}}</span>{{end}}</p>{{end}}{{end}}
   </div>

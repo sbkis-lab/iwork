@@ -4,7 +4,7 @@
   <div class="title-line">
     <h1>{{$p.Name}}</h1>
     <span class="muted id">{{short $p.ID}}</span>
-    {{with .Summary.Master}}<span class="badge master">master</span> {{template "sstate" .}} <span class="muted small" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span>{{else}}<span class="badge">master not running</span>{{if .Spawn}}<form method="post" action="/p/{{$p.ID}}/master" hx-post="/p/{{$p.ID}}/master" hx-swap="none" class="inline"><button class="mini quiet" title="Start it on this machine, as 'iwork master {{$p.Name}}' would">Start</button></form>{{end}}{{end}}
+    {{with .Summary.Master}}<span class="badge master">master</span> {{template "sstate" .}} <span class="muted small" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span><form method="post" action="/p/{{$p.ID}}/master/retire" hx-post="/p/{{$p.ID}}/master/retire" hx-swap="none" hx-confirm="Retire the master? It keeps running as a plain project session." class="inline"><button class="mini quiet" title="Take the role from it; it keeps running as a plain project session">retire</button></form>{{else}}<span class="badge">master not running</span>{{if .Spawn}}<form method="post" action="/p/{{$p.ID}}/master" hx-post="/p/{{$p.ID}}/master" hx-swap="none" class="inline"><button class="mini quiet" title="Start it on this machine, as 'iwork master {{$p.Name}}' would">Start</button></form>{{end}}{{end}}
     {{with .Summary.Goal}}<span class="goal" title="{{.}}">{{.}}</span>{{end}}
   </div>
   <div class="head-meta">
@@ -50,8 +50,8 @@
       <button type="button" class="trow-main" data-peek="/s/{{.ID}}/peek" data-session="{{.ID}}" title="Show its session beside the master">
         <span class="trow-top">{{template "sstate" .Session}}<span class="tname">{{or .TaskName "project session"}}</span><span class="muted small" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span></span>
         {{with .Preview}}<span class="tprev">{{.}}</span>{{end}}</button>
-      {{if or .PRs .TaskID}}<span class="trow-side">{{range .PRs}}<span class="tpr">{{template "prref" .PullRequest}}{{with prChecks .Checks}}<span class="ck ck-{{$.Checks}}">{{.}}</span>{{end}}{{if eq .Mergeable "conflicting"}}<span class="mg mg-bad">conflicts</span>{{end}}{{if .InQueue}}<span class="mg mg-queue">queued</span>{{end}}</span>{{end}}
-        {{if .TaskID}}<a class="small" href="/t/{{.TaskID}}">task page</a>{{end}}</span>{{end}}
+      {{if or .PRs .TaskID (eq .Role "project")}}<span class="trow-side">{{range .PRs}}<span class="tpr">{{template "prref" .PullRequest}}{{with prChecks .Checks}}<span class="ck ck-{{$.Checks}}">{{.}}</span>{{end}}{{if eq .Mergeable "conflicting"}}<span class="mg mg-bad">conflicts</span>{{end}}{{if .InQueue}}<span class="mg mg-queue">queued</span>{{end}}</span>{{end}}
+        {{if .TaskID}}<a class="small" href="/t/{{.TaskID}}">task page</a>{{end}}{{if and (eq .Role "project") (eq .Agent "claude")}}{{template "makemaster" (list $.P.ID .ID $.HasMaster)}}{{end}}</span>{{end}}
     </li>{{else}}<li class="quiet-line">No task agent is running.</li>{{end}}</ul>
   </section>{{end}}
   <section class="panel needs{{if or .Waiting .Decide}} on{{end}}">

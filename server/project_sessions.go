@@ -53,6 +53,14 @@ func (s *Server) projectSessions(w http.ResponseWriter, r *http.Request, sum Pro
 	return master, rows, grid
 }
 
+// hasMaster is "1" when there is a master, for templates that take strings.
+func hasMaster(m *tile) string {
+	if m == nil {
+		return ""
+	}
+	return "1"
+}
+
 // taskPreview is a line of where a task's agent is: what it is running while
 // it works, else the start of the last thing it said.
 func taskPreview(items []TranscriptItem, state string) string {
