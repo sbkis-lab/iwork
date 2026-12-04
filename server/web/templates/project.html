@@ -17,9 +17,13 @@
 
 <div class="mission">
 <div class="mission-main">
-  <div class="tiles">
-  {{range .Tiles}}{{template "tile" .}}{{else}}<p class="quiet-line">No agent is running in this project.</p>{{end}}
-  </div>
+  {{with .Master}}<div class="master-pane">{{template "tile" .}}</div>{{else}}<p class="quiet-line master-none">The master is not running.{{if $.Spawn}} Start it with the button by the project's name.{{end}}</p>{{end}}
+
+  {{if .Grid}}<section class="panel tasklist" id="tasklist">
+    <div class="head"><h2>Task agents <span class="count">{{len .TaskRows}}</span></h2>
+      <span class="seg" role="group" aria-label="How tasks show"><a href="?sessions=list"{{if not .Grid}} class="on" aria-current="true"{{end}}>list</a><a href="?sessions=all"{{if .Grid}} class="on" aria-current="true"{{end}} title="Every task's session, live, as tiles">all sessions</a></span></div>
+    <div class="tiles">{{range .TaskRows}}{{template "tile" .}}{{else}}<p class="quiet-line">No task agent is running.</p>{{end}}</div>
+  </section>{{end}}
 
   <details class="panel" id="log"{{if .LogOpen}} open{{end}}>
     <summary><h2>Log</h2></summary>
@@ -39,6 +43,17 @@
 </div>
 
 <aside class="mission-side">
+  {{if not .Grid}}<section class="panel tasklist" id="tasklist">
+    <div class="head"><h2>Task agents <span class="count">{{len .TaskRows}}</span></h2>
+      <span class="seg" role="group" aria-label="How tasks show"><a href="?sessions=list"{{if not .Grid}} class="on" aria-current="true"{{end}}>list</a><a href="?sessions=all"{{if .Grid}} class="on" aria-current="true"{{end}} title="Every task's session, live, as tiles">all sessions</a></span></div>
+    <ul class="trows">{{range .TaskRows}}<li class="trow s-{{.State}}" id="trow-{{.ID}}">
+      <button type="button" class="trow-main" data-peek="/s/{{.ID}}/peek" data-session="{{.ID}}" title="Show its session beside the master">
+        <span class="trow-top">{{template "sstate" .Session}}<span class="tname">{{or .TaskName "project session"}}</span><span class="muted small" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span></span>
+        {{with .Preview}}<span class="tprev">{{.}}</span>{{end}}</button>
+      {{if or .PRs .TaskID}}<span class="trow-side">{{range .PRs}}<span class="tpr">{{template "prref" .PullRequest}}{{with prChecks .Checks}}<span class="ck ck-{{$.Checks}}">{{.}}</span>{{end}}{{if eq .Mergeable "conflicting"}}<span class="mg mg-bad">conflicts</span>{{end}}{{if .InQueue}}<span class="mg mg-queue">queued</span>{{end}}</span>{{end}}
+        {{if .TaskID}}<a class="small" href="/t/{{.TaskID}}">task page</a>{{end}}</span>{{end}}
+    </li>{{else}}<li class="quiet-line">No task agent is running.</li>{{end}}</ul>
+  </section>{{end}}
   <section class="panel needs{{if or .Waiting .Decide}} on{{end}}">
     <div class="head"><h2>Needs you{{with .NeedsCount}} <span class="count">{{.}}</span>{{end}}</h2></div>
     {{if .Waiting}}<ul class="list">{{range .Waiting}}<li title="{{.Last.Text}}">{{if eq .Role "master"}}<a href="/p/{{.ProjectID}}"><strong>master</strong></a>{{else if .TaskID}}<a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{else}}<a href="/s/{{.ID}}">project session</a>{{end}} <span class="muted">waiting {{dur .StateAt}}</span></li>{{end}}</ul>{{end}}

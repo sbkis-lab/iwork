@@ -85,6 +85,46 @@
     if (!t.classList || !t.classList.contains("tile-body")) return;
     scrolled[t.id] = t.scrollTop < -24 ? t.scrollTop : null;
   }, true);
+  // A task's session opens in a pane beside the master. The pane lives outside
+  // #main, so the page's refreshes leave it alone; its tile keeps itself
+  // current like any other.
+  var peek = null;
+  function peekClose() {
+    if (!peek) return;
+    peek.remove();
+    peek = null;
+    document.querySelectorAll(".trow.peeking").forEach(function (r) { r.classList.remove("peeking"); });
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-peek]");
+    if (b) {
+      var same = peek && peek.dataset.session === b.dataset.session;
+      peekClose();
+      if (same) return;
+      peek = document.createElement("aside");
+      peek.className = "peek";
+      peek.dataset.session = b.dataset.session;
+      peek.setAttribute("aria-label", "Task session");
+      peek.innerHTML = '<div class="peek-head"><span class="muted">Esc closes</span><button type="button" class="mini quiet peek-x">Close</button></div><div class="peek-body"><p class="quiet-line">Loading…</p></div>';
+      document.body.appendChild(peek);
+      var row = b.closest(".trow");
+      if (row) row.classList.add("peeking");
+      htmx.ajax("GET", b.dataset.peek, { target: peek.querySelector(".peek-body"), swap: "innerHTML" }).then(function () {
+        if (peek) pinTiles(peek);
+        var box = peek && peek.querySelector("form.msgbox textarea");
+        if (box) box.focus();
+      });
+      return;
+    }
+    if (e.target.closest && e.target.closest(".peek-x")) peekClose();
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && peek && !e.defaultPrevented) peekClose();
+  });
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    if (e.detail.boosted) peekClose();
+  });
+
   // A run of calls the reader opened stays open through the tile's polling.
   var openRuns = {};
   document.addEventListener("toggle", function (e) {
