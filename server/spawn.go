@@ -46,15 +46,6 @@ var (
 	modelRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]*(\[[0-9a-z]+\])?$`)
 )
 
-func offeredModel(id string) bool {
-	for _, m := range assistantModels {
-		if m.ID == id {
-			return true
-		}
-	}
-	return false
-}
-
 // agentFlags are the leading flags that give the task its template, and its
 // agent its CLI, model and effort for this run.
 func (r SpawnRequest) agentFlags() []string {
@@ -203,16 +194,15 @@ func (r SpawnRequest) validate() error {
 	if r.Effort != "" && !slices.Contains(taskEfforts, r.Effort) {
 		return errors.New("unknown effort " + r.Effort + "; use " + strings.Join(taskEfforts, ", "))
 	}
-	// codex has models of its own, which the panel does not list.
-	if r.Model != "" && (!modelRe.MatchString(r.Model) || (r.Agent != "codex" && !offeredModel(r.Model))) {
-		return errors.New("unknown model " + r.Model + "; use " + strings.Join(modelIDs(), ", "))
+	if r.Model != "" && !modelRe.MatchString(r.Model) {
+		return errors.New("invalid model " + r.Model)
 	}
 	return nil
 }
 
 func modelIDs() []string {
-	ids := make([]string, 0, len(assistantModels))
-	for _, m := range assistantModels {
+	ids := make([]string, 0, len(claudeModels))
+	for _, m := range claudeModels {
 		ids = append(ids, m.ID)
 	}
 	return ids

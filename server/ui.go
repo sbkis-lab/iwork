@@ -1990,7 +1990,8 @@ func (s *Server) newTaskPage(ctx context.Context, data pageData, chosen []string
 	data["Title"] = "New task"
 	data["Live"] = false
 	req, _ := data["Req"].(SpawnRequest)
-	data["ModelOpts"], data["EffortOpts"] = modelOpts(req.Model, "the template's"), effortOpts(req.Effort, "the template's")
+	data["ModelOpts"], data["EffortOpts"] = s.modelOpts(req.Agent, req.Model, "the template's"), effortOpts(req.Effort, "the template's")
+	data["ModelsJSON"] = s.modelsJSON()
 	data["AgentOpts"] = agentOpts(req.Agent, "the template's")
 	projects, _ := s.store.Projects(ctx, false)
 	data["Projects"] = projects
@@ -2076,7 +2077,7 @@ func (s *Server) uiSpawn(w http.ResponseWriter, r *http.Request) {
 	req := SpawnRequest{Project: r.FormValue("project"), Branch: strings.TrimSpace(r.FormValue("branch")),
 		Repos: repos, From: strings.TrimSpace(r.FormValue("from")), Message: strings.TrimSpace(r.FormValue("message")),
 		Brief: strings.ReplaceAll(r.FormValue("brief"), "\r\n", "\n"),
-		Agent: r.FormValue("agent"), Model: r.FormValue("model"), Effort: r.FormValue("effort"), By: "panel",
+		Agent: r.FormValue("agent"), Model: formModel(r.FormValue), Effort: r.FormValue("effort"), By: "panel",
 		Template: strings.TrimSpace(r.FormValue("template"))}
 	if req.Project != "" {
 		if p, err := s.store.ResolveProject(ctx, req.Project); err == nil {

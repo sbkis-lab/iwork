@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -215,12 +216,10 @@ const assistantMaxTurns = 3
 
 type modelChoice struct{ ID, Label string }
 
-var assistantModels = []modelChoice{{"claude-sonnet-5-5", "Sonnet 5.5"}, {"claude-opus-5-5", "Opus 5.5"}, {"claude-haiku-5-5", "Haiku 5.5"}}
-
 // models are what the panel offers: the configured model first, then the rest.
 func (c AssistantConfig) models() []modelChoice {
 	out := []modelChoice{{c.Model, c.Model}}
-	for _, m := range assistantModels {
+	for _, m := range claudeModels {
 		if m.ID == c.Model {
 			out[0].Label = m.Label
 		} else {
@@ -486,6 +485,11 @@ func (s *Store) AddAction(ctx context.Context, threadID string, a AssistantActio
 		a.Task.Why = oneline(a.Task.Why)
 		if err := a.Task.request().validate(); err != nil {
 			return a, invalidf("%v", err)
+		}
+		// The operator may type any model id; an agent proposing one must name a
+		// real Claude model, not one it half remembers.
+		if a.Task.Model != "" && a.Task.Agent != "codex" && !slices.Contains(modelIDs(), a.Task.Model) {
+			return a, invalidf("unknown model %s; use %s", a.Task.Model, strings.Join(modelIDs(), ", "))
 		}
 		if err := s.knownTemplate(ctx, a.Task.Template); err != nil {
 			return a, err

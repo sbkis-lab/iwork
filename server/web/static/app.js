@@ -820,6 +820,32 @@
     if (t && !t.dataset.touched && o && o.dataset.template) t.value = o.dataset.template;
   });
 
+  // A model picker lists the chosen agent CLI's models; Other takes a typed id.
+  function modelOther(sel) {
+    var o = sel.parentNode.querySelector("input.model-other");
+    if (!o) return;
+    var on = sel.value === "__other";
+    o.hidden = !on;
+    o.required = on;
+    if (on) o.focus();
+  }
+  document.addEventListener("change", function (e) {
+    var a = e.target;
+    if (!a.matches) return;
+    if (a.matches("select[name=model]")) return modelOther(a);
+    if (!a.matches("select[name=agent]") || !a.form) return;
+    var m = a.form.querySelector("select[data-models]");
+    if (!m) return;
+    var list;
+    try { list = JSON.parse(m.dataset.models)[a.value] || []; } catch (_) { return; }
+    var was = m.value, blank = m.options[0];
+    m.replaceChildren(blank);
+    list.forEach(function (c) { m.add(new Option(c[1], c[0])); });
+    m.add(new Option("Other…", "__other"));
+    m.value = list.some(function (c) { return c[0] === was; }) ? was : "";
+    modelOther(m);
+  });
+
   document.addEventListener("change", function (e) {
     var a = e.target;
     if (!a.matches || !a.matches("input.selall")) return;

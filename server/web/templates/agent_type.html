@@ -13,10 +13,10 @@
     <textarea name="instructions" rows="14" class="mono" spellcheck="false">{{$t.Instructions}}</textarea></label>
   <div class="row3">
     <label>Agent <select name="agent">{{range .AgentOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
-    <label>Model <input name="model" list="type-models" value="{{$t.Model}}" placeholder="config default" autocomplete="off" spellcheck="false"></label>
+    <label>Model <select name="model" data-models="{{.ModelsJSON}}">{{range .ModelOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+      <input name="model_other" class="model-other" placeholder="model id" autocomplete="off" spellcheck="false" hidden></label>
     <label>Effort <select name="effort">{{range .EffortOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
   </div>
-  <datalist id="type-models">{{range .ModelOpts}}{{if .Value}}<option value="{{.Value}}">{{.Label}}</option>{{end}}{{end}}</datalist>
   <div class="row3">
     <label>Access <select name="access">{{range .Access}}<option{{if eq . $t.Access}} selected{{end}}>{{.}}</option>{{end}}</select></label>
     <label>Answers <select name="answer_format">{{range .Formats}}<option value="{{.}}"{{if eq . $t.AnswerFormat}} selected{{end}}>{{if eq . "verdict"}}verdict and findings{{else}}free text{{end}}</option>{{end}}</select></label>

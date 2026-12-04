@@ -149,7 +149,7 @@ func (s *Server) renderAgentType(w http.ResponseWriter, r *http.Request, status 
 		}
 	}
 	s.renderStatus(w, r, status, "agent_type", pageData{"Title": title, "T": t, "New": isNew, "Edited": typeEdited(t), "Error": problem, "UsedBy": used,
-		"AgentOpts": agentOpts(t.Agent, "config default"), "ModelOpts": modelOpts(t.Model, "config default"), "EffortOpts": effortOpts(t.Effort, "config default"),
+		"AgentOpts": agentOpts(t.Agent, "config default"), "ModelOpts": s.modelOpts(t.Agent, t.Model, "config default"), "ModelsJSON": s.modelsJSON(), "EffortOpts": effortOpts(t.Effort, "config default"),
 		"Access": agentAccess, "Formats": answerFormats, "Live": false})
 }
 
@@ -169,7 +169,7 @@ func (s *Server) uiSaveAgentType(w http.ResponseWriter, r *http.Request) {
 	}
 	isNew := r.PathValue("slug") == newSlug
 	t := AgentType{Slug: r.PathValue("slug"), Name: r.FormValue("name"), Description: r.FormValue("description"),
-		Instructions: r.FormValue("instructions"), Agent: r.FormValue("agent"), Model: r.FormValue("model"), Effort: r.FormValue("effort"),
+		Instructions: r.FormValue("instructions"), Agent: r.FormValue("agent"), Model: formModel(r.FormValue), Effort: r.FormValue("effort"),
 		Access: r.FormValue("access"), AnswerFormat: r.FormValue("answer_format"),
 		Knowledge: Knowledge{Docs: formList(r.FormValue("docs")), Repos: formList(r.FormValue("repos"))},
 		Limits:    Limits{MaxConsults: formInt(r, "max_consults"), TimeoutSeconds: formInt(r, "timeout_seconds")}}

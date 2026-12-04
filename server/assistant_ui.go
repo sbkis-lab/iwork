@@ -50,21 +50,13 @@ type opt struct {
 	On           bool
 }
 
-// modelOpts are the models a task's agent can be given, plus what is chosen
-// now if it is none of them (a codex model), and a first choice that leaves it
-// to iwork's config.
-func modelOpts(current, blank string) []opt {
-	out := []opt{{"", blank, current == ""}}
-	known := current == ""
-	for _, m := range assistantModels {
-		out = append(out, opt{m.ID, m.Label, m.ID == current})
-		known = known || m.ID == current
-	}
-	if !known {
-		out = append(out, opt{current, current, true})
-	}
-	return out
+// modelOpts are the models an agent CLI can be given ("" is the config's
+// agent, taken as claude), with Other for an id typed by hand.
+func (s *Server) modelOpts(agent, current, blank string) []opt {
+	return pickModelOpts(s.models.get(s.config.CodexDir)[cmp.Or(agent, "claude")], current, blank)
 }
+
+func (s *Server) modelsJSON() string { return modelsJSON(s.models.get(s.config.CodexDir)) }
 
 func agentOpts(current, blank string) []opt {
 	out := []opt{{"", blank, current == ""}}
@@ -83,7 +75,12 @@ func effortOpts(current, blank string) []opt {
 }
 
 func modelLabel(id, blank string) string {
-	return optLabel(modelOpts(id, blank), blank)
+	for _, m := range claudeModels {
+		if m.ID == id {
+			return m.Label
+		}
+	}
+	return cmp.Or(id, blank)
 }
 
 func optLabel(opts []opt, blank string) string {
@@ -257,7 +254,7 @@ func (s *Server) actionView(a AssistantAction, spawn bool, templates []TaskTempl
 		v.Repos = strings.Join(a.Task.Repos, " ")
 		v.Command = a.Task.request().command()
 		v.CanStart = open && spawn
-		v.ModelOpts, v.EffortOpts = modelOpts(a.Task.Model, "default"), effortOpts(a.Task.Effort, "default")
+		v.ModelOpts, v.EffortOpts = s.modelOpts(a.Task.Agent, a.Task.Model, "default"), effortOpts(a.Task.Effort, "default")
 		v.ModelName, v.EffortName = modelLabel(a.Task.Model, "default model"), cmp.Or(a.Task.Effort, "default effort")
 		v.TemplateOpts = templateOpts(templates, a.Task.Template, "default template")
 		v.TemplateName = optLabel(v.TemplateOpts, "default template")
@@ -468,7 +465,7 @@ func (s *Server) chooseModel(ctx context.Context, a AssistantAction, r *http.Req
 	}
 	t := *a.Task
 	if r.Form.Has("model") {
-		t.Model = r.FormValue("model")
+		t.Model = formModel(r.FormValue)
 	}
 	if r.Form.Has("effort") {
 		t.Effort = r.FormValue("effort")
@@ -567,7 +564,7 @@ func (s *Server) proposeAction(w http.ResponseWriter, r *http.Request) {
 		repos := append(strings.Fields(r.FormValue("repos")), r.Form["repo"]...)
 		a.Task = &ProposedTask{Branch: strings.TrimSpace(r.FormValue("branch")), Repos: repos, Project: strings.TrimSpace(r.FormValue("project")),
 			From: strings.TrimSpace(r.FormValue("from")), Message: r.FormValue("message"), Brief: strings.ReplaceAll(r.FormValue("brief"), "\r\n", "\n"),
-			Agent: strings.TrimSpace(r.FormValue("agent")), Model: strings.TrimSpace(r.FormValue("model")), Effort: strings.TrimSpace(r.FormValue("effort")),
+			Agent: strings.TrimSpace(r.FormValue("agent")), Model: formModel(r.FormValue), Effort: strings.TrimSpace(r.FormValue("effort")),
 			Why: r.FormValue("why"), Template: strings.TrimSpace(r.FormValue("template"))}
 	case "project":
 		a.Project = &ProposedProject{Name: strings.TrimSpace(r.FormValue("name")), Goal: r.FormValue("goal")}

@@ -985,8 +985,8 @@ func TestAssistantProposalNamesItsAgentAndModel(t *testing.T) {
 	if got := r.read("spawn"); got != "--detach\n--agent\ncodex\n--model\ngpt-5-codex\n--effort\nlow\nfix/by-hand\n-r\napi\n" {
 		t.Fatalf("New task passes them on: %q", got)
 	}
-	if code, _ := r.c.do("POST", "/assistant/actions/"+id+"/start", url.Values{"model": {"claude-opus-4"}, "effort": {"high"}}, nil); code != 200 || mustAction(t, r.store, a.ID).State != "pending" || strings.Contains(r.read("spawn"), "claude-opus-4") {
-		t.Fatalf("a model the panel does not offer starts nothing: %d", code)
+	if code, _ := r.c.do("POST", "/assistant/actions/"+id+"/start", url.Values{"model": {otherModel}, "model_other": {"two words"}, "effort": {"high"}}, nil); code != 200 || mustAction(t, r.store, a.ID).State != "pending" || strings.Contains(r.read("spawn"), "two words") {
+		t.Fatalf("a malformed model id starts nothing: %d", code)
 	}
 	if code, _ := r.c.do("POST", "/assistant/actions/"+id+"/start", url.Values{"model": {"claude-sonnet-5-5"}, "effort": {"medium"}}, nil); code != 200 {
 		t.Fatalf("start: %d", code)

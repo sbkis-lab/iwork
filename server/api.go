@@ -47,6 +47,7 @@ type Server struct {
 	EndStreams context.CancelFunc
 	assistant  *assistant
 	classifier *classifier
+	models     modelCatalog
 	// tmux types the operator's answers into agents' panes; answerMu keeps one
 	// send or one delivery of queued answers at a time.
 	tmux     tmuxRunner
