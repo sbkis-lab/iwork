@@ -452,3 +452,47 @@ func TestAWaitingHandOffIsWithdrawnWhenResolvedOrTypedInAfterFiveMinutes(t *test
 		t.Fatalf("a hand-off that waited five minutes is typed in mid-turn: %+v", ms)
 	}
 }
+
+const stubCodex = `#!/bin/sh
+out=""
+prev=""
+for a in "$@"; do
+  [ "$prev" = "-o" ] && out="$a"
+  prev="$a"
+done
+printf '%s\n' "$@" > "$STUB_DIR/codex-args"
+cat > "$STUB_DIR/codex-prompt"
+cp "$STUB_DIR/codex-answer" "$out"
+`
+
+func TestATriageRunsOnCodexWhenItsTypeSaysSo(t *testing.T) {
+	r := newReviewRig(t, true)
+	ctx := context.Background()
+	writeFiles(t, r.dir, map[string]string{"codexbin/codex": stubCodex,
+		"codex-answer": "### C1 · fix\nIt is right.\n\n```json\n{\"summary\":\"one fix\",\"verdicts\":[{\"id\":\"C1\",\"verdict\":\"fix\"}]}\n```"})
+	if err := os.Chmod(filepath.Join(r.dir, "codexbin", "codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Join(r.dir, "codexbin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := r.store.SaveAgentType(ctx, AgentType{Slug: "pr-comment-analyzer", Name: "PR Comment analyzer", Agent: "codex", Effort: "max",
+		Access: "read-only", AnswerFormat: "free", Instructions: "Weigh each finding."}, true, "test"); err != nil {
+		t.Fatal(err)
+	}
+	r.s.reviewRound(ctx)
+	if err := r.s.triage(ctx, r.only().ID); err != nil {
+		t.Fatal(err)
+	}
+	rv := r.only()
+	if rv.State != "delivered" || rv.Fix != 1 || rv.Model != "codex" {
+		t.Fatalf("triaged by codex and handed on: %+v", rv)
+	}
+	args, _ := os.ReadFile(filepath.Join(r.dir, "codex-args"))
+	for _, want := range []string{"exec\n", "--sandbox\nread-only\n", "--disable\nhooks\n", "-c\nmodel_reasoning_effort=xhigh\n", "--add-dir\n"} {
+		if !strings.Contains(string(args), want) {
+			t.Errorf("codex exec lacks %q:\n%s", want, args)
+		}
+	}
+	if prompt, _ := os.ReadFile(filepath.Join(r.dir, "codex-prompt")); !strings.Contains(string(prompt), "Weigh each finding.") {
+		t.Error("the type's instructions reach codex")
+	}
+}

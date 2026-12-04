@@ -408,18 +408,18 @@ func parseReviewPR(raw json.RawMessage, bots map[string]bool) ([]PRComment, bool
 	return out, true
 }
 
-// triageType is the agent type triages run as, with Sonnet at high effort for
-// what it leaves open. Triage always runs on Claude Code, headless.
+// triageType is the agent type triages run as, on its own CLI, model and
+// effort; Claude's Sonnet at high effort for what it leaves open. A codex type
+// with no model runs on Codex's own default model.
 func (s *Server) triageType(ctx context.Context, slug string) AgentType {
 	t, err := s.store.AgentType(ctx, slug)
 	if err != nil {
 		t = AgentType{Name: "built-in triage"}
 	}
-	t.Model = cmp.Or(t.Model, defaultTriageModel)
-	t.Effort = cmp.Or(t.Effort, defaultTriageEffort)
-	if t.Agent == "codex" {
-		t.Model, t.Effort = defaultTriageModel, defaultTriageEffort
+	if t.Agent != "codex" {
+		t.Model = cmp.Or(t.Model, defaultTriageModel)
 	}
+	t.Effort = cmp.Or(t.Effort, defaultTriageEffort)
 	return t
 }
 
@@ -462,7 +462,7 @@ func (s *Server) triage(ctx context.Context, id int64) error {
 		return err
 	}
 	moved, err := s.store.reviewMove(ctx, id, []string{"collecting"}, "triaging", map[string]any{
-		"agent_type": at.Slug, "model": at.Model, "effort": at.Effort, "started_at": s.store.at(), "note": "", "attempts": rv.Attempts + 1})
+		"agent_type": at.Slug, "model": cmp.Or(at.Model, at.Agent), "effort": at.Effort, "started_at": s.store.at(), "note": "", "attempts": rv.Attempts + 1})
 	if err != nil || !moved {
 		return err
 	}
@@ -531,18 +531,11 @@ func (s *Server) prDiff(ctx context.Context, rv PRReview) (string, string) {
 	return string(out), ""
 }
 
-// runTriage runs Claude Code headless with read-only tools in the PR's
-// worktree, able to read the task's other worktrees too.
+// runTriage runs the triage's agent, read-only, in the PR's worktree, able to
+// read the task's other worktrees too.
 func (s *Server) runTriage(ctx context.Context, dir, taskDir string, at AgentType, prompt string) (string, float64, error) {
-	bin := cmp.Or(s.config.Classifier.Claude, s.config.Assistant.Claude)
-	if bin == "" {
-		return "", 0, errors.New("Claude Code is not set up on this server")
-	}
-	args := append(headlessArgs(at.Model, "Read,Grep,Glob"), "--add-dir", taskDir)
-	if at.Effort != "" {
-		args = append(args, "--effort", at.Effort)
-	}
-	out, cost, err := runHeadless(ctx, bin, dir, args, prompt, triageTimeout, "triage")
+	out, cost, err := s.runAgent(ctx, agentJob{Agent: at.Agent, Model: at.Model, Effort: at.Effort, Dir: dir, ReadDirs: []string{taskDir},
+		Prompt: prompt, Timeout: triageTimeout, What: "triage"})
 	if err == nil && strings.TrimSpace(out) == "" {
 		err = errors.New("the triage answered nothing")
 	}
@@ -642,7 +635,7 @@ func triageDoc(rv PRReview, at AgentType, ans triageAnswer, findings string) str
 		fmt.Fprintf(&b, "%s · ", rv.Title)
 	}
 	fmt.Fprintf(&b, "head `%s` · %s from %s · triaged by %s (%s, %s effort)\n\n", shortOID(rv.HeadOID), plural(len(rv.Comments), "comment"),
-		strings.Join(reviewAuthors(rv.Comments), ", "), cmp.Or(at.Name, at.Slug), at.Model, at.Effort)
+		strings.Join(reviewAuthors(rv.Comments), ", "), cmp.Or(at.Name, at.Slug), cmp.Or(at.Model, at.Agent), at.Effort)
 	if ans.Summary != "" {
 		b.WriteString("**Summary:** " + ans.Summary + "\n\n")
 	}
