@@ -51,13 +51,25 @@
     }
   });
 
+  // Refreshes morph the page in place rather than replace it, so what did not
+  // change is not redrawn. What the reader opened or closed, and what they are
+  // typing, are theirs: a refresh does not undo them.
+  if (window.Idiomorph) {
+    Idiomorph.defaults.ignoreActiveValue = true;
+    Idiomorph.defaults.callbacks.beforeAttributeUpdated = function (attr, el) {
+      return !(attr === "open" && el.tagName === "DETAILS");
+    };
+  }
+
   // A transcript tile follows its newest lines unless the reader scrolled up
   // in it; that choice survives the tile's polling and the page's refreshes.
+  // The tile is laid out bottom-up (column-reverse), so scrollTop 0 is its
+  // newest line and scrolling up goes negative.
   var scrolled = {};
   document.addEventListener("scroll", function (e) {
     var t = e.target;
     if (!t.classList || !t.classList.contains("tile-body")) return;
-    scrolled[t.id] = t.scrollTop + t.clientHeight < t.scrollHeight - 24 ? t.scrollTop : null;
+    scrolled[t.id] = t.scrollTop < -24 ? t.scrollTop : null;
   }, true);
   // A run of calls the reader opened stays open through the tile's polling.
   var openRuns = {};
@@ -75,7 +87,7 @@
         if (openRuns[t.id + "|" + d.dataset.key]) d.open = true;
       });
       var at = scrolled[t.id];
-      t.scrollTop = at == null ? t.scrollHeight : at;
+      t.scrollTop = at == null ? 0 : at;
     });
   }
 

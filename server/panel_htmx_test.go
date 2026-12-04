@@ -345,7 +345,7 @@ func TestPanelNavigationSwapsOnlyMainAndTheSidebar(t *testing.T) {
 	_, _ = s.AddTodo(ctx, Scope{ProjectID: p.ID}, "retry webhooks")
 
 	_, plain := c.do("GET", "/p/billing", nil, nil)
-	for _, want := range []string{`<body hx-boost="true">`, `<div class="shell" hx-history-elt>`, `data-project="` + p.ID + `"`, `hx-disinherit="hx-select hx-swap"`, `id="go"`} {
+	for _, want := range []string{`<body hx-boost="true" hx-ext="morph">`, `hx-swap="morph:outerHTML"`, `/static/idiomorph-ext.min.js`, `<div class="shell" hx-history-elt>`, `data-project="` + p.ID + `"`, `hx-disinherit="hx-select hx-swap"`, `id="go"`} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("the layout lacks %s", want)
 		}

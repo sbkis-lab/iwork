@@ -8,9 +8,10 @@
 <meta name="iwork-asset" content="{{asset}}">
 <link rel="stylesheet" href="/static/app.css?v={{asset}}">
 <script src="/static/htmx.min.js"></script>
+<script src="/static/idiomorph-ext.min.js"></script>
 <script src="/static/app.js?v={{asset}}" defer></script>
 </head>
-<body hx-boost="true">
+<body hx-boost="true" hx-ext="morph">
 <header class="top">
   <button type="button" class="menu" id="menu" aria-label="Show navigation" aria-controls="side" aria-expanded="false">{{template "ico" "menu"}}</button>
   <a class="brand" href="/">iwork</a>
@@ -18,13 +19,13 @@
   <button type="button" class="askbtn" id="ask-open" aria-controls="as-drawer" aria-expanded="false" title="Ask iwork">Ask</button>
   <span class="grow"></span>
   {{if multi}}{{with .Me}}<span id="machine" class="machine" title="This panel's machine">{{.Name}}</span>{{end}}{{end}}
-  <span id="tools" class="tools" hx-get="/tools/chips" hx-trigger="iwork:changed from:body throttle:2s, every 15s" hx-swap="innerHTML">{{template "toolchips" .Tools}}</span>
+  <span id="tools" class="tools" hx-get="/tools/chips" hx-trigger="iwork:changed from:body throttle:2s, every 15s" hx-swap="morph:innerHTML">{{template "toolchips" .Tools}}</span>
   <span id="live" class="live" title="Live updates">offline</span>
 </header>
 {{with .Flash}}<div class="flash" role="status"><span>{{.}}</span><button type="button" class="mini quiet flash-x">dismiss</button></div>{{end}}
 <div class="shell" hx-history-elt>
-<nav id="side" class="side" aria-label="Projects and tasks"{{if .Boosted}} hx-swap-oob="outerHTML"{{end}}{{with .Nav}} hx-get="/nav?{{.Refresh}}" hx-trigger="iwork:any from:body throttle:1500ms, every 60s" hx-swap="innerHTML"{{end}}>{{with .Nav}}{{template "nav" .}}{{end}}</nav>
-<main id="main" data-project="{{with .Project}}{{.}}{{end}}" data-here="{{with .Here}}{{.}}{{end}}"{{if .Live}} hx-get="{{.Self}}" hx-trigger="iwork:changed from:body throttle:750ms{{with .Poll}}, every {{.}}{{end}}" hx-select="#main" hx-swap="outerHTML" hx-disinherit="hx-select hx-swap"{{end}}>
+<nav id="side" class="side" aria-label="Projects and tasks"{{if .Boosted}} hx-swap-oob="outerHTML"{{end}}{{with .Nav}} hx-get="/nav?{{.Refresh}}" hx-trigger="iwork:any from:body throttle:1500ms, every 60s" hx-swap="morph:innerHTML"{{end}}>{{with .Nav}}{{template "nav" .}}{{end}}</nav>
+<main id="main" data-project="{{with .Project}}{{.}}{{end}}" data-here="{{with .Here}}{{.}}{{end}}"{{if .Live}} hx-get="{{.Self}}" hx-trigger="iwork:changed from:body throttle:750ms{{with .Poll}}, every {{.}}{{end}}" hx-select="#main" hx-swap="morph:outerHTML" hx-disinherit="hx-select hx-swap"{{end}}>
 {{template "content" .}}
 </main>
 </div>
@@ -206,7 +207,7 @@
     {{if .TaskID}}<a href="/t/{{.TaskID}}">task</a>{{end}}
   </header>
   <div class="tile-info" id="info-{{.ID}}">{{template "infoinner" .Info}}</div>
-  <div class="tile-body" id="tile-{{.ID}}"{{if ne .State "ended"}} hx-get="/s/{{.ID}}/tail" hx-trigger="every 3s" hx-swap="innerHTML"{{end}}>{{template "tilebody" .Items}}</div>
+  <div class="tile-body" id="tile-{{.ID}}"{{if ne .State "ended"}} hx-get="/s/{{.ID}}/tail" hx-trigger="every 3s" hx-swap="morph:innerHTML"{{end}}><div class="tb">{{template "tilebody" .Items}}</div></div>
   {{template "msgbox" .}}
 </article>{{end}}
 
@@ -223,7 +224,7 @@
 
 {{define "subagents"}}{{if .}}<div class="sas">{{range .}}<div class="sa {{.State}}" title="{{.Tip}}"><span class="d">{{.Description}}</span><span class="m">{{.Label}}</span><span class="e">{{.StateLabel}}</span></div>{{end}}</div>{{end}}{{end}}
 
-{{define "tilepoll"}}{{template "tilebody" .Items}}<div id="info-{{.ID}}" hx-swap-oob="innerHTML">{{template "infoinner" .Info}}</div>{{end}}
+{{define "tilepoll"}}<div class="tb">{{template "tilebody" .Items}}</div><div id="info-{{.ID}}" hx-swap-oob="innerHTML">{{template "infoinner" .Info}}</div>{{end}}
 
 {{/* One pull request's rounds (comments triaged, or checks failing, a conflict, a queue drop told as is) under its name, newest first; the PR with the newest round leads. */}}
 {{define "reviewtable"}}{{if .}}<table class="grid reviews">
