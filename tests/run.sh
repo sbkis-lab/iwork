@@ -213,12 +213,15 @@ iw() {
   [[ -n "${WANT_AGENT:-}" ]] && env_args+=(IWORK_AGENT="$WANT_AGENT")
   [[ -n "${WANT_AGENT_ARGS_CLAUDE:-}" ]] && env_args+=(IWORK_AGENT_ARGS_CLAUDE="$WANT_AGENT_ARGS_CLAUDE")
   [[ -n "${WANT_AGENT_ARGS_CODEX:-}" ]] && env_args+=(IWORK_AGENT_ARGS_CODEX="$WANT_AGENT_ARGS_CODEX")
+  [[ -n "${WANT_CODEX_SANDBOX:-}" ]] && env_args+=(IWORK_CODEX_SANDBOX="$WANT_CODEX_SANDBOX")
+  # What Codex sets in the environment of the commands it sandboxes.
+  [[ -n "${WANT_IN_CODEX_SANDBOX:-}" ]] && env_args+=(CODEX_SANDBOX=seatbelt CODEX_SANDBOX_NETWORK_DISABLED=1)
   [[ -n "${WANT_MASTER_RC:-}" ]] && env_args+=(IWORK_MASTER_REMOTE_CONTROL="$WANT_MASTER_RC")
   # What 'iwork master' hands the session it starts, which the hooks register
   # as the master only with this.
   [[ -n "${WANT_MASTER_OF:-}" ]] && env_args+=(IWORK_MASTER_OF="$WANT_MASTER_OF")
 
-  env -u TMUX "${env_args[@]}" ${IW_GO_ENV[@]+"${IW_GO_ENV[@]}"} "${WANT_IWORK:-$IWORK_SRC}" "$@"
+  env -u TMUX -u CODEX_SANDBOX -u CODEX_SANDBOX_NETWORK_DISABLED "${env_args[@]}" ${IW_GO_ENV[@]+"${IW_GO_ENV[@]}"} "${WANT_IWORK:-$IWORK_SRC}" "$@"
 }
 
 # The suite's own calls to a sandbox server skip ~/.curlrc and any proxy, as
@@ -2092,6 +2095,8 @@ test_brief_from_refuses_what_the_server_does_not_hold() {
 }
 
 test_a_brief_starts_the_agent_on_a_pointer_to_iwork() {
+  # The prompt's shape is what is tested here, not the sandbox codex starts in.
+  local WANT_CODEX_SANDBOX=codex
   command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
   mk_repo backend
   printf '#!/bin/sh\nprintf "%%s" "$*" > "%s/codex-args"\n' "$SB" > "$SB/bin/codex"
@@ -5451,8 +5456,46 @@ test_model_and_effort_reach_codex_in_its_own_shape() {
     iw --detach --agent codex --model gpt-5-codex --effort max feat/one -r backend >/dev/null 2>&1
   local waited=0
   while (( waited < 50 )) && [[ ! -s "$SB/codex-argv" ]]; do command sleep 0.1; waited=$((waited + 1)); done
-  assert_eq "codex takes the model as a flag and the effort as config, max as xhigh" \
-    "--full-auto --model gpt-5-codex -c model_reasoning_effort=xhigh" "$(cat "$SB/codex-argv" 2>/dev/null)"
+  assert_contains "codex takes the model as a flag and the effort as config, max as xhigh" \
+    "--full-auto --model gpt-5-codex -c model_reasoning_effort=xhigh -c sandbox_workspace_write.network_access=true" "$(cat "$SB/codex-argv" 2>/dev/null)"
+}
+
+wait_for_codex_argv() {
+  local waited=0
+  while (( waited < 50 )) && [[ ! -s "$SB/codex-argv" ]]; do command sleep 0.1; waited=$((waited + 1)); done
+}
+
+test_codex_starts_in_a_sandbox_a_task_can_work_in() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/codex-argv"\n' "$SB" > "$SB/bin/codex"
+  chmod +x "$SB/bin/codex"
+
+  WANT_TMUX=1 iw --detach --agent codex feat/one -r backend >/dev/null 2>&1
+  wait_for_codex_argv
+  local argv
+  argv="$(cat "$SB/codex-argv" 2>/dev/null)"
+  assert_contains "workspace-write, as a task needs it" "--sandbox workspace-write -c sandbox_workspace_write.network_access=true" "$argv"
+  assert_contains "the repositories are writable: a worktree commits into its main checkout" "sandbox_workspace_write.writable_roots=[\"$SB_REPOS\",\"$SB_TASKS\"" "$argv"
+
+  : > "$SB/codex-argv"
+  WANT_CODEX_SANDBOX=full WANT_TMUX=1 iw --detach --agent codex feat/two -r backend >/dev/null 2>&1
+  wait_for_codex_argv
+  argv="$(cat "$SB/codex-argv" 2>/dev/null)"
+  assert_contains "full runs it as claude runs" "--sandbox danger-full-access" "$argv"
+  assert_no_grep_str "with nothing else to open" "network_access" "$argv"
+
+  : > "$SB/codex-argv"
+  WANT_CODEX_SANDBOX=codex WANT_AGENT_ARGS_CODEX="--full-auto" WANT_TMUX=1 iw --detach --agent codex feat/three -r backend >/dev/null 2>&1
+  wait_for_codex_argv
+  assert_eq "codex leaves Codex's own config alone" "--full-auto" "$(cat "$SB/codex-argv" 2>/dev/null)"
+}
+
+test_inside_codex_sandbox_the_cli_says_why_it_cannot_reach_the_server() {
+  local out
+  out="$(WANT_SERVER_URL=http://127.0.0.1:9 WANT_IN_CODEX_SANDBOX=1 WANT_AUTOSTART=on iw todos -p anything 2>&1)"
+  assert_contains "it names the sandbox" "Codex's sandbox, which has no network" "$out"
+  assert_no_grep_str "and starts no server from inside it" "starting this machine's server" "$out"
 }
 
 test_a_model_or_effort_it_cannot_take_is_refused() {
@@ -5464,6 +5507,8 @@ test_a_model_or_effort_it_cannot_take_is_refused() {
 }
 
 test_a_first_prompt_is_shaped_for_the_agent() {
+  # The prompt's shape is what is tested here, not the sandbox codex starts in.
+  local WANT_CODEX_SANDBOX=codex
   command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
   mk_repo backend
   printf '#!/bin/sh\necho "CODEX RAN: $*"\n' > "$SB/bin/codex"
@@ -5484,6 +5529,8 @@ test_a_first_prompt_is_shaped_for_the_agent() {
 }
 
 test_a_long_first_prompt_reaches_the_agent_whole() {
+  # The prompt's shape is what is tested here, not the sandbox codex starts in.
+  local WANT_CODEX_SANDBOX=codex
   command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
   mk_repo backend
   printf '#!/bin/sh\nprintf "%%s" "$*" > "%s/codex-args"\n' "$SB" > "$SB/bin/codex"

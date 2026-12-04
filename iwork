@@ -3,7 +3,7 @@ set -euo pipefail
 
 SELF_PATH="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/$(basename "${BASH_SOURCE[0]:-$0}")"
 IWORK_CONFIG_FILE="${IWORK_CONFIG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/iwork/config}"
-IWORK_CONFIG_VARS=(IWORK_REPO_DIR IWORK_TASKS_DIR IWORK_PROJECTS_DIR IWORK_TMUX_SESSION IWORK_PROJECTS_TMUX_SESSION IWORK_REPOS_TMUX_SESSION IWORK_EDITOR IWORK_NO_TMUX IWORK_NO_CONTEXT IWORK_DETACH IWORK_BIG IWORK_ASSUME_YES IWORK_PROJECT IWORK_SHOW_LOG_LINES IWORK_SESSION_MARKERS IWORK_UPDATE_CLAUDE IWORK_UPDATE_CODEX IWORK_RESUME_CLAUDE IWORK_RESUME_CODEX IWORK_AGENT IWORK_AGENT_ARGS_CLAUDE IWORK_AGENT_ARGS_CODEX IWORK_MASTER_REMOTE_CONTROL IWORK_SERVER_URL IWORK_SERVER_TOKEN IWORK_SERVER_DB IWORK_SERVER_BIN IWORK_SERVER_AUTOSTART IWORK_PR_SYNC IWORK_PR_SYNC_INTERVAL IWORK_PR_SYNC_DAYS IWORK_GH IWORK_CONTEXT_WINDOWS IWORK_CODEX_DIR IWORK_CLAUDE IWORK_ASSISTANT_MODEL IWORK_ASSISTANT_TOOLS)
+IWORK_CONFIG_VARS=(IWORK_REPO_DIR IWORK_TASKS_DIR IWORK_PROJECTS_DIR IWORK_TMUX_SESSION IWORK_PROJECTS_TMUX_SESSION IWORK_REPOS_TMUX_SESSION IWORK_EDITOR IWORK_NO_TMUX IWORK_NO_CONTEXT IWORK_DETACH IWORK_BIG IWORK_ASSUME_YES IWORK_PROJECT IWORK_SHOW_LOG_LINES IWORK_SESSION_MARKERS IWORK_UPDATE_CLAUDE IWORK_UPDATE_CODEX IWORK_RESUME_CLAUDE IWORK_RESUME_CODEX IWORK_AGENT IWORK_AGENT_ARGS_CLAUDE IWORK_AGENT_ARGS_CODEX IWORK_MASTER_REMOTE_CONTROL IWORK_SERVER_URL IWORK_SERVER_TOKEN IWORK_SERVER_DB IWORK_SERVER_BIN IWORK_SERVER_AUTOSTART IWORK_PR_SYNC IWORK_PR_SYNC_INTERVAL IWORK_PR_SYNC_DAYS IWORK_GH IWORK_CONTEXT_WINDOWS IWORK_CODEX_DIR IWORK_CLAUDE IWORK_ASSISTANT_MODEL IWORK_ASSISTANT_TOOLS IWORK_CODEX_SANDBOX)
 
 # Names that arrived from the environment rather than the config file, filled
 # in by load_config and read only by 'iwork config'.
@@ -803,6 +803,42 @@ apply_agent_overrides() {
   esac
 }
 
+# Codex runs the model's commands in a sandbox of its own whose default has no
+# network and writes only under the working folder, so iwork's server, gh, the
+# package caches and a worktree's git directory (in the main checkout) are all
+# out of reach, and a task agent can do nothing useful. iwork starts it with
+# what a task needs: network, and writes to the repositories, tasks and
+# projects folders and the caches. A sandbox chosen in IWORK_AGENT_ARGS_CODEX
+# keeps its mode; IWORK_CODEX_SANDBOX=full runs codex without one, as claude
+# runs, and =codex leaves codex's own config alone.
+codex_sandbox_args() {
+  local mode="${IWORK_CODEX_SANDBOX:-workspace}"
+  local arg=""
+  local chosen=""
+  local roots=""
+  local dir=""
+
+  CODEX_SANDBOX_ARGS=()
+  [[ "$mode" != codex ]] || return 0
+  for arg in "$@"; do
+    case "$arg" in
+      --dangerously-bypass-approvals-and-sandbox|danger-full-access|sandbox_mode=*danger-full-access*) return 0 ;;
+      --sandbox|--sandbox=*|-s|--full-auto|sandbox_mode=*) chosen=1 ;;
+    esac
+  done
+  if [[ "$mode" == full ]]; then
+    [[ -n "$chosen" ]] || CODEX_SANDBOX_ARGS=(--sandbox danger-full-access)
+    return 0
+  fi
+  [[ -n "$chosen" ]] || CODEX_SANDBOX_ARGS=(--sandbox workspace-write)
+  for dir in "$REPO_DIR" "$TASKS_DIR" "$PROJECTS_DIR" "$HOME/.cache" "$HOME/.npm" "$HOME/Library/Caches" "${XDG_STATE_HOME:-$HOME/.local/state}/iwork"; do
+    [[ -n "$dir" && -d "$dir" && "$dir" != *'"'* ]] || continue
+    roots="${roots:+$roots,}\"$dir\""
+  done
+  CODEX_SANDBOX_ARGS+=(-c sandbox_workspace_write.network_access=true)
+  [[ -z "$roots" ]] || CODEX_SANDBOX_ARGS+=(-c "sandbox_workspace_write.writable_roots=[$roots]")
+}
+
 # How each CLI takes a first prompt, which is not the same shape twice: claude
 # reads it after a '--', codex takes it as its argument. Knowing this is iwork's
 # job rather than the operator's, so it is not config.
@@ -815,6 +851,10 @@ agent_message_args() {
   extra="$(agent_start_args "$agent")"
   [[ -z "$extra" ]] || AGENT_ARGS=($extra)
   apply_agent_overrides "$agent"
+  if [[ "$agent" == codex ]]; then
+    codex_sandbox_args ${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}
+    AGENT_ARGS+=(${CODEX_SANDBOX_ARGS[@]+"${CODEX_SANDBOX_ARGS[@]}"})
+  fi
 
   [[ -n "$INITIAL_MESSAGE" ]] || return 0
 
@@ -4853,7 +4893,15 @@ agent_resume_command() {
 
   case "$tool" in
     claude) printf 'claude --continue\n' ;;
-    codex) printf 'codex resume --last\n' ;;
+    codex)
+      local extra="" cmd="codex resume --last" arg=""
+      extra="$(agent_start_args codex)"
+      codex_sandbox_args $extra
+      for arg in ${CODEX_SANDBOX_ARGS[@]+"${CODEX_SANDBOX_ARGS[@]}"}; do
+        cmd+=" $(printf '%q' "$arg")"
+      done
+      printf '%s\n' "$cmd"
+      ;;
     *) return 1 ;;
   esac
 }
@@ -6638,6 +6686,9 @@ server_request_once() {
     SERVER_STATUS="000"
     SERVER_WAS_DOWN=1
     SERVER_BODY="cannot reach the iwork server at $IWORK_SERVER_URL ($(head -c 300 "$tmp.err" 2>/dev/null | tr '\n' ' ')). Start it with 'iwork server start'."
+    if [[ "${CODEX_SANDBOX_NETWORK_DISABLED:-}" == 1 ]]; then
+      SERVER_BODY="cannot reach the iwork server at $IWORK_SERVER_URL: this runs in Codex's sandbox, which has no network. Start Codex through iwork ('iwork codex <task>', or --agent codex), which allows it, or set network_access = true under [sandbox_workspace_write] in ~/.codex/config.toml."
+    fi
     server_bin >/dev/null 2>&1 ||
       SERVER_BODY="this iwork keeps its memory in the iwork server, which is not built on this machine yet. Build it with 'iwork server build' (needs Go), then move older projects in with 'iwork migrate' (docs/migrate.md)."
   elif [[ "$SERVER_STATUS" == 2* && -n "${SERVER_OUT:-}" ]]; then
@@ -6673,6 +6724,8 @@ server_autostart() {
 }
 
 server_autostart_enabled() {
+  # Inside an agent's sandbox a server would start boxed in, or not at all.
+  [[ -z "${CODEX_SANDBOX:-}" ]] || return 1
   case "$IWORK_SERVER_AUTOSTART" in
     off|0|no|false) return 1 ;;
   esac
