@@ -1,0 +1,57 @@
+{{define "content"}}
+<div class="narrow">
+<h1>New task</h1>
+{{if .Spawn}}<p class="note">Runs <code>iwork --detach</code> on {{with .Me}}{{.Name}}{{end}}, as a master would: worktrees are created on this machine, the agent starts in a background window, and your tmux client stays where it is.</p>
+{{else}}<p class="note">Starting tasks from the panel is off on this server (it runs without <code>--allow-spawn</code>). The form below still puts the task together: save the brief to a file and run <code>iwork --brief &lt;file&gt; &lt;branch&gt; -r &lt;repos&gt; -p &lt;project&gt;</code> in a terminal. The todos stay in the queue.</p>{{end}}
+{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+{{if .Done}}<p class="ok">Started.</p>{{end}}
+{{with .Assigned}}<p class="ok">{{len $.Todos}} todo{{if ne (len $.Todos) 1}}s{{end}} assigned to <a href="/t/{{.ID}}">{{.Name}}</a>.</p>{{end}}
+{{with .AssignError}}<p class="error">Todos not assigned: {{.}}</p>{{end}}
+{{if .Output}}<pre class="text">{{.Output}}</pre>{{end}}
+{{with .Action}}<p class="note">Proposed by the assistant; its conversation is under History in the Ask drawer.</p>{{end}}
+<form method="post" action="/new" hx-post="/new" hx-push-url="true" hx-headers='{"X-Iwork-Nav":"1"}' class="stack">
+  {{with .Action}}<input type="hidden" name="action" value="{{.ID}}">{{end}}
+  <label>Project
+    <select name="project"><option value="" data-template="{{.OutsideTemplate}}">none</option>{{range .Projects}}<option data-template="{{index $.ProjectTemplates .Name}}"{{if eq2 .Name $.Selected}} selected{{end}}>{{.Name}}</option>{{end}}</select>
+  </label>
+  <label>Branch <input name="branch" required placeholder="feat/thing" value="{{with .Req}}{{.Branch}}{{end}}"></label>
+  <fieldset class="choices">
+    <legend>Repos</legend>
+    {{if or .Groups .Repos}}
+    <input type="search" placeholder="Filter" data-filter="repo-choices" autocomplete="off">
+    <div id="repo-choices">
+      {{if .Groups}}<div class="choice-grid groups">{{range .Groups}}
+        <label class="choice"><input type="checkbox" name="repo" value="@{{.Name}}"{{if index $.Chosen (printf "@%s" .Name)}} checked{{end}}> <span>@{{.Name}}</span> <span class="muted small">{{.Repos}}</span></label>{{end}}
+      </div>{{end}}
+      <div class="choice-grid">{{range .Repos}}
+        <label class="choice"><input type="checkbox" name="repo" value="{{.}}"{{if index $.Chosen .}} checked{{end}}> {{.}}</label>{{end}}
+      </div>
+    </div>
+    <label class="small">Not listed? <input name="repos" placeholder="repo or @group, by name" value="{{.ExtraRepos}}"></label>
+    {{else}}
+    <input name="repos" required placeholder="rent-api rent-frontend-v2 or @group" value="{{with .Req}}{{range .Repos}}{{.}} {{end}}{{end}}">
+    {{end}}
+  </fieldset>
+  <label>Template <select name="template" data-follow-project>{{range .TemplateOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+    <span class="small">the executor the task starts as, and its companions; <a href="/agents">Agents</a> lists them</span></label>
+  <div class="row3">
+    <label>Agent <select name="agent">{{range .AgentOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <label>Model <select name="model" data-models="{{.ModelsJSON}}">{{range .ModelOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+      <input name="model_other" class="model-other" placeholder="model id" autocomplete="off" spellcheck="false" hidden></label>
+    <label>Effort <select name="effort">{{range .EffortOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+  </div>
+  <label>Stack on (optional) <input name="from" list="live-tasks" placeholder="task or branch" value="{{with .Req}}{{.From}}{{end}}"></label>
+  <datalist id="live-tasks">{{range .Tasks}}<option value="{{.}}">{{end}}</datalist>
+  {{if .Todos}}
+  <fieldset class="choices">
+    <legend>Todos it takes over</legend>
+    <ul class="list">{{range .Todos}}<li title="{{.Text}}"><input type="hidden" name="todo" value="{{.ID}}"><code class="muted">{{.Handle}}</code> {{.Text}}</li>{{end}}</ul>
+    <span class="small muted">They are assigned to the task once it exists, and return to the queue if it closes with them open.</span>
+  </fieldset>
+  {{end}}
+  <label>Brief (optional) <textarea name="brief" rows="{{if .Todos}}12{{else}}4{{end}}" placeholder="Stored as the task's BRIEF.md">{{with .Req}}{{.Brief}}{{end}}</textarea></label>
+  <label>First prompt (optional) <textarea name="message" rows="6" placeholder="What the agent should do first">{{with .Req}}{{.Message}}{{end}}</textarea></label>
+  <button>Start task</button>
+</form>
+</div>
+{{end}}

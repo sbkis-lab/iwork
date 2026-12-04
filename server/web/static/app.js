@@ -1,0 +1,1554 @@
+// One event stream for the whole panel: pages are swapped in place, so this
+// script, its event source and the assistant drawer live as long as the tab.
+// Every write on the server arrives as a 'change'; the page re-fetches its own
+// main section (see layout.html), so what is shown is always rendered by the
+// server, never patched here.
+(function () {
+  if (window.iworkPanel) return;
+  window.iworkPanel = true;
+  var live = document.getElementById("live");
+  var source;
+
+  function here() {
+    var m = document.getElementById("main");
+    return m ? m.dataset : {};
+  }
+
+  function connect() {
+    if (source) return;
+    source = new EventSource("/api/events");
+    source.onopen = function () {
+      live.textContent = "live";
+      live.classList.add("on");
+    };
+    source.onerror = function () {
+      live.textContent = "reconnecting";
+      live.classList.remove("on");
+    };
+    // A change refreshes the page only when it can be about what the page
+    // shows: its project's, its task's, or one of neither. Tool runs move only
+    // the tool chips.
+    source.addEventListener("change", function (e) {
+      var ev = {};
+      try { ev = JSON.parse(e.data); } catch (_) {}
+      if (ev.kind === "tool") {
+        htmx.trigger(document.body, "iwork:tool");
+        if (location.pathname === "/tools") htmx.trigger(document.body, "iwork:changed");
+        return;
+      }
+      var h = here();
+      var task = (h.here || "").indexOf("/t/") === 0 ? h.here.slice(3) : "";
+      if ((!h.project || !ev.project || ev.project === h.project) && (!task || !ev.task || ev.task === task)) {
+        htmx.trigger(document.body, "iwork:changed");
+      }
+      htmx.trigger(document.body, "iwork:any");
+    });
+    source.addEventListener("lines", function (e) {
+      var ev = {};
+      try { ev = JSON.parse(e.data); } catch (_) {}
+      if (ev.session) htmx.trigger(document.body, "iwork:lines-" + ev.session);
+    });
+  }
+
+  // Typing into a form must not be wiped by a refresh of the section it is in;
+  // a hidden tab need not poll transcripts.
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var active = document.activeElement;
+    if (e.detail.elt.id === "main" && active && /INPUT|TEXTAREA|SELECT/.test(active.tagName) && active.value) {
+      e.preventDefault();
+    }
+    if (document.hidden && (e.detail.elt.classList.contains("tile-body") || e.detail.elt.id === "tools" || e.detail.elt.id === "side")) {
+      e.preventDefault();
+    }
+    if (e.detail.elt.id === "side" && active && e.detail.elt.contains(active) && active.value) {
+      e.preventDefault();
+    }
+  });
+
+  // Refreshes morph the page in place rather than replace it, so what did not
+  // change is not redrawn. What the reader opened or closed, and what they are
+  // typing, are theirs: a refresh does not undo them.
+  if (window.Idiomorph) {
+    Idiomorph.defaults.ignoreActiveValue = true;
+    Idiomorph.defaults.callbacks.beforeAttributeUpdated = function (attr, el) {
+      return !(attr === "open" && el.tagName === "DETAILS");
+    };
+  }
+
+  // A transcript tile follows its newest lines unless the reader scrolled up
+  // in it; that choice survives the tile's polling and the page's refreshes.
+  // The tile is laid out bottom-up (column-reverse), so scrollTop 0 is its
+  // newest line and scrolling up goes negative.
+  var scrolled = {};
+  document.addEventListener("scroll", function (e) {
+    var t = e.target;
+    if (!t.classList || !t.classList.contains("tile-body")) return;
+    scrolled[t.id] = t.scrollTop < -24 ? t.scrollTop : null;
+  }, true);
+  // A task's session opens in a pane beside the master. The pane lives outside
+  // #main, so the page's refreshes leave it alone; its tile keeps itself
+  // current like any other.
+  var peek = null;
+  function peekClose() {
+    if (!peek) return;
+    peek.remove();
+    peek = null;
+    document.querySelectorAll(".trow.peeking").forEach(function (r) { r.classList.remove("peeking"); });
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-peek]");
+    if (b) {
+      var same = peek && peek.dataset.session === b.dataset.session;
+      peekClose();
+      if (same) return;
+      peek = document.createElement("aside");
+      peek.className = "peek";
+      peek.dataset.session = b.dataset.session;
+      peek.setAttribute("aria-label", "Task session");
+      peek.innerHTML = '<div class="peek-head"><span class="muted">Esc closes</span><button type="button" class="mini quiet peek-x">Close</button></div><div class="peek-body"><p class="quiet-line">Loading…</p></div>';
+      document.body.appendChild(peek);
+      var row = b.closest(".trow");
+      if (row) row.classList.add("peeking");
+      htmx.ajax("GET", b.dataset.peek, { target: peek.querySelector(".peek-body"), swap: "innerHTML" }).then(function () {
+        if (peek) pinTiles(peek);
+        var box = peek && peek.querySelector("form.msgbox textarea");
+        if (box) box.focus();
+      });
+      return;
+    }
+    if (e.target.closest && e.target.closest(".peek-x")) peekClose();
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && peek && !e.defaultPrevented) peekClose();
+  });
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    if (e.detail.boosted) peekClose();
+  });
+
+  // A run of calls the reader opened stays open through the tile's polling.
+  var openRuns = {};
+  document.addEventListener("toggle", function (e) {
+    var d = e.target;
+    var t = d.matches && d.matches("details.calls") && d.closest(".tile-body");
+    if (!t) return;
+    var k = t.id + "|" + d.dataset.key;
+    if (d.open) openRuns[k] = true;
+    else delete openRuns[k];
+  }, true);
+  function pinTiles(root) {
+    root.querySelectorAll(".tile-body").forEach(function (t) {
+      t.querySelectorAll("details.calls:not([open])").forEach(function (d) {
+        if (openRuns[t.id + "|" + d.dataset.key]) d.open = true;
+      });
+      var at = scrolled[t.id];
+      t.scrollTop = at == null ? 0 : at;
+    });
+  }
+
+  // What the reader opened (a clamped row, a folded section) or ticked
+  // survives the live refreshes, which would otherwise reset it every few
+  // seconds.
+  var opened = {};
+  var folded = {};
+
+  function markLong(root) {
+    root.querySelectorAll(".clamp").forEach(function (c) {
+      if (opened[c.dataset.key]) c.classList.add("open");
+      if (c.scrollHeight > c.clientHeight + 1 || c.scrollWidth > c.clientWidth + 1 || c.classList.contains("open")) c.classList.add("long");
+    });
+    root.querySelectorAll("details[id]").forEach(function (d) {
+      if (d.id in folded) d.open = folded[d.id];
+    });
+    syncSel();
+  }
+
+  document.addEventListener("click", function (e) {
+    if (e.target.closest && e.target.closest(".flash-x")) {
+      e.target.closest(".flash").remove();
+      return;
+    }
+    var c = e.target.closest && e.target.closest(".clamp.long");
+    if (!c || e.target.closest("a, summary, button, form, input") || window.getSelection().toString()) return;
+    c.classList.toggle("open");
+    opened[c.dataset.key] = c.classList.contains("open");
+  });
+
+  document.addEventListener("toggle", function (e) {
+    if (e.target.tagName === "DETAILS" && e.target.id) folded[e.target.id] = e.target.open;
+  }, true);
+
+  // A command an agent asks you to run is copied, never run for you.
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-copy]");
+    if (!b || !navigator.clipboard) return;
+    navigator.clipboard.writeText(b.dataset.copy).then(function () {
+      var was = b.textContent;
+      b.textContent = "copied";
+      setTimeout(function () { b.textContent = was; }, 1500);
+    }).catch(function () {});
+  });
+
+  // Moving to another page swaps #main and, out of band, the sidebar; what is
+  // outside them (the top bar, the switcher, the drawer and a running stream)
+  // is never touched. A refresh swaps #main too, and leaves the reader where
+  // they were.
+  var keepY = null;
+  var sideY = null;
+  var kept = null;
+  var navReq = null;
+
+  function navigated(d) {
+    return !!(d.boosted || (d.requestConfig && d.requestConfig.headers && d.requestConfig.headers["X-Iwork-Nav"]));
+  }
+
+  // A control a swap redraws is found again by what it does, so focus stays.
+  function focusKey(el) {
+    if (el.id) return "#" + el.id;
+    var f = el.closest("form");
+    var d = el.closest("details[id]");
+    var k = el.closest("[data-key]");
+    return [el.tagName, el.getAttribute("name") || "", el.getAttribute("hx-post") || "", f ? f.getAttribute("hx-post") || f.getAttribute("action") || "" : "",
+      d ? d.id : "", k ? k.dataset.key : "", el.value || el.textContent.trim()].join("|");
+  }
+  function findFocus(root, key) {
+    var all = root.querySelectorAll("button, input, select, textarea, summary, a[href]");
+    for (var i = 0; i < all.length; i++) if (focusKey(all[i]) === key) return all[i];
+    return null;
+  }
+
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var d = e.detail;
+    if (!d.boosted) return;
+    // A link to another site is not the panel's to swap in.
+    if (new URL(d.pathInfo.finalRequestPath, location.href).origin !== location.origin) {
+      e.preventDefault();
+      window.open(d.pathInfo.finalRequestPath, "_blank", "noopener");
+      return;
+    }
+    // Only the last page asked for may arrive.
+    if (navReq) navReq.abort();
+    navReq = d.xhr;
+  });
+  document.addEventListener("htmx:sendError", function (e) {
+    if (e.detail.boosted) location.href = e.detail.pathInfo.finalRequestPath;
+  });
+
+  document.addEventListener("htmx:beforeSwap", function (e) {
+    var d = e.detail;
+    // The page a link or form asked for is shown whatever its status; a
+    // background action that is refused is told beside its control instead.
+    if (d.boosted && d.xhr.status >= 400) {
+      d.shouldSwap = true;
+      d.isError = false;
+    }
+    // A hidden page cannot play the cross-fade, and htmx would report it as an error.
+    if (document.hidden && navigated(d)) d.swapOverride = "outerHTML";
+    var t = d.target;
+    if (!t) return;
+    if (t.id === "main" && !navigated(d)) keepY = window.scrollY;
+    if (t.id === "side") sideY = t.scrollTop;
+    var a = document.activeElement;
+    kept = !navigated(d) && a && a !== document.body && t.contains(a) ? { target: t, key: focusKey(a), row: !!a.closest("li, tr") && t.id !== "main" } : null;
+  });
+  document.addEventListener("htmx:oobBeforeSwap", function (e) {
+    if (e.detail.target && e.detail.target.id === "side") sideY = e.detail.target.scrollTop;
+  });
+
+  function enhance() {
+    restoreDrafts(document);
+    markLong(document);
+    pinTiles(document);
+    applyNav(document);
+    applyFilter();
+    applyTab();
+    applyPRGroup();
+  }
+
+  // The PRs page remembers how Your open PRs are grouped; a ?group= in the
+  // address wins, and the page replaces its own URL so Back does not return
+  // to the ungrouped one.
+  var prGroupKey = "iwork.prgroup";
+  function applyPRGroup() {
+    var seg = document.getElementById("pr-group");
+    if (!seg || seg.dataset.explicit) return;
+    var want = null;
+    try { want = localStorage.getItem(prGroupKey); } catch (_) {}
+    var link = want === "project" && seg.querySelector('a[data-group="project"]:not(.on)');
+    if (link) setTimeout(function () { link.click(); }, 0);
+  }
+  document.addEventListener("click", function (e) {
+    var a = e.target.closest && e.target.closest("#pr-group a[data-group]");
+    if (a) try { localStorage.setItem(prGroupKey, a.dataset.group); } catch (_) {}
+  });
+
+  // The reader arrives at the top of a page they opened, or at the part of it
+  // the link named; one with a conversation on it ends at its newest line.
+  function arrive() {
+    setMenu(false);
+    var at = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    if (at) at.scrollIntoView();
+    else window.scrollTo(0, document.querySelector(".fullbody") ? document.body.scrollHeight : 0);
+  }
+
+  document.addEventListener("htmx:afterSettle", function (e) {
+    var d = e.detail;
+    var t = d.elt;
+    if (t.classList && t.classList.contains("tile-body")) {
+      pinTiles(t.parentNode);
+      return;
+    }
+    enhance();
+    var side = document.getElementById("side");
+    if (sideY !== null && side) side.scrollTop = sideY;
+    sideY = null;
+    if (navigated(d)) {
+      keepY = null;
+      arrive();
+    } else if (keepY !== null && t.id === "main") {
+      if (window.scrollY !== keepY) window.scrollTo(0, keepY);
+      keepY = null;
+    }
+    if (kept && kept.target === d.target) {
+      var root = e.target && e.target.nodeType === 1 ? e.target : document;
+      var f = findFocus(root, kept.key) || (kept.row && root.querySelector(".acts button, .acts summary"));
+      if (f && (document.activeElement === document.body || !document.contains(document.activeElement))) f.focus({ preventScroll: true });
+      kept = null;
+    }
+  });
+
+  // Back and Forward bring the page's section back from htmx's cache; what the
+  // cache holds is as old as it was left, so the page asks for the current one.
+  document.addEventListener("htmx:historyRestore", function () {
+    enhance();
+    setMenu(false);
+    htmx.trigger(document.body, "iwork:changed");
+    htmx.trigger(document.body, "iwork:any");
+  });
+  document.addEventListener("htmx:beforeHistorySave", function (e) {
+    e.detail.historyElt.querySelectorAll(".flash.inl, .pending").forEach(function (x) {
+      if (x.classList.contains("pending")) x.classList.remove("pending");
+      else x.remove();
+    });
+  });
+
+  document.addEventListener("DOMContentLoaded", function () {
+    enhance();
+    if (document.querySelector(".fullbody")) window.scrollTo(0, document.body.scrollHeight);
+  });
+
+  // Moves to a page the way a link does: only #main and the sidebar change.
+  function go(url) {
+    var a = document.getElementById("go");
+    if (!a || !window.htmx) {
+      location.href = url;
+      return;
+    }
+    // htmx reads a link's href when it processes it, so it must do so again.
+    a.setAttribute("href", url);
+    htmx.process(a);
+    a.click();
+  }
+
+  // The assistant drawer, on every page. It holds one conversation at a time;
+  // opened after a page load it returns to the last one if that was active in
+  // the last half hour. A running turn streams over SSE (text as it is said,
+  // the tool it is in); when it ends the finished conversation is read from
+  // the transcript once.
+  var drawer = document.getElementById("as-drawer");
+  var asConv = document.getElementById("as-conv");
+  var asq = document.getElementById("as-q");
+  var asModel = document.getElementById("as-model");
+  var asJump = document.getElementById("as-jump");
+  var asHist = document.getElementById("as-history");
+  var asTray = document.getElementById("as-tray");
+  // The proposals expanded in the tray, by id, kept across the reloads that
+  // follow every turn and every Start.
+  var asOpen = {};
+  var asLastKey = "iwork.assistant.last";
+  var asLastFor = 30 * 60 * 1000;
+  var asThread = "";
+  var asStream = null;
+  var asBusy = false;
+  var asFollow = true;
+  var asBlocks = 0;
+  var asLoads = 0;
+  var asDoing = "";
+  var asEmpty = asConv.innerHTML;
+
+  function drawerOpen() {
+    drawer.classList.add("on");
+    document.getElementById("ask-open").setAttribute("aria-expanded", "true");
+    if (!asq.disabled) asq.focus();
+  }
+  function drawerClose() {
+    drawer.classList.remove("on");
+    asHist.hidden = true;
+    document.getElementById("ask-open").setAttribute("aria-expanded", "false");
+  }
+  function toEnd() {
+    asConv.scrollTop = asConv.scrollHeight;
+    asFollow = true;
+    asJump.hidden = true;
+  }
+  // The list follows the newest message unless the reader scrolled up.
+  function keepFollowing() {
+    if (asFollow) toEnd();
+    else asJump.hidden = false;
+  }
+  asConv.addEventListener("scroll", function () {
+    asFollow = asConv.scrollTop + asConv.clientHeight >= asConv.scrollHeight - 40;
+    if (asFollow) asJump.hidden = true;
+  });
+  asJump.addEventListener("click", toEnd);
+
+  // The activity line: the tool the turn is in, else what it is doing.
+  function showDoing() {
+    var l = document.getElementById("as-live");
+    if (!l) return;
+    var said = l.querySelector(".as-now").textContent.trim();
+    l.querySelector(".as-doing").textContent = (asDoing || (said ? "writing" : "thinking")) + "…";
+  }
+  function setBusy(b) {
+    asBusy = b;
+    document.getElementById("as-send").hidden = b;
+    document.getElementById("as-stop").hidden = !b;
+    document.getElementById("as-stop").disabled = false;
+  }
+  function setTitle(t) {
+    document.getElementById("as-title").textContent = t || "Ask iwork";
+  }
+  function closeStream() {
+    if (asStream) asStream.close();
+    asStream = null;
+  }
+  function convRoot() {
+    var r = asConv.querySelector(".as-thread");
+    if (!r) {
+      asConv.textContent = "";
+      r = el("div", "as-thread");
+      asConv.appendChild(r);
+    }
+    return r;
+  }
+  function liveEl() {
+    var l = document.getElementById("as-live");
+    if (!l) {
+      l = el("div", "as-live");
+      l.id = "as-live";
+      l.appendChild(el("div", "as-frozen"));
+      l.appendChild(el("div", "as-now"));
+      l.appendChild(el("div", "as-doing", "thinking…"));
+      convRoot().appendChild(l);
+    }
+    return l;
+  }
+  function convFailed(text) {
+    var l = document.getElementById("as-live");
+    if (l) l.remove();
+    convRoot().appendChild(el("p", "error as-err", text));
+    setBusy(false);
+    keepFollowing();
+  }
+  function rememberConv() {
+    if (!asThread) return;
+    try { localStorage.setItem(asLastKey, JSON.stringify({ id: asThread, at: Date.now() })); } catch (_) {}
+  }
+  function forgetConv() {
+    try { localStorage.removeItem(asLastKey); } catch (_) {}
+  }
+  function lastConv() {
+    try {
+      var l = JSON.parse(localStorage.getItem(asLastKey));
+      if (l && l.id && Date.now() - l.at < asLastFor) return l.id;
+    } catch (_) {}
+    return "";
+  }
+
+  // The proposals still to be decided sit in the tray above the box; the
+  // conversation fragment carries them, and they move out of it here.
+  function reviewSet(tr, open) {
+    var b = tr.querySelector("[data-review]");
+    tr.querySelector(".tr-more").hidden = !open;
+    b.setAttribute("aria-expanded", open ? "true" : "false");
+    b.textContent = open ? "Hide" : "Review";
+    if (open) asOpen[tr.dataset.act] = true;
+    else delete asOpen[tr.dataset.act];
+  }
+  function showAct(id) {
+    var tr = document.getElementById("tr-" + id);
+    if (!tr) return;
+    reviewSet(tr, true);
+    tr.scrollIntoView({ block: "nearest" });
+    tr.classList.remove("hl");
+    void tr.offsetWidth;
+    tr.classList.add("hl");
+  }
+  function takeTray() {
+    var src = asConv.querySelector(".as-tray-src");
+    asTray.innerHTML = src ? src.innerHTML : "";
+    if (src) src.remove();
+    asTray.hidden = !asTray.children.length;
+    asTray.querySelectorAll(".tr").forEach(function (tr) {
+      if (asOpen[tr.dataset.act]) reviewSet(tr, true);
+    });
+  }
+
+  function newConv() {
+    closeStream();
+    asLoads++;
+    asDoing = "";
+    asThread = "";
+    asBlocks = 0;
+    asOpen = {};
+    forgetConv();
+    asConv.innerHTML = asEmpty;
+    takeTray();
+    asHist.hidden = true;
+    setBusy(false);
+    setTitle("");
+    asq.value = "";
+    growBox();
+    toEnd();
+  }
+
+  // load shows a conversation as the transcript has it, and follows it when a
+  // turn is still running in it.
+  function loadConv(id, keepPlace, quiet) {
+    var n = ++asLoads;
+    closeStream();
+    return fetch("/assistant/" + encodeURIComponent(id), { credentials: "same-origin" })
+      .then(function (r) { return r.ok ? r.text() : Promise.reject(new Error(r.status === 404 ? "That conversation is gone." : "Could not load it.")); })
+      .then(function (html) {
+        if (n !== asLoads) return;
+        var was = asFollow, top = asConv.scrollTop;
+        asThread = id;
+        asConv.innerHTML = html;
+        takeTray();
+        rememberConv();
+        var r = asConv.querySelector(".as-thread");
+        asBlocks = +r.dataset.blocks || 0;
+        setTitle(r.dataset.title);
+        var running = !!r.dataset.running;
+        setBusy(running);
+        if (keepPlace && !was) {
+          asConv.scrollTop = top;
+          asFollow = false;
+          asJump.hidden = false;
+        } else {
+          toEnd();
+        }
+        if (running) followTurn(id);
+      })
+      .catch(function (err) {
+        if (n !== asLoads) return;
+        if (quiet) forgetConv();
+        else convFailed(err.message || "Could not load it.");
+      });
+  }
+
+  function followTurn(id) {
+    closeStream();
+    var es = new EventSource("/assistant/" + encodeURIComponent(id) + "/stream");
+    asStream = es;
+    function listen(name, fn) {
+      es.addEventListener(name, function (e) {
+        if (asStream !== es) return;
+        var d = {};
+        try { d = JSON.parse(e.data); } catch (_) {}
+        fn(d);
+      });
+    }
+    // A reconnect starts from a snapshot; if blocks ended since what is on
+    // screen was read, what is on screen is stale, so read it again.
+    listen("snapshot", function (d) {
+      if (d.blocks !== asBlocks) {
+        loadConv(id, true);
+        return;
+      }
+      liveEl().querySelector(".as-now").textContent = d.live;
+      asDoing = d.doing;
+      showDoing();
+      setBusy(true);
+      keepFollowing();
+    });
+    listen("delta", function (d) {
+      liveEl().querySelector(".as-now").textContent += d.text;
+      if (!asDoing) showDoing();
+      keepFollowing();
+    });
+    listen("block", function (d) {
+      var l = liveEl();
+      var now = l.querySelector(".as-now");
+      if (now.textContent.trim()) l.querySelector(".as-frozen").appendChild(el("div", "", now.textContent));
+      now.textContent = "";
+      asBlocks = d.blocks;
+      keepFollowing();
+    });
+    listen("doing", function (d) {
+      liveEl();
+      asDoing = d.text;
+      showDoing();
+    });
+    listen("done", function () {
+      closeStream();
+      loadConv(id, true);
+    });
+  }
+
+  function sendAsk(text, fresh) {
+    text = text.trim();
+    if (!text || (asBusy && !fresh)) return;
+    if (fresh) newConv();
+    var r = convRoot();
+    r.appendChild(el("div", "as-me")).appendChild(el("div", "as-bubble", text));
+    liveEl();
+    setBusy(true);
+    if (!asThread) setTitle(text.length > 60 ? text.slice(0, 60) + "…" : text);
+    toEnd();
+    var params = new URLSearchParams({ prompt: text, thread: asThread });
+    if (asModel.value) params.set("model", asModel.value);
+    post("/assistant", params).then(function (res) {
+      if (!res.ok) {
+        asq.value = text;
+        growBox();
+        convFailed(res.text || "That did not work.");
+        return;
+      }
+      asThread = res.text;
+      asBlocks = 0;
+      rememberConv();
+      // The turn did not start; the conversation says why.
+      if (res.notice) loadConv(asThread, true);
+      else followTurn(asThread);
+    });
+  }
+  function ask(text) {
+    drawerOpen();
+    sendAsk(text, true);
+  }
+
+  function growBox() {
+    asq.style.height = "auto";
+    asq.style.height = asq.scrollHeight + asq.offsetHeight - asq.clientHeight + "px";
+  }
+  asq.addEventListener("input", growBox);
+
+  document.getElementById("as-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var t = asq.value;
+    if (!t.trim() || asBusy) return;
+    asq.value = "";
+    growBox();
+    sendAsk(t, false);
+  });
+  document.getElementById("as-stop").addEventListener("click", function (e) {
+    e.currentTarget.disabled = true;
+    if (asThread) post("/assistant/" + encodeURIComponent(asThread) + "/stop", new URLSearchParams());
+  });
+  document.getElementById("as-new").addEventListener("click", function () {
+    newConv();
+    if (!asq.disabled) asq.focus();
+  });
+  document.getElementById("as-close").addEventListener("click", drawerClose);
+  // Opening by hand returns to the last conversation, if it is recent and
+  // none is open yet; the launcher and the switcher's Ask start a new one.
+  function drawerToggle() {
+    if (drawer.classList.contains("on")) {
+      drawerClose();
+      return;
+    }
+    drawerOpen();
+    var id = !asThread && lastConv();
+    if (id) loadConv(id, false, true);
+  }
+  document.getElementById("ask-open").addEventListener("click", drawerToggle);
+
+  // A link to a conversation (an inbox row's proposal) opens it here, with
+  // that proposal expanded. Opened in a new page it carries the id in the URL,
+  // which is dropped as soon as it is read.
+  function openThread(id, act) {
+    drawerOpen();
+    if (act) asOpen[act] = true;
+    loadConv(id).then(function () { if (act) showAct(act); });
+  }
+  document.addEventListener("click", function (e) {
+    var a = e.target.closest && e.target.closest("a[data-thread]");
+    if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    openThread(a.dataset.thread, a.dataset.act);
+  });
+  (function () {
+    var q = new URLSearchParams(location.search);
+    var id = q.get("thread");
+    if (!id) return;
+    var act = q.get("act");
+    q.delete("thread");
+    q.delete("act");
+    history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q : "") + location.hash);
+    openThread(id, act);
+  })();
+
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest && e.target.closest("[data-review], button.as-mark[data-act]");
+    if (!t) return;
+    if (t.dataset.review) {
+      var tr = t.closest(".tr");
+      reviewSet(tr, tr.querySelector(".tr-more").hidden);
+    } else {
+      showAct(t.dataset.act);
+    }
+  });
+  document.getElementById("as-hist").addEventListener("click", function () {
+    var open = asHist.hidden;
+    asHist.hidden = !open;
+    this.setAttribute("aria-expanded", open ? "true" : "false");
+    if (!open) return;
+    fetch("/assistant/threads", { credentials: "same-origin" })
+      .then(function (r) { return r.text(); })
+      .then(function (html) { asHist.querySelector("ul").innerHTML = html; })
+      .catch(function () {});
+  });
+  asHist.addEventListener("click", function (e) {
+    var b = e.target.closest(".as-th");
+    if (!b) return;
+    asHist.hidden = true;
+    document.getElementById("as-hist").setAttribute("aria-expanded", "false");
+    loadConv(b.dataset.thread);
+  });
+
+  // Enter sends from either box, Shift+Enter is a new line. The one on Now
+  // always starts a new conversation; the drawer's own continues the open one.
+  document.addEventListener("keydown", function (e) {
+    var q = e.target;
+    if ((q.id !== "as-q" && q.id !== "as-launch-q") || e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    if (q.value.trim() && q.form.requestSubmit) q.form.requestSubmit();
+  });
+  document.addEventListener("submit", function (e) {
+    if (e.target.id !== "as-launch") return;
+    e.preventDefault();
+    var q = document.getElementById("as-launch-q");
+    var t = q.value;
+    if (!t.trim()) return;
+    q.value = "";
+    ask(t);
+  });
+
+  // A proposal's buttons act in place, and the conversation is read again to
+  // show it as it now is. Start sends the model and effort its dropdowns show.
+  document.addEventListener("submit", function (e) {
+    var f = e.target;
+    if (!f.closest || !f.closest(".tr")) return;
+    e.preventDefault();
+    var b = e.submitter;
+    var row = f.closest(".tr");
+    var was = b ? b.textContent : "";
+    // Starting makes worktrees and opens the agent: that takes seconds, and a
+    // button that looks untouched meanwhile reads as nothing having happened.
+    var starting = /\/start$/.test(f.action);
+    if (b) {
+      b.disabled = true;
+      b.textContent = starting ? "Starting…" : "…";
+    }
+    if (starting && row) row.classList.add("busy");
+    post(f.action, new URLSearchParams(new FormData(f))).then(function (r) {
+      if (b) {
+        b.disabled = false;
+        b.textContent = was;
+      }
+      if (row) row.classList.remove("busy");
+      if (r.notice) say(toast, r.notice, 8000);
+      if (!r.ok) {
+        say(toast, r.text || "That did not work.", 8000);
+        return;
+      }
+      if (asThread) loadConv(asThread, true);
+    });
+  });
+
+  // The model picked last stays picked, on this browser only.
+  try {
+    var savedModel = localStorage.getItem("iwork.assistant.model");
+    if (savedModel && asModel.querySelector('option[value="' + CSS.escape(savedModel) + '"]')) asModel.value = savedModel;
+  } catch (_) {}
+  asModel.addEventListener("change", function () {
+    try { localStorage.setItem("iwork.assistant.model", asModel.value); } catch (_) {}
+  });
+
+  // Links to other sites (GitHub, previews) open beside the panel, not in place
+  // of it; this covers the ones inside rendered markdown too.
+  document.addEventListener("click", function (e) {
+    var a = e.target.closest && e.target.closest("a[href]");
+    if (!a || a.target || a.origin === location.origin || !/^https?:$/.test(a.protocol)) return;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+  }, true);
+
+  // A filter box narrows a list of checkboxes; ticked ones stay visible.
+  document.addEventListener("input", function (e) {
+    var id = e.target.dataset && e.target.dataset.filter;
+    if (!id) return;
+    var q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll("#" + id + " label.choice").forEach(function (l) {
+      l.hidden = q !== "" && !l.querySelector("input").checked && l.textContent.toLowerCase().indexOf(q) < 0;
+    });
+  });
+
+  var bar = document.getElementById("selbar");
+  var toast = document.getElementById("toast");
+  var sel = { todo: {}, entry: {} };
+  var lastTick = null;
+  var timers = {};
+
+  function say(el, text, ms) {
+    el.textContent = text;
+    el.hidden = !text;
+    clearTimeout(timers[el.id || "bar"]);
+    if (text && ms) timers[el.id || "bar"] = setTimeout(function () { say(el, ""); renderBar(); }, ms);
+  }
+
+  function ticks(t, root) {
+    return Array.prototype.slice.call((root || document).querySelectorAll('input.sel[data-t="' + t + '"]'));
+  }
+
+  function groupOf(el) {
+    return el.closest(".wg, details.decisions, .ib-g, .panel, table");
+  }
+
+  // A list's header box ticks the list's own rows; the ones in its "waiting on"
+  // groups have their own.
+  function listTicks(all) {
+    var root = groupOf(all);
+    var inGroup = root.classList.contains("wg");
+    return ticks(all.dataset.t, root).filter(function (b) { return inGroup || !b.closest(".wg"); });
+  }
+
+  function setSelAll(all) {
+    var l = listTicks(all);
+    var n = l.filter(function (b) { return b.checked; }).length;
+    all.checked = l.length > 0 && n === l.length;
+    all.indeterminate = n > 0 && n < l.length;
+  }
+
+  function renderBar() {
+    var nt = Object.keys(sel.todo).length;
+    var ne = Object.keys(sel.entry).length;
+    var msg = bar.querySelector(".msg").textContent;
+    bar.hidden = !(nt + ne) && !msg;
+    bar.querySelector(".n").textContent = nt + ne ? nt + ne + " selected" : "";
+    bar.querySelector('[data-g="todo"]').hidden = !nt;
+    bar.querySelector('[data-g="entry"]').hidden = !ne;
+    bar.querySelector('[data-do="clear"]').hidden = !(nt + ne);
+  }
+
+  function setPick(t, id, on) {
+    if (on) sel[t][id] = true;
+    else delete sel[t][id];
+    ticks(t).forEach(function (b) { if (b.value === id) b.checked = on; });
+  }
+
+  // After a swap: re-tick what was selected, and forget what is gone.
+  function syncSel() {
+    ["todo", "entry"].forEach(function (t) {
+      var present = {};
+      ticks(t).forEach(function (b) {
+        present[b.value] = true;
+        b.checked = !!sel[t][b.value];
+      });
+      Object.keys(sel[t]).forEach(function (id) { if (!present[id]) delete sel[t][id]; });
+    });
+    document.querySelectorAll("input.selall").forEach(setSelAll);
+    renderBar();
+  }
+
+  function picked() {
+    document.querySelectorAll("input.selall").forEach(setSelAll);
+    renderBar();
+  }
+
+  document.addEventListener("click", function (e) {
+    var b = e.target;
+    if (!b.matches || !b.matches("input.sel")) return;
+    var t = b.dataset.t;
+    if (e.shiftKey && lastTick && lastTick !== b && lastTick.dataset.t === t && document.contains(lastTick)) {
+      var root = groupOf(b);
+      var l = ticks(t, root);
+      var i = l.indexOf(b);
+      var j = l.indexOf(lastTick);
+      if (i >= 0 && j >= 0) {
+        l.slice(Math.min(i, j), Math.max(i, j) + 1).forEach(function (x) { setPick(t, x.value, b.checked); });
+      }
+    }
+    setPick(t, b.value, b.checked);
+    lastTick = b;
+    picked();
+  });
+
+  // New task's template follows the project chosen, each project's default on
+  // its option, until the operator picks a template themselves.
+  document.addEventListener("change", function (e) {
+    var a = e.target;
+    if (!a.matches) return;
+    if (a.matches("select[data-follow-project]")) {
+      a.dataset.touched = "1";
+      return;
+    }
+    if (!a.matches("select[name=project]") || !a.form) return;
+    var t = a.form.querySelector("select[data-follow-project]");
+    var o = a.options[a.selectedIndex];
+    if (t && !t.dataset.touched && o && o.dataset.template) t.value = o.dataset.template;
+  });
+
+  // A model picker lists the chosen agent CLI's models; Other takes a typed id.
+  function modelOther(sel) {
+    var o = sel.parentNode.querySelector("input.model-other");
+    if (!o) return;
+    var on = sel.value === "__other";
+    o.hidden = !on;
+    o.required = on;
+    if (on) o.focus();
+  }
+  document.addEventListener("change", function (e) {
+    var a = e.target;
+    if (!a.matches) return;
+    if (a.matches("select[name=model]")) return modelOther(a);
+    if (!a.matches("select[name=agent]") || !a.form) return;
+    var m = a.form.querySelector("select[data-models]");
+    if (!m) return;
+    var list;
+    try { list = JSON.parse(m.dataset.models)[a.value] || []; } catch (_) { return; }
+    var was = m.value, blank = m.options[0];
+    m.replaceChildren(blank);
+    list.forEach(function (c) { m.add(new Option(c[1], c[0])); });
+    m.add(new Option("Other…", "__other"));
+    m.value = list.some(function (c) { return c[0] === was; }) ? was : "";
+    modelOther(m);
+  });
+
+  document.addEventListener("change", function (e) {
+    var a = e.target;
+    if (!a.matches || !a.matches("input.selall")) return;
+    listTicks(a).forEach(function (b) { setPick(b.dataset.t, b.value, a.checked); });
+    picked();
+  });
+
+  function post(url, params) {
+    return fetch(url, { method: "POST", body: params, credentials: "same-origin", headers: { "X-Iwork-Fetch": "1" } })
+      .then(function (r) {
+        return r.text().then(function (text) {
+          var notice = r.headers.get("X-Iwork-Notice");
+          return { ok: r.ok, text: text.trim(), notice: notice ? decodeURIComponent(notice.replace(/\+/g, " ")) : "" };
+        });
+      })
+      .catch(function () { return { ok: false, text: "Could not reach the server.", notice: "" }; });
+  }
+
+  // Actions are hx-post forms and buttons: they post in the background and the
+  // server answers with the row to put in the old one's place, or with an
+  // event when more of the page changed. What a row asks for is not in its
+  // markup, so it is added here.
+  document.addEventListener("htmx:configRequest", function (e) {
+    var d = e.detail;
+    var elt = d.elt;
+    if (d.verb !== "post" || !elt.closest) return;
+    var li = elt.closest("[data-row]");
+    if (li && !elt.dataset.bulk) d.parameters.row = li.dataset.row;
+    if (elt.dataset.bulk) d.parameters[elt.dataset.bulk] = Object.keys(sel[elt.dataset.bulk]);
+  });
+
+  // The page shows what the action will do before the server says so, and
+  // takes it back if it is refused. Each change returns how to undo itself.
+  function status(li, cls) {
+    var was = li.className;
+    li.classList.remove("s-open", "s-done", "s-dropped");
+    li.classList.add(cls);
+    return function () { li.className = was; };
+  }
+  function queued(li, on) {
+    var clamp = li.querySelector(".clamp");
+    if (!clamp) return function () {};
+    var gone = Array.prototype.slice.call(clamp.querySelectorAll(on ? ".badge.working, .badge.queued, .badge.unqueued" : ".badge.working, .badge.queued"));
+    gone.forEach(function (b) { b.style.display = "none"; });
+    var add = null;
+    if (on || li.classList.contains("q")) {
+      add = el("span", "badge " + (on ? "queued" : "unqueued"), on ? "queued" : "not queued");
+      var last = clamp.lastChild;
+      clamp.insertBefore(add, last && last.nodeType === 3 ? last : null);
+      clamp.insertBefore(document.createTextNode(" "), last && last.nodeType === 3 ? last : null);
+    }
+    return function () {
+      gone.forEach(function (b) { b.style.display = ""; });
+      if (add) {
+        if (add.nextSibling && add.nextSibling.nodeType === 3 && add.nextSibling.nodeValue === " ") add.nextSibling.remove();
+        add.remove();
+      }
+    };
+  }
+  var optimistic = {
+    done: function (li) { return status(li, "s-done"); },
+    drop: function (li) { return status(li, "s-dropped"); },
+    reopen: function (li) { return status(li, "s-open"); },
+    queue: function (li) { return queued(li, true); },
+    release: function (li) { return queued(li, true); },
+    unqueue: function (li) { return queued(li, false); },
+    revoke: function (li) {
+      var was = li.className;
+      li.classList.add("inactive");
+      return function () { li.className = was; };
+    },
+  };
+
+  function rowOf(x) {
+    return x.closest("li, tr");
+  }
+  // Applies one action to a row; the row is out of reach of clicks until the
+  // server answers.
+  function apply(kind, row) {
+    var undo = optimistic[kind](row);
+    row.classList.add("pending");
+    return { row: row, undo: function () { undo(); row.classList.remove("pending"); } };
+  }
+
+  // A request's changes, kept on its element until it is answered.
+  function begin(elt) {
+    var rec = { items: [], close: null };
+    var pop = elt.closest("details.pop, details.kp, details.np, details.up") || (elt.matches("form[data-reset]") && elt.closest("details[id]"));
+    if (pop && pop.open) {
+      pop.open = false;
+      folded[pop.id] = false;
+      rec.close = pop;
+    }
+    var kind = elt.dataset.opt;
+    if (kind && elt.dataset.bulk) {
+      var seen = [];
+      ticks(elt.dataset.bulk).forEach(function (b) {
+        var row = b.checked && rowOf(b);
+        if (row && seen.indexOf(row) < 0) {
+          seen.push(row);
+          var it = apply(kind, row);
+          it.id = b.value;
+          rec.items.push(it);
+        }
+      });
+    } else if (kind && rowOf(elt)) {
+      rec.items.push(apply(kind, rowOf(elt)));
+    }
+    elt._rec = rec;
+  }
+  function revert(elt, only) {
+    var rec = elt._rec;
+    if (!rec) return;
+    rec.items.forEach(function (it) {
+      if (!only || only[it.id]) it.undo();
+    });
+    if (rec.close && !only) {
+      rec.close.open = true;
+      folded[rec.close.id] = true;
+    }
+  }
+
+  // Where a row's refusal is told: beside its text, since the cell its buttons
+  // are in is narrow.
+  function hostOf(elt) {
+    var row = rowOf(elt);
+    if (row && row.tagName === "TR") return row.querySelector("td.wrap") || elt.closest("td");
+    return row || elt.closest("form") || elt;
+  }
+  function clearErrors(host) {
+    host.querySelectorAll(".flash.inl").forEach(function (x) { x.remove(); });
+  }
+  // A refusal is told next to what was pressed, in the flash style.
+  function showError(elt, text) {
+    if (elt.closest("#selbar")) {
+      say(bar.querySelector(".msg"), text, 8000);
+      renderBar();
+      return;
+    }
+    var host = hostOf(elt);
+    clearErrors(host);
+    var box = el("div", "flash inl");
+    box.setAttribute("role", "alert");
+    box.appendChild(el("span", "", text));
+    var x = el("button", "mini quiet flash-x", "dismiss");
+    x.type = "button";
+    box.appendChild(x);
+    host.appendChild(box);
+  }
+
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var d = e.detail;
+    var elt = d.elt;
+    if (!d.requestConfig || d.requestConfig.verb !== "post" || !elt.closest) return;
+    if (!elt.closest("#selbar")) clearErrors(hostOf(elt));
+    if (elt.dataset.bulk) {
+      var msg = bar.querySelector(".msg");
+      var need = elt.dataset.needs && bar.querySelector(elt.dataset.needs);
+      if (!Object.keys(sel[elt.dataset.bulk]).length || (elt.tagName === "SELECT" && !elt.value)) {
+        e.preventDefault();
+      } else if (need && !need.value.trim()) {
+        e.preventDefault();
+        say(msg, need.dataset.say, 6000);
+        renderBar();
+      }
+      if (e.defaultPrevented) {
+        if (elt.tagName === "SELECT") elt.value = "";
+        return;
+      }
+    }
+    begin(elt);
+  });
+
+  document.addEventListener("htmx:afterRequest", function (e) {
+    var d = e.detail;
+    var elt = d.elt;
+    if (!d.requestConfig || d.requestConfig.verb !== "post" || !elt.matches || !elt._rec) return;
+    if (d.successful) {
+      if (elt.matches("form[data-reset]")) elt.reset();
+      return;
+    }
+    revert(elt);
+    showError(elt, d.xhr.status ? d.xhr.responseText.trim() || "That did not work." : "Could not reach the server.");
+  });
+
+  document.addEventListener("iwork:notice", function (e) {
+    say(toast, e.detail.message, 8000);
+  });
+
+  // The server says how a bulk action went: the ones it refused are taken back,
+  // the rest leave the selection.
+  document.addEventListener("iwork:bulk", function (e) {
+    var elt = e.detail.elt;
+    var t = elt.dataset.bulk;
+    var failed = {};
+    (e.detail.failed || []).forEach(function (id) { failed[id] = true; });
+    revert(elt, failed);
+    if (elt._rec) elt._rec.items.forEach(function (it) { it.row.classList.remove("pending"); });
+    Object.keys(sel[t]).forEach(function (id) { if (!failed[id]) delete sel[t][id]; });
+    bar.querySelectorAll("details.up").forEach(function (x) { x.open = false; });
+    bar.querySelectorAll("input").forEach(function (i) { i.value = ""; });
+    bar.querySelector("select[name=kind]").value = "";
+    say(bar.querySelector(".msg"), e.detail.summary, 9000);
+    syncSel();
+  });
+
+  if (bar) {
+    bar.addEventListener("click", function (e) {
+      if (e.target.closest("[data-do=clear]")) {
+        sel = { todo: {}, entry: {} };
+        syncSel();
+      }
+    });
+  }
+  if (toast) toast.addEventListener("click", function () { say(toast, ""); });
+
+  // Answering an agent's questions: a box grows with what is typed, Enter sends
+  // that question and Shift+Enter breaks the line. A refresh of the page must not
+  // lose what is typed, so each box's text is kept by question and put back.
+  var drafts = {};
+  function grow(t) {
+    t.style.height = "auto";
+    t.style.height = Math.min(t.scrollHeight + 2, 160) + "px";
+  }
+  function restoreDrafts(root) {
+    root.querySelectorAll(".qans textarea[data-qid]").forEach(function (t) {
+      var d = drafts[t.dataset.qid];
+      if (d && !t.value) t.value = d;
+      grow(t);
+    });
+  }
+  document.addEventListener("input", function (e) {
+    var t = e.target;
+    if (!t.matches || !t.matches(".qans textarea[data-qid]")) return;
+    drafts[t.dataset.qid] = t.value;
+    grow(t);
+  });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || !t.matches || !t.matches(".qans textarea[data-qid]")) return;
+    e.preventDefault();
+    if (!t.value.trim()) return;
+    var row = t.closest(".qa");
+    var go = row.querySelector(t.dataset.mode === "send" ? "button[name=only]" : "button[data-copy-answers]");
+    if (go) go.click();
+  });
+  document.addEventListener("htmx:afterRequest", function (e) {
+    var d = e.detail;
+    if (!d.successful || !d.elt.closest || !d.elt.closest("form.qans") || !d.requestConfig || !/\/answers$/.test(d.requestConfig.path || "")) return;
+    var p = d.requestConfig.parameters || {};
+    var one = p.only || p.use;
+    d.elt.closest("form.qans").querySelectorAll("textarea[data-qid]").forEach(function (t) {
+      if (one && t.dataset.qid !== String(one)) return;
+      t.value = "";
+      delete drafts[t.dataset.qid];
+      grow(t);
+    });
+    // A box still holding text kept the page from refreshing; it is empty now.
+    // The refresh the response asked for is throttled, so this one comes after it.
+    setTimeout(function () { htmx.trigger(document.body, "iwork:changed"); }, 800);
+  });
+  // Without a window to type into, the answer is the message to paste.
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-copy-answers]");
+    if (!b) return;
+    var only = b.dataset.copyAnswers;
+    var blocks = [];
+    b.closest("form").querySelectorAll(".qa").forEach(function (row) {
+      var t = row.querySelector("textarea[data-qid]");
+      if (!t || !t.value.trim() || (only && t.dataset.qid !== only)) return;
+      blocks.push("> " + row.dataset.q.replace(/\s+/g, " ").trim() + "\n" + t.value.trim());
+    });
+    if (!blocks.length) {
+      say(toast, "Type an answer first.", 4000);
+      return;
+    }
+    if (!navigator.clipboard) return;
+    navigator.clipboard.writeText(blocks.join("\n\n")).then(function () {
+      say(toast, "Copied. Paste it into the agent's session.", 5000);
+    }).catch(function () {});
+  });
+
+  // The sidebar: which projects are open is kept per browser. The page's own
+  // project opens by itself unless it was closed on this page.
+  var navKey = "iwork.nav";
+  var navState = {};
+  try { navState = JSON.parse(localStorage.getItem(navKey)) || {}; } catch (_) { navState = {}; }
+  var navTouched = {};
+
+  function navSave() {
+    try { localStorage.setItem(navKey, JSON.stringify(navState)); } catch (_) {}
+  }
+
+  function applyNav(root) {
+    root.querySelectorAll(".np-item[data-p]").forEach(function (el) {
+      var id = el.dataset.p;
+      var open = el.hasAttribute("data-cur") && !navTouched[id] ? true : !!navState[id];
+      el.classList.toggle("open", open);
+      var c = el.querySelector(".caret[aria-expanded]");
+      if (c) c.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+    root.querySelectorAll("details.fold[id]").forEach(function (d) {
+      var k = "d:" + d.id;
+      if (!(d.id in folded) && k in navState && !d.querySelector(".on")) d.open = navState[k];
+    });
+  }
+
+  document.addEventListener("click", function (e) {
+    var c = e.target.closest && e.target.closest(".np-item .caret[aria-expanded]");
+    if (!c) return;
+    var item = c.closest(".np-item");
+    navState[item.dataset.p] = !item.classList.contains("open");
+    navTouched[item.dataset.p] = true;
+    navSave();
+    applyNav(item.parentNode);
+  });
+
+  document.addEventListener("toggle", function (e) {
+    var d = e.target;
+    if (d.tagName === "DETAILS" && d.id && d.classList.contains("fold")) {
+      navState["d:" + d.id] = d.open;
+      navSave();
+    }
+  }, true);
+
+  var menu = document.getElementById("menu");
+  function setMenu(open) {
+    document.body.classList.toggle("nav-open", open);
+    if (menu) menu.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  if (menu) menu.addEventListener("click", function () { setMenu(!document.body.classList.contains("nav-open")); });
+
+  // The cancel beside an action's question puts the question away again.
+  document.addEventListener("click", function (e) {
+    var c = e.target.closest && e.target.closest(".pc-cancel");
+    if (!c) return;
+    var d = c.closest("details.pc");
+    if (d) {
+      d.open = false;
+      folded[d.id] = false;
+    }
+  });
+
+  // Popups close when the reader clicks elsewhere.
+  document.addEventListener("click", function (e) {
+    document.querySelectorAll("details.sibmenu[open], details.np[open]").forEach(function (d) {
+      if (!d.contains(e.target)) d.open = false;
+    });
+    var side = document.getElementById("side");
+    if (document.body.classList.contains("nav-open") && menu && !menu.contains(e.target) && side && !side.contains(e.target)) setMenu(false);
+  });
+
+  // Now's counters filter its inbox; the choice survives the live refreshes.
+  var inboxFilter = "";
+  function applyFilter() {
+    var box = document.getElementById("inbox");
+    if (!box) return;
+    var any = false;
+    box.querySelectorAll(".ib-row").forEach(function (r) {
+      var on = !inboxFilter || r.dataset.f === inboxFilter;
+      r.hidden = !on;
+      if (on) any = true;
+    });
+    box.querySelectorAll(".ib-g").forEach(function (g) { g.hidden = !g.querySelector(".ib-row:not([hidden])"); });
+    var none = box.querySelector(".ib-none");
+    if (none) none.hidden = any || !inboxFilter;
+    document.querySelectorAll("#counters [data-f]").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.dataset.f === inboxFilter ? "true" : "false");
+    });
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("#counters [data-f]");
+    if (!b) return;
+    inboxFilter = inboxFilter === b.dataset.f ? "" : b.dataset.f;
+    if (inboxFilter === "decide") {
+      var d = document.getElementById("decisions-waiting");
+      if (d) {
+        d.open = true;
+        folded[d.id] = true;
+      }
+    }
+    applyFilter();
+  });
+
+  var feedTab = null;
+  function applyTab() {
+    var f = document.getElementById("feed");
+    if (!f || !feedTab) return;
+    f.querySelectorAll("[role=tab]").forEach(function (t) { t.setAttribute("aria-selected", t.dataset.tab === feedTab ? "true" : "false"); });
+    f.querySelectorAll(".tabpane").forEach(function (p) { p.hidden = p.id !== "pane-" + feedTab; });
+  }
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest && e.target.closest("#feed [role=tab]");
+    if (!t) return;
+    feedTab = t.dataset.tab;
+    applyTab();
+  });
+
+  // The switcher (Cmd-K): what the server finds for the typed text, walked
+  // with the arrow keys.
+  var sw = document.getElementById("switcher");
+  var swq = document.getElementById("sw-q");
+  var swl = document.getElementById("sw-list");
+  var swItems = [];
+  var swAt = 0;
+  var swSeq = 0;
+  var swTimer = null;
+  var swNames = { page: "Pages", project: "Projects", task: "Tasks", pr: "Pull requests", todo: "Todos" };
+
+  function swOpen() {
+    sw.hidden = false;
+    swq.value = "";
+    swItems = [];
+    swRender();
+    swFetch();
+    swq.focus();
+  }
+  function swClose() {
+    sw.hidden = true;
+  }
+  function swFetch() {
+    var seq = ++swSeq;
+    var q = swq.value.trim();
+    fetch("/api/switch?q=" + encodeURIComponent(q), { credentials: "same-origin" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (seq !== swSeq) return;
+        swItems = d.items || [];
+        if (q) {
+          var matched = swItems.length > 0;
+          swItems.push({ kind: "search", label: "Search everything for “" + q + "”", url: "/search?q=" + encodeURIComponent(q) });
+          var it = { kind: "ask", label: "Ask iwork: " + q, ask: q, sub: navigator.platform.indexOf("Mac") === 0 ? "⌘↵" : "Ctrl+↵" };
+          if (matched) swItems.push(it);
+          else swItems.unshift(it);
+        }
+        swAt = 0;
+        swRender();
+      })
+      .catch(function () {});
+  }
+  function el(tag, cls, text) {
+    var x = document.createElement(tag);
+    if (cls) x.className = cls;
+    if (text) x.textContent = text;
+    return x;
+  }
+  function swRender() {
+    swl.textContent = "";
+    var last = "";
+    swItems.forEach(function (it, i) {
+      if (it.kind !== last && swNames[it.kind]) {
+        var h = el("li", "sw-h", swNames[it.kind]);
+        h.setAttribute("role", "presentation");
+        swl.appendChild(h);
+      }
+      last = it.kind;
+      var li = el("li", "sw-i");
+      li.id = "sw-" + i;
+      li.dataset.i = i;
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", i === swAt ? "true" : "false");
+      if (it.kind === "project" || it.kind === "task") li.appendChild(el("span", "dot d-" + (it.state || "none")));
+      if (it.kind === "ask") li.classList.add("sw-ask");
+      li.appendChild(el("span", "l", it.label));
+      if (it.needs) li.appendChild(el("span", "nb", String(it.needs)));
+      if (it.sub) li.appendChild(el("span", "s", it.sub));
+      swl.appendChild(li);
+    });
+    if (!swItems.length && swq.value.trim()) swl.appendChild(el("li", "sw-h", "Nothing matches."));
+    if (swItems.length) swq.setAttribute("aria-activedescendant", "sw-" + swAt);
+    else swq.removeAttribute("aria-activedescendant");
+    var cur = document.getElementById("sw-" + swAt);
+    if (cur) cur.scrollIntoView({ block: "nearest" });
+  }
+  function swGo(i) {
+    var it = swItems[i];
+    if (!it) return;
+    swClose();
+    if (it.ask) ask(it.ask);
+    else if (it.external) window.open(it.url, "_blank", "noopener");
+    else go(it.url);
+  }
+  if (sw) {
+    document.getElementById("jump").addEventListener("click", swOpen);
+    swq.addEventListener("input", function () {
+      clearTimeout(swTimer);
+      swTimer = setTimeout(swFetch, 90);
+    });
+    swq.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!swItems.length) return;
+        swAt = (swAt + (e.key === "ArrowDown" ? 1 : swItems.length - 1)) % swItems.length;
+        swRender();
+      } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && swq.value.trim()) {
+        e.preventDefault();
+        swClose();
+        ask(swq.value.trim());
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        swGo(swAt);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        swClose();
+      }
+    });
+    swl.addEventListener("click", function (e) {
+      var li = e.target.closest(".sw-i");
+      if (li) swGo(+li.dataset.i);
+    });
+    sw.addEventListener("click", function (e) { if (e.target === sw) swClose(); });
+  }
+
+  // Keys: Cmd-K or Ctrl-K switch, Cmd-J (Ctrl-J off a Mac) the drawer, N next
+  // waiting, G then P the project. Only the drawer's own box lets Cmd-J
+  // through while typing.
+  var gAt = 0;
+  var mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+  document.addEventListener("keydown", function (e) {
+    if ((mac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === "j" || e.key === "J")) {
+      var t0 = e.target;
+      if (sw && !sw.hidden) return;
+      if (t0 && t0.id !== "as-q" && (t0.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t0.tagName))) return;
+      e.preventDefault();
+      drawerToggle();
+      return;
+    }
+    if (sw && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === "k" || e.key === "K")) {
+      e.preventDefault();
+      if (sw.hidden) swOpen();
+      else swClose();
+      return;
+    }
+    if (e.key === "Escape") {
+      document.querySelectorAll("details.sibmenu[open], details.np[open]").forEach(function (d) { d.open = false; });
+      setMenu(false);
+      if (!e.defaultPrevented && drawer.classList.contains("on")) {
+        if (asHist.hidden) drawerClose();
+        else asHist.hidden = true;
+      }
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || (sw && !sw.hidden)) return;
+    var t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    var k = (e.key || "").toLowerCase();
+    if (k === "g") {
+      gAt = Date.now();
+    } else if (k === "p" && Date.now() - gAt < 1500) {
+      gAt = 0;
+      if (here().project) go("/p/" + here().project);
+    } else if (k === "n") {
+      var next = document.getElementById("next-waiting");
+      go(next ? next.getAttribute("href") : "/next?from=" + encodeURIComponent(here().here || location.pathname));
+    }
+  });
+
+  connect();
+})();
+
+// A page swapped in by a boosted link keeps the stylesheet and script it was
+// opened with; once the server runs a newer build, the next response reloads
+// the page so it never draws new markup with old styles.
+(function () {
+  var meta = document.querySelector('meta[name="iwork-asset"]');
+  if (!meta) return;
+  var mine = meta.getAttribute("content");
+  document.addEventListener("htmx:afterRequest", function (e) {
+    var x = e.detail && e.detail.xhr;
+    var theirs = x && x.getResponseHeader && x.getResponseHeader("X-Iwork-Asset");
+    if (theirs && theirs !== mine) location.reload();
+  });
+})();
+
+// A template's companions: add, remove and reorder rows in place; the
+// positions the server orders them by follow the rows.
+(function () {
+  function renumber(tb) {
+    var rows = tb.querySelectorAll("tr.member");
+    rows.forEach(function (tr, i) { tr.querySelector('input[name="member_pos"]').value = i + 1; });
+    var none = document.getElementById("members-none");
+    if (none) none.hidden = rows.length > 0;
+  }
+  document.addEventListener("click", function (e) {
+    var t = e.target;
+    if (t.id === "member-add") {
+      var tpl = document.getElementById("member-new");
+      var tb = document.querySelector("#members tbody");
+      if (!tpl || !tb) return;
+      tb.appendChild(tpl.content.firstElementChild.cloneNode(true));
+      renumber(tb);
+      return;
+    }
+    var row = t.closest && t.closest("#members tr.member");
+    if (!row) return;
+    var body = row.parentNode;
+    if (t.hasAttribute("data-remove")) row.remove();
+    else if (t.getAttribute("data-move") === "-1" && row.previousElementSibling) body.insertBefore(row, row.previousElementSibling);
+    else if (t.getAttribute("data-move") === "1" && row.nextElementSibling) body.insertBefore(row.nextElementSibling, row);
+    else return;
+    renumber(body);
+  });
+})();
+
+// A session's message box: Enter sends, Shift+Enter is a new line; a sent
+// message clears the box and the conversation is read again to show it.
+(function () {
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (!t.closest || !t.closest("form.msgbox") || t.tagName !== "TEXTAREA" || e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    if (t.value.trim() && t.form.requestSubmit) t.form.requestSubmit();
+  });
+  document.addEventListener("input", function (e) {
+    var t = e.target;
+    if (!t.closest || !t.closest("form.msgbox") || t.tagName !== "TEXTAREA") return;
+    t.style.height = "auto";
+    t.style.height = Math.min(t.scrollHeight, 200) + "px";
+  });
+  document.addEventListener("htmx:afterRequest", function (e) {
+    var f = e.detail && e.detail.elt;
+    if (!f || !f.matches || !f.matches("form.msgbox") || !e.detail.successful) return;
+    var t = f.querySelector("textarea");
+    t.value = "";
+    t.style.height = "";
+  });
+})();

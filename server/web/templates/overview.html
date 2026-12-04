@@ -1,0 +1,152 @@
+{{define "content"}}
+<section class="panel as-launch" id="assistant">
+  <form method="post" action="/assistant" class="as-launch-form" id="as-launch">
+    <textarea name="prompt" id="as-launch-q" rows="2" required aria-label="Ask iwork" placeholder="Ask iwork: paste an error link to investigate, or ask what happened to something"{{if not .AssistantOn}} disabled{{end}}></textarea>
+    <button class="mini"{{if not .AssistantOn}} disabled{{end}} title="Enter sends, Shift+Enter is a new line">Ask</button>
+  </form>
+  {{if not .AssistantOn}}<p class="muted small as-off">The assistant needs Claude Code on this machine: install it, or start iworkd with <code>--claude &lt;path&gt;</code>.</p>{{end}}
+</section>
+<div class="counters" id="counters" role="toolbar" aria-label="Filter the inbox">
+  <button type="button" class="ctr{{if .Waiting}} hot{{end}}" data-f="agent" aria-pressed="false"><b>{{len .Waiting}}</b> agent{{if ne (len .Waiting) 1}}s{{end}} waiting</button>
+  {{with .AskedCount}}<button type="button" class="ctr" data-f="asked" aria-pressed="false" title="Questions left open by sessions that ended"><b>{{.}}</b> from ended session{{if ne . 1}}s{{end}}</button>{{end}}
+  <button type="button" class="ctr" data-f="decide" aria-pressed="false"><b>{{len .Decide}}</b> decision{{if ne (len .Decide) 1}}s{{end}} for you</button>
+  <button type="button" class="ctr" data-f="ready" aria-pressed="false"><b>{{len .Ready}}</b> ready follow-up{{if ne (len .Ready) 1}}s{{end}}</button>
+  <button type="button" class="ctr" data-f="pr" aria-pressed="false" title="{{.PRTip}}"><b>{{.PRNeeds}}</b> PR{{if ne .PRNeeds 1}}s{{end}} need{{if eq .PRNeeds 1}}s{{end}} attention{{with .PROlder}} <span class="ctr-more">+{{.}} older</span>{{end}}</button>
+  <a class="ctr" href="#queue"><b>{{.QueueCount}}</b> queued</a>
+  {{with .Proposals}}<button type="button" class="ctr hot" data-f="proposal" aria-pressed="false"><b>{{len .}}</b> proposal{{if ne (len .) 1}}s{{end}} to start</button>{{end}}
+  {{with .NeedTools}}<button type="button" class="ctr bad" data-f="tool" aria-pressed="false"><b>{{len .}}</b> failing tool{{if ne (len .) 1}}s{{end}}</button>{{end}}
+</div>
+
+<div class="nowgrid">
+<section class="panel inbox{{if .Inbox}} on{{end}}" id="inbox">
+  <div class="head"><h2>Inbox{{with .Inbox}} <span class="count">{{len .}}</span>{{end}}</h2><span class="muted small">waited longest first</span></div>
+  <div class="ib-groups">
+  {{range .InboxGroups}}<div class="ib-g" data-g="{{.Key}}">
+    <h3 class="ib-gh">{{.Label}} <span class="count">{{.Count}}</span></h3>
+    <ul class="ib">{{range .Rows}}{{template "inboxrow" .}}{{end}}{{if and (eq .Key "pr") $.InboxOlder.Older}}
+    <li class="ib-row k-older" data-f="pr">{{template "prolder" $.InboxOlder}}</li>{{end}}</ul>
+  </div>{{else}}<p class="quiet-line">Nothing is waiting on you.</p>{{end}}
+  <p class="quiet-line ib-none" hidden>Nothing of that kind is waiting.</p>
+  </div>
+</section>
+<section class="panel active-work" id="active">
+  <div class="head"><h2>Active work</h2><span class="muted small">{{.ActiveSpan}}{{with .ActiveMore}} · {{.}} more in the sidebar{{end}}</span></div>
+  <div class="units">{{range .Active}}{{template "unitcard" .}}{{else}}<p class="quiet-line">Nothing has happened yet.</p>{{end}}</div>
+</section>
+</div>
+
+<section class="panel queue" id="queue">
+  <div class="head"><h2>{{if .Queue}}{{template "selall" "todo"}}{{end}}Work queue <span class="count">{{.QueueCount}}</span></h2>{{template "queueadd" .}}</div>
+  {{if .Queue}}
+  <form method="get" action="/new">
+    {{range .Queue}}<h3><a href="{{.Link}}">{{.Name}}</a> <span class="count">{{len .Todos}}</span></h3>
+    <ul class="rows">{{range .Todos}}{{template "queuerow" .}}{{end}}</ul>{{end}}
+    <div class="queue-go"><button class="mini">Start task from selected</button></div>
+  </form>
+  {{else}}<p class="quiet-line">Nothing queued. Queue a todo from its row, or add one here.</p>{{end}}
+</section>
+
+<section class="panel" id="running">
+  <div class="head"><h2>Running <span class="count">{{len .Working}}</span>{{if .Idle}} <span class="muted small">· {{.Idle}} idle</span>{{end}}</h2></div>
+  {{if .Working}}{{template "agents" .Working}}{{else}}<p class="quiet-line">No agent is working.</p>{{end}}
+</section>
+
+<section class="panel feed" id="feed">
+  <div class="tabs" role="tablist" aria-label="Recent">
+    {{range (list "decisions" "todos" "activity" "revised")}}<button type="button" role="tab" id="tab-{{.}}" data-tab="{{.}}" aria-controls="pane-{{.}}" aria-selected="{{if eq2 . $.Tab}}true{{else}}false{{end}}">{{title .}}</button>{{end}}
+    <span class="grow"></span><a class="small" href="/todos">every open todo</a>
+  </div>
+  <div class="tabpane" id="pane-decisions" role="tabpanel" aria-labelledby="tab-decisions"{{if ne .Tab "decisions"}} hidden{{end}}>
+    <div class="head"><h2>{{template "selall" "entry"}}Latest decisions</h2></div>
+    <ul class="rows">{{range .Decisions}}{{template "entry" .}}{{else}}<li class="quiet-line">No decisions yet.</li>{{end}}</ul>
+  </div>
+  <div class="tabpane" id="pane-todos" role="tabpanel" aria-labelledby="tab-todos"{{if ne .Tab "todos"}} hidden{{end}}>
+    <div class="head"><h2>{{template "selall" "todo"}}Latest todos</h2></div>
+    <ul class="rows">{{range .Todos}}{{template "todo" .}}{{else}}<li class="quiet-line">Nothing open.</li>{{end}}</ul>
+  </div>
+  <div class="tabpane" id="pane-activity" role="tabpanel" aria-labelledby="tab-activity"{{if ne .Tab "activity"}} hidden{{end}}>
+    <ul class="rows">{{range .Activity}}{{template "activityline" .}}{{else}}<li class="quiet-line">Nothing recorded yet.</li>{{end}}</ul>
+  </div>
+  <div class="tabpane" id="pane-revised" role="tabpanel" aria-labelledby="tab-revised"{{if ne .Tab "revised"}} hidden{{end}}>
+    <ul class="rows">{{range .Revised}}{{template "activityline" .}}{{else}}<li class="quiet-line">Nothing revoked or replaced.</li>{{end}}</ul>
+  </div>
+</section>
+
+<details class="panel" id="machines">
+  <summary><h2>Machines <span class="count">{{len .Servers}}</span></h2></summary>
+  <table class="grid">
+    <colgroup><col class="w-task"><col><col class="w-when"><col class="w-task"></colgroup>
+    <tbody>{{range .Servers}}<tr>
+      <td><strong>{{.Name}}</strong> {{if .Self}}<span class="badge live">this one</span>{{else if .Online}}<span class="badge working">online</span>{{else}}<span class="badge">offline</span>{{end}}</td>
+      <td class="muted">{{.OSUser}} · {{.Platform}} · iwork {{.Version}} · schema v{{.SchemaVersion}} · id {{short .ID}}</td>
+      <td class="muted">seen {{ago .LastSeenAt}}</td>
+      <td>{{if .Self}}<form method="post" action="/servers/self" hx-post="/servers/self" hx-swap="none" class="inline"><input name="name" value="{{.Name}}" aria-label="Name"><button class="mini quiet">Rename</button></form>{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table>
+</details>
+{{end}}
+
+{{/* Every row: a kind chip, the thing itself on one line and its details muted on a second, the time, the actions; app.css lines the columns up. */}}
+{{define "inboxrow"}}<li class="ib-row k-{{.Kind}}" data-row="inbox" data-f="{{.Kind}}">
+  <span class="st st-{{.Tone}}">{{.Chip}}</span>
+  {{if eq .Kind "agent"}}{{with .Agent}}<div class="ib-main">
+    <div class="l1">{{if and .Attn .Attn.Questions}}<span class="q" title="{{.Attn.First.Text}}">{{.Attn.First.Text}}</span>{{else}}<span title="{{$.Summary}}">{{$.Summary}}</span>{{end}}</div>
+    <div class="l2"><div class="meta clamp" data-key="ia-{{.ID}}"><a class="subj" href="{{if .TaskID}}/t/{{.TaskID}}{{else}}/p/{{.ProjectID}}{{end}}">{{if .TaskID}}{{.TaskName}}{{else if eq .Role "project"}}project session{{else}}master{{end}}</a>{{if .ProjectName}}<a href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{if and .Attn .Attn.Questions}}{{with .Attn.First.Recommendation}}<span class="rec" title="What the agent recommends">recommends: {{.}}</span>{{end}}{{end}}</div>
+      {{with .Attn}}{{if not $.Answer}}{{with .MoreQuestions}}<details class="qmore" id="qm-{{$.Agent.ID}}"><summary>{{len .}} more question{{if ne (len .) 1}}s{{end}}</summary><ol>{{range .}}<li>{{template "qtext" .}}{{template "qacts" .}}</li>{{end}}</ol></details>{{end}}{{end}}{{with .Actions}}<details class="runf" id="run-{{$.Agent.ID}}"><summary>{{plural (len .) "command"}} to run</summary><div class="cmds">{{range .}}<span class="cmd"><code>{{.}}</code><button type="button" class="minibtn" data-copy="{{.}}" title="Copy the command; nothing is run for you">copy</button></span>{{end}}</div></details>{{end}}{{end}}</div>
+    {{with $.Answer}}{{template "qform" .}}{{end}}
+  </div>
+  <time title="{{if eq .State "waiting"}}waiting since {{.StateAt}}{{else}}asked, and still open while it works{{end}}">{{dur $.Since}}</time>
+  <span class="acts"><a class="minibtn" href="/s/{{.ID}}" title="The whole conversation">open</a>{{with .Attn}}{{if .Questions}}{{template "qacts" .First}}{{end}}{{end}}</span>{{end}}
+  {{else if eq .Kind "asked"}}{{with .Asked}}{{$q := index .Questions 0}}<div class="ib-main">
+    <div class="l1"><span class="q" title="{{$q.Text}}">{{$q.Text}}</span></div>
+    <div class="l2"><div class="meta clamp" data-key="iq-{{.SessionID}}"><a class="subj" href="{{if .TaskID}}/t/{{.TaskID}}{{else}}/p/{{.ProjectID}}{{end}}">{{if .TaskName}}{{.TaskName}}{{else}}master{{end}}</a>{{if .ProjectName}}<a href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}<span>its session ended with {{plural (len .Questions) "question"}} open</span>{{with $q.Recommendation}}<span class="rec" title="What the agent recommends">recommends: {{.}}</span>{{end}}</div>
+      {{with slice .Questions 1}}<details class="qmore" id="qa-{{$.Asked.SessionID}}"><summary>{{len .}} more question{{if ne (len .) 1}}s{{end}}</summary><ol>{{range .}}<li>{{template "qtext" .}}{{template "qacts" .}}</li>{{end}}</ol></details>{{end}}</div>
+  </div>
+  <time title="asked {{$.Since}}">{{dur $.Since}}</time>
+  <span class="acts">{{template "qacts" $q}}</span>{{end}}
+  {{else if eq .Kind "master"}}{{with .Master}}<div class="ib-main">
+    <div class="l1"><a class="subj" href="/p/{{.Project.ID}}">{{.Project.Name}}</a> has no master</div>
+    <div class="l2"><div class="meta clamp" data-key="im-{{.Project.ID}}"><span>{{plural .Tasks "task"}} with an agent running, and no session coordinating them</span></div></div>
+  </div>
+  <time title="work in flight since {{$.Since}}">{{dur $.Since}}</time>
+  <span class="acts">{{if $.Spawn}}<form method="post" action="/p/{{.Project.ID}}/master" hx-post="/p/{{.Project.ID}}/master" hx-swap="none" class="inline"><button class="minibtn" title="Start it on this machine, as 'iwork master {{.Project.Name}}' would">Start</button></form>{{else}}<button type="button" class="minibtn" data-copy="iwork master {{.Project.Name}}" title="Starting a master from the panel is off here; copy the command">copy command</button>{{end}}</span>{{end}}
+  {{else if eq .Kind "pr"}}{{template "prrow" .Row}}
+  <time title="{{.PR.Why}}">{{dur .Since}}</time>
+  {{else if eq .Kind "ready"}}{{with .Todo}}<span class="ib-sel">{{template "todosel" .}}</span><div class="ib-main" title="{{.Handle}}">
+    <div class="l1" title="{{.Text}}">{{.Text}}</div>
+    <div class="l2"><div class="meta clamp" data-key="d{{.ID}}">{{template "todokind" .}}{{with .Gate}}<span class="gate ready">{{gateDone .}}</span>{{end}}{{if .ProjectID}}<a href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{template "todobadges" .}}</div></div>
+  </div>
+  <time title="ready since {{$.Since}}">{{dur $.Since}}</time>
+  {{template "todoacts" .}}{{end}}
+  {{else if eq .Kind "tool"}}{{with .Tool}}<div class="ib-main">
+    <div class="l1"><a class="tool t-{{.State}} t-needs" href="/tools" title="{{.Tip}}">{{.Tool}}{{if multi}}<span class="on">{{.ServerName}}</span>{{end}}</a> <span title="{{.LastError}}">{{if eq .State "off"}}{{.Reason}}{{else}}failing{{with .FailingSince}} for {{dur .}}{{end}}: {{.LastError}}{{end}}</span></div>
+    {{with .Fix}}<div class="l2"><div class="meta clamp" data-key="tool-{{$.Tool.ServerID}}-{{$.Tool.Tool}}"><span class="fix">Fix: {{.}}</span></div></div>{{end}}
+  </div>
+  <time>{{dur $.Since}}</time>
+  <span class="acts"><a class="minibtn" href="/tools">details</a></span>{{end}}
+  {{else if eq .Kind "proposal"}}{{with .Prop}}<div class="ib-main">
+    <div class="l1"><a class="subj" href="/?thread={{.ThreadID}}&amp;act={{.ID}}" data-thread="{{.ThreadID}}" data-act="{{.ID}}" hx-boost="false" title="{{.Title}}">{{.Title}}</a></div>
+    <div class="l2"><div class="meta clamp" data-key="ipr-{{.ID}}"><span>new {{.Kind}}</span>{{with .Summary}}<span class="sum" title="{{.}}">{{.}}</span>{{end}}</div></div>
+  </div>
+  <time title="proposed {{$.Since}}">{{dur $.Since}}</time>
+  <span class="acts"><a class="minibtn" href="/?thread={{.ThreadID}}&amp;act={{.ID}}" data-thread="{{.ThreadID}}" data-act="{{.ID}}" hx-boost="false" title="Open the conversation with this proposal expanded">Review</a></span>{{end}}
+  {{else if eq .Kind "decide"}}<span class="ib-sel">{{template "selall" "todo"}}</span><details class="decisions ib-main" id="decisions-waiting">
+    <summary><span class="l1">{{len .Decide}} decision{{if ne (len .Decide) 1}}s{{end}} waiting for you</span><span class="l2"><span class="meta"><span>oldest {{ago .Oldest}}</span>{{with .Today}}<span>{{.}} new today</span>{{end}}</span></span></summary>
+    <ul class="rows">{{range .Decide}}{{template "todo" .}}{{end}}</ul>
+  </details>
+  <time title="newest {{.Since}}">{{dur .Since}}</time>{{end}}
+</li>{{end}}
+
+{{define "unitcard"}}<article class="unit{{if .Needs}} attn{{end}}">
+  <div class="hd">{{template "dot" .State}}<a href="{{.URL}}" title="{{.Name}}"><b>{{.Name}}</b></a><span class="kindl">{{.Kind}}</span></div>
+  <div class="line">{{with .Needs}}<span class="warn">{{.}} waiting on you</span> · {{end}}{{if eq .Kind "project"}}{{plural .Live "live task"}} · {{else}}{{if not .Quiet}}{{or .State "no agent running"}} · {{end}}{{with .ProjectName}}{{.}} · {{end}}{{end}}{{ago .LastAt}}</div>
+  {{range .Quiet}}<div class="line quiet" title="{{.Tip}}">{{if eq $.Kind "project"}}<span class="who">{{.Who}}:</span> {{end}}{{.Label}}</div>{{end}}{{with .QuietMore}}<div class="line quiet">+{{.}} more</div>{{end}}
+  {{with .Last}}<div class="line said" title="{{.Text}}">{{with .TaskName}}<span class="who">{{.}}:</span> {{end}}{{.Text}}</div>{{end}}
+  {{if .PRs}}<div class="prchips">{{range .PRs}}{{template "prchip" .}}{{end}}{{with .MorePRs}}<span class="muted small">+{{.}}</span>{{end}}</div>{{end}}
+</article>{{end}}
+
+{{define "activityline"}}<li data-row="activity" class="row{{if ne .Status "active"}} inactive{{end}}">
+  <time title="{{.At}}">{{ago .At}}</time>
+  <div class="clamp" data-key="e{{.ID}}">{{template "entrysel" .}}<span class="kind k-{{.Kind}}">{{.Kind}}</span>{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{template "entrytext" .}}</div>
+  {{template "entryacts" .}}
+</li>{{end}}

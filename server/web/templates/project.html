@@ -1,0 +1,175 @@
+{{define "content"}}
+{{$p := .P}}
+<div class="page-head">
+  <div class="title-line">
+    <h1>{{$p.Name}}</h1>
+    <span class="muted id">{{short $p.ID}}</span>
+    {{with .Summary.Master}}<span class="badge master">master</span> {{template "sstate" .}} <span class="muted small" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span><form method="post" action="/p/{{$p.ID}}/master/retire" hx-post="/p/{{$p.ID}}/master/retire" hx-swap="none" hx-confirm="Retire the master? It keeps running as a plain project session." class="inline"><button class="mini quiet" title="Take the role from it; it keeps running as a plain project session">retire</button></form>{{else}}<span class="badge">master not running</span>{{if .Spawn}}<form method="post" action="/p/{{$p.ID}}/master" hx-post="/p/{{$p.ID}}/master" hx-swap="none" class="inline"><button class="mini quiet" title="Start it on this machine, as 'iwork master {{$p.Name}}' would">Start</button></form>{{end}}{{end}}
+    {{with .Summary.Goal}}<span class="goal" title="{{.}}">{{.}}</span>{{end}}
+  </div>
+  <div class="head-meta">
+    <a href="/doc?project={{$p.ID}}&path=PROJECT.md">PROJECT.md</a>
+    <form method="post" action="/p/{{$p.ID}}/template" hx-post="/p/{{$p.ID}}/template" hx-swap="none" hx-trigger="change, submit" class="inline tmpl-pick" title="The template new tasks in this project start with"><label class="small">new tasks: <select name="template" aria-label="Template for new tasks">{{range .TemplateOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label><noscript><button class="mini quiet">Set</button></noscript></form>
+    {{if .Spawn}}<a class="button mini" href="/new?project={{query $p.Name}}">New task</a>{{end}}
+    {{if not $p.ArchivedAt}}<details class="pop arch"><summary class="minibtn" title="Archive the project and its tasks on this machine">Archive</summary><div class="pop-body" hx-get="/p/{{$p.ID}}/archive" hx-trigger="toggle once from:closest details" hx-swap="innerHTML"><p class="quiet-line">Working out what archiving would do…</p></div></details>{{else}}<form method="post" action="/p/{{$p.ID}}/restore" hx-post="/p/{{$p.ID}}/restore" hx-swap="none" class="inline"><button class="mini">Restore project</button></form>{{end}}
+    {{template "nextbtn" .Next}}
+  </div>
+</div>
+
+<div class="mission">
+<div class="mission-main">
+  {{with .Master}}<div class="master-pane">{{template "tile" .}}</div>{{else}}<p class="quiet-line master-none">The master is not running.{{if $.Spawn}} Start it with the button by the project's name.{{end}}</p>{{end}}
+
+  {{if .Grid}}<section class="panel tasklist" id="tasklist">
+    <div class="head"><h2>Task agents <span class="count">{{len .TaskRows}}</span></h2>
+      <span class="seg" role="group" aria-label="How tasks show"><a href="?sessions=list"{{if not .Grid}} class="on" aria-current="true"{{end}}>list</a><a href="?sessions=all"{{if .Grid}} class="on" aria-current="true"{{end}} title="Every task's session, live, as tiles">all sessions</a></span></div>
+    <div class="tiles">{{range .TaskRows}}{{template "tile" .}}{{else}}<p class="quiet-line">No task agent is running.</p>{{end}}</div>
+  </section>{{end}}
+
+  <details class="panel" id="log"{{if .LogOpen}} open{{end}}>
+    <summary><h2>Log</h2></summary>
+    <form class="filters" method="get" action="#log">
+      {{template "selall" "entry"}}
+      <select name="kind" aria-label="Kind">
+        <option value="">every kind</option>
+        {{range (list "decision" "note" "shipped" "checkpoint")}}<option{{if eq2 . $.Filter.Kind}} selected{{end}}>{{.}}</option>{{end}}
+      </select>
+      <input name="task" value="{{.TaskFilter}}" placeholder="task" aria-label="Task">
+      <input name="q" value="{{.Filter.Query}}" placeholder="contains" aria-label="Contains">
+      <button class="mini">Filter</button>
+    </form>
+    <ul class="rows">{{range .Log}}{{template "logline" .}}{{else}}<li class="quiet-line">No entries match.</li>{{end}}</ul>
+    {{if .Older}}<p class="small"><a href="?kind={{query .Filter.Kind}}&task={{query .TaskFilter}}&q={{query .Filter.Query}}&before={{.Older}}#log">Older entries</a></p>{{end}}
+  </details>
+</div>
+
+<aside class="mission-side">
+  {{if not .Grid}}<section class="panel tasklist" id="tasklist">
+    <div class="head"><h2>Task agents <span class="count">{{len .TaskRows}}</span></h2>
+      <span class="seg" role="group" aria-label="How tasks show"><a href="?sessions=list"{{if not .Grid}} class="on" aria-current="true"{{end}}>list</a><a href="?sessions=all"{{if .Grid}} class="on" aria-current="true"{{end}} title="Every task's session, live, as tiles">all sessions</a></span></div>
+    <ul class="trows">{{range .TaskRows}}<li class="trow s-{{.State}}" id="trow-{{.ID}}">
+      <button type="button" class="trow-main" data-peek="/s/{{.ID}}/peek" data-session="{{.ID}}" title="Show its session beside the master">
+        <span class="trow-top">{{template "sstate" .Session}}<span class="tname">{{or .TaskName "project session"}}</span><span class="muted small" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span></span>
+        {{with .Preview}}<span class="tprev">{{.}}</span>{{end}}</button>
+      {{if or .PRs .TaskID (eq .Role "project")}}<span class="trow-side">{{range .PRs}}<span class="tpr">{{template "prref" .PullRequest}}{{with prChecks .Checks}}<span class="ck ck-{{$.Checks}}">{{.}}</span>{{end}}{{if eq .Mergeable "conflicting"}}<span class="mg mg-bad">conflicts</span>{{end}}{{if .InQueue}}<span class="mg mg-queue">queued</span>{{end}}</span>{{end}}
+        {{if .TaskID}}<a class="small" href="/t/{{.TaskID}}">task page</a>{{end}}{{if and (eq .Role "project") (eq .Agent "claude")}}{{template "makemaster" (list $.P.ID .ID $.HasMaster)}}{{end}}</span>{{end}}
+    </li>{{else}}<li class="quiet-line">No task agent is running.</li>{{end}}</ul>
+  </section>{{end}}
+  <section class="panel needs{{if or .Waiting .Decide}} on{{end}}">
+    <div class="head"><h2>Needs you{{with .NeedsCount}} <span class="count">{{.}}</span>{{end}}</h2></div>
+    {{if .Waiting}}<ul class="list">{{range .Waiting}}<li title="{{.Last.Text}}">{{if eq .Role "master"}}<a href="/p/{{.ProjectID}}"><strong>master</strong></a>{{else if .TaskID}}<a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{else}}<a href="/s/{{.ID}}">project session</a>{{end}} <span class="muted">waiting {{dur .StateAt}}</span></li>{{end}}</ul>{{end}}
+    {{if .Decide}}<details class="decisions" id="decisions-waiting"{{if le (len .Decide) 5}} open{{end}}>
+      <summary>{{template "selall" "todo"}}<span>Decisions waiting for you ({{len .Decide}})</span></summary>
+      <ul class="rows">{{range .Decide}}{{template "todo-here" .}}{{end}}</ul>
+    </details>{{end}}
+    {{if not (or .Waiting .Decide)}}<p class="quiet-line">Nothing here is waiting on you.</p>{{end}}
+  </section>
+
+  {{if .Ready}}
+  <section class="panel ready-band">
+    <div class="head"><h2>{{template "selall" "todo"}}Ready follow-ups <span class="count">{{len .Ready}}</span></h2></div>
+    <ul class="rows">{{range .Ready}}{{template "todo-here" .}}{{end}}</ul>
+  </section>
+  {{end}}
+
+  {{if .PRs}}
+  <section class="panel" id="prs">
+    <div class="head"><h2>Pull requests <span class="count">{{len .PRs}}</span></h2>{{with .PRsMore}}<span class="muted small">{{.}} older not shown</span>{{end}}</div>
+    <ul class="prs">{{range .PRs}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul>
+  </section>
+  {{end}}
+
+  <section class="panel queue" id="queue">
+    <div class="head"><h2>{{if .Queue}}{{template "selall" "todo"}}{{end}}Work queue <span class="count">{{.QueueCount}}</span></h2><a class="small" href="?unqueued={{if not .Unqueued}}1{{end}}&revised={{if .Revised}}1{{end}}">{{if .Unqueued}}queued only{{else}}with open todos{{end}}</a></div>
+    {{if .Queue}}
+    <form method="get" action="/new">
+      <ul class="rows">{{range .Queue}}{{template "queuerow" .}}{{end}}</ul>
+      <div class="queue-go"><button class="mini">Start task from selected</button></div>
+    </form>
+    {{else}}<p class="quiet-line">Nothing queued.</p>{{end}}
+    {{template "queueadd" .}}
+  </section>
+
+  <section class="panel">
+    <div class="head"><h2>{{template "selall" "entry"}}Decisions</h2><span class="small"><a href="?revised={{if not .Revised}}1{{end}}&unqueued={{if .Unqueued}}1{{end}}">{{if .Revised}}hide revised{{else}}include revised{{end}}</a> · <a href="?kind=decision#log">log</a></span></div>
+    <ul class="rows">{{range .Decisions}}{{template "entry-here" .}}{{else}}<li class="quiet-line">No decisions yet.</li>{{end}}</ul>
+  </section>
+
+  <section class="panel" id="todos">
+    <div class="head"><h2>{{template "selall" "todo"}}Open todos <span class="count">{{.TodoCount}}</span></h2><span class="small">{{if gt .TodoCount (len .Todos)}}<a href="/todos?project={{$p.ID}}{{with .TKind}}&kind={{.}}{{end}}">all</a> · {{end}}<a href="/todos?project={{$p.ID}}&status=closed">closed</a></span></div>
+    <div class="kindfilter">{{$tk := .TKind}}<a href="?#todos" class="tk tk-all{{if not $tk}} on{{end}}">all</a>{{range kinds}}<a href="?tkind={{.}}#todos" class="tk tk-{{.}}{{if eq2 . $tk}} on{{end}}">{{.}}</a>{{end}}<a href="?tkind=unsorted#todos" class="tk tk-none{{if eq2 "unsorted" $tk}} on{{end}}">unsorted</a></div>
+    <ul class="rows">{{range .Todos}}{{template "todo-here" .}}{{else}}<li class="quiet-line">Nothing open{{with .TKind}} of that kind{{end}}.</li>{{end}}</ul>
+    {{if .WaitingOn}}
+    <details id="waiting-on"><summary>Waiting on something <span class="count">{{.WaitingCount}}</span></summary>
+      {{range .WaitingOn}}<div class="wg"><div class="wg-head">{{template "selall" "todo"}}<span class="gate wait">{{gateLabel .Gate}}</span>{{with .PR}} {{template "prref" .}} {{template "prstate" .}}{{end}}</div>
+      <ul class="rows">{{range .Todos}}{{template "todo-here" .}}{{end}}</ul></div>{{end}}
+    </details>
+    {{end}}
+    <details id="record"><summary>Record a decision, note or todo</summary>
+      <form method="post" action="/p/{{$p.ID}}/capture" hx-post="/p/{{$p.ID}}/capture" hx-swap="none" data-reset class="capture">
+        <textarea name="text" rows="2" required placeholder="What you settled, shipped or noticed" aria-label="Text"></textarea>
+        <div class="inline"><select name="kind" aria-label="Kind"><option value="decision">decision</option><option value="note">note</option><option value="shipped">shipped</option><option value="todo">todo</option></select>
+          <span class="todo-only">{{template "kindselect" "todo_kind"}}<input name="after" class="after" placeholder="after (optional)" aria-label="After" title="Hold it back until: api#12 merges, api#12 deploys, a date (2026-12-24), or anything you will confirm by hand"></span>
+          <button class="mini">Record</button></div>
+      </form>
+    </details>
+  </section>
+
+  <section class="panel">
+    <div class="head"><h2>Tasks <span class="count">{{len .LiveTasks}}</span></h2></div>
+    {{if .LiveTasks}}
+    <table class="grid tasks">
+      <colgroup><col><col class="w-state"><col class="w-repos"></colgroup>
+      <tbody>
+      {{range .LiveTasks}}<tr>
+        <td title="{{.Task.Name}}{{with branch .Task}} ({{.}}){{end}}{{with .Task.Base}}, on {{.}}{{end}}{{if .Last.Text}}: {{.Last.Text}}{{end}}"><a href="/t/{{.Task.ID}}">{{.Task.Name}}</a>{{with branch .Task}} <code class="muted">{{.}}</code>{{end}}</td>
+        <td>{{if .Quiet}}{{range .Quiet}}<span class="badge idle quiet-badge" title="{{.Tip}}">{{.Label}}</span>{{end}}{{else}}{{template "state" .State}}{{end}}{{with .Task.Location}}{{if not .Online}} <span class="warn" title="{{.ServerName}} is not reporting">offline</span>{{end}}{{end}}</td>
+        <td class="muted" title="{{repos .Task.Repos}}{{if multi}}{{with .Task.Location}} on {{.ServerName}}{{end}}{{end}}">{{repos .Task.Repos}}</td>
+      </tr>{{end}}
+      </tbody>
+    </table>
+    {{else}}<p class="quiet-line">No live task.</p>{{end}}
+  </section>
+
+  {{if .Handoffs}}
+  <section class="panel">
+    {{$h := index .Handoffs 0}}
+    <div class="head"><h2>Latest handoff</h2><span class="muted small">{{ago $h.UpdatedAt}}</span></div>
+    <p class="newest"><a href="{{docURL $h}}" title="{{$h.Path}}">{{base $h.Path}}</a></p>
+    {{with .Handoff}}<div class="excerpt">{{.}}</div>{{end}}
+    {{if gt (len .Handoffs) 1}}
+    <details id="handoffs-more"><summary>see {{len (slice .Handoffs 1)}} more</summary>
+      <ul class="list">{{range slice .Handoffs 1}}<li><a href="{{docURL .}}" title="{{.Path}}">{{base .Path}}</a> <span class="muted">{{ago .UpdatedAt}}</span></li>{{end}}</ul>
+    </details>
+    {{end}}
+  </section>
+  {{end}}
+
+  <details class="panel" id="documents">
+    <summary><h2>Documents</h2></summary>
+    {{range .DocGroups}}
+      {{if eq .Dir "."}}{{template "docs" .Docs}}
+      {{else}}<details id="docs-{{.Dir}}"><summary>{{.Dir}}/ <span class="count">{{len .Docs}}</span></summary>{{template "docs" .Docs}}</details>{{end}}
+    {{else}}<p class="quiet-line">None.</p>{{end}}
+    <p class="small muted">Views: <a href="/doc?project={{$p.ID}}&path=LOG.md">LOG.md</a> · <a href="/doc?project={{$p.ID}}&path=TODO.md">TODO.md</a> · <a href="/doc?project={{$p.ID}}&path=history.tsv">history.tsv</a> · <a href="/doc?project={{$p.ID}}&path=agents.tsv">agents.tsv</a></p>
+  </details>
+
+  {{if .PastTasks}}
+  <details class="panel" id="past">
+    <summary><h2>Past tasks <span class="count">{{len .PastTasks}}</span></h2></summary>
+    <ul class="list">{{range .PastTasks}}<li><a href="/t/{{.ID}}" title="{{.Name}}">{{.Name}}</a> <span class="muted">{{.CloseReason}} {{ago .ClosedAt}}</span></li>{{end}}</ul>
+  </details>
+  {{end}}
+
+  {{if .MemoryFiles}}
+  <details class="panel" id="memory">
+    <summary><h2>Master's Claude memory <span class="count">{{len .MemoryFiles}}</span></h2></summary>
+    <ul class="list">{{range .MemoryFiles}}<li><a href="/memories/{{$.MemorySlug}}/{{.Name}}">{{.Name}}</a></li>{{end}}</ul>
+  </details>
+  {{end}}
+
+  <p class="small muted">Created {{ago $p.CreatedAt}}{{if multi}} on {{$p.CreatedOnName}}{{range .Summary.Workspaces}} · workspace on {{.ServerName}}{{end}}{{end}}.</p>
+</aside>
+</div>
+{{end}}
+

@@ -1,0 +1,8 @@
+{{define "content"}}
+<h1>Templates</h1>
+<p class="note">What iwork gives agents, on every machine that uses this database: the CLAUDE.md / AGENTS.md written into task folders and project workspaces, the text a session starts with, and the guide. 'iwork refresh-context' rewrites existing tasks' files after a change.</p>
+<table class="tasks">
+<thead><tr><th>Template</th><th>In force</th></tr></thead>
+<tbody>{{range .Templates}}<tr><td><a href="/templates/{{.Name}}">{{.Name}}</a></td><td>{{if eq .Source "default"}}<span class="muted">built in</span>{{else}}<span class="badge working">edited</span>{{end}}</td></tr>{{end}}</tbody>
+</table>
+{{end}}
