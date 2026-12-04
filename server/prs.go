@@ -77,6 +77,8 @@ type PRCheck struct {
 	Name  string `json:"name"`
 	State string `json:"state"`
 	URL   string `json:"url,omitempty"`
+	// Summary is the check's own verdict line, when it gives one.
+	Summary string `json:"summary,omitempty"`
 }
 
 // PRRepo is the merge methods a repository allows.

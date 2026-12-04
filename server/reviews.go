@@ -332,13 +332,15 @@ func (s *Store) recordPRComments(ctx context.Context, w watchedPR, viewer string
 type prWatch struct {
 	Seen, Conflict, Queued bool
 	CIOID, LeftQueueAt     string
+	// CISig is the failing checks last told, with their verdicts.
+	CISig string
 }
 
 func (s *Store) prWatchState(ctx context.Context, w watchedPR) (prWatch, error) {
 	var st prWatch
 	var left sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT seen, ci_oid, conflict, queued, left_queue_at FROM pr_watch WHERE repo = ? AND number = ?`, w.Repo, w.Number).
-		Scan(&st.Seen, &st.CIOID, &st.Conflict, &st.Queued, &left)
+	err := s.db.QueryRowContext(ctx, `SELECT seen, ci_oid, ci_sig, conflict, queued, left_queue_at FROM pr_watch WHERE repo = ? AND number = ?`, w.Repo, w.Number).
+		Scan(&st.Seen, &st.CIOID, &st.CISig, &st.Conflict, &st.Queued, &left)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -347,9 +349,9 @@ func (s *Store) prWatchState(ctx context.Context, w watchedPR) (prWatch, error) 
 }
 
 func (s *Store) setPRWatchState(ctx context.Context, w watchedPR, st prWatch) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO pr_watch(repo, number, since, seen, ci_oid, conflict, queued, left_queue_at) VALUES(?,?,?,1,?,?,?,?)
-		ON CONFLICT(repo, number) DO UPDATE SET seen = 1, ci_oid = excluded.ci_oid, conflict = excluded.conflict, queued = excluded.queued, left_queue_at = excluded.left_queue_at`,
-		w.Repo, w.Number, s.now().Add(-reviewHistory).UTC().Format(time.RFC3339), st.CIOID, st.Conflict, st.Queued, nullable(st.LeftQueueAt))
+	_, err := s.db.ExecContext(ctx, `INSERT INTO pr_watch(repo, number, since, seen, ci_oid, ci_sig, conflict, queued, left_queue_at) VALUES(?,?,?,1,?,?,?,?,?)
+		ON CONFLICT(repo, number) DO UPDATE SET seen = 1, ci_oid = excluded.ci_oid, ci_sig = excluded.ci_sig, conflict = excluded.conflict, queued = excluded.queued, left_queue_at = excluded.left_queue_at`,
+		w.Repo, w.Number, s.now().Add(-reviewHistory).UTC().Format(time.RFC3339), st.CIOID, st.CISig, st.Conflict, st.Queued, nullable(st.LeftQueueAt))
 	return err
 }
 

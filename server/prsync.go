@@ -279,7 +279,7 @@ const ghPRFields = `number title url isDraft state createdAt updatedAt mergedAt 
 	mergeCommit { oid } mergedBy { login } reviewDecision mergeable mergeStateStatus isInMergeQueue isMergeQueueEnabled
 	autoMergeRequest { enabledAt mergeMethod enabledBy { login } } mergeQueueEntry { position state enqueuedAt }
 	commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes {
-		__typename ... on CheckRun { name status conclusion detailsUrl databaseId } ... on StatusContext { context state targetUrl } } } } } } }
+		__typename ... on CheckRun { name status conclusion detailsUrl databaseId title } ... on StatusContext { context state targetUrl description } } } } } } }
 	reviewRequests(first: 30) { nodes { requestedReviewer { ... on User { login } } } }
 	assignees(first: 10) { nodes { login } }
 	latestReviews(first: 30) { nodes { author { login __typename } state submittedAt } }
@@ -409,6 +409,9 @@ type ghCheck struct {
 	State      string `json:"state"`
 	TargetURL  string `json:"targetUrl"`
 	DatabaseID int64  `json:"databaseId"`
+	// Title and Description are the check's own one-line verdict, when it gives one.
+	Title       string `json:"title"`
+	Description string `json:"description"`
 }
 
 // maxFailingChecks keeps a PR with a broken pipeline from storing every job.
@@ -419,7 +422,7 @@ const maxFailingChecks = 10
 func (c ghCheck) failing() (PRCheck, bool) {
 	switch c.Type {
 	case "CheckRun":
-		out := PRCheck{Name: c.Name, URL: c.DetailsURL}
+		out := PRCheck{Name: c.Name, URL: c.DetailsURL, Summary: tidy(c.Title, 200)}
 		switch {
 		case c.Status != "COMPLETED":
 			out.State = "pending"
@@ -430,7 +433,7 @@ func (c ghCheck) failing() (PRCheck, bool) {
 		}
 		return out, out.Name != ""
 	case "StatusContext":
-		out := PRCheck{Name: c.Context, URL: c.TargetURL}
+		out := PRCheck{Name: c.Context, URL: c.TargetURL, Summary: tidy(c.Description, 200)}
 		switch c.State {
 		case "FAILURE", "ERROR":
 			out.State = "failure"

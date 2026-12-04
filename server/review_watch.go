@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -109,31 +110,41 @@ func (s *Server) prEvents(ctx context.Context) error {
 		}
 		failing := p.Checks == "failure" && p.HeadOID != ""
 		conflicting := p.Mergeable == "conflicting"
+		sig, verdicts := failingSig(p.FailingChecks)
 		if !st.Seen {
 			st = prWatch{Conflict: conflicting, Queued: p.InQueue}
 			if failing {
-				st.CIOID = p.HeadOID
+				st.CIOID, st.CISig = p.HeadOID, sig
 			}
 			if err := s.store.setPRWatchState(ctx, w, st); err != nil {
 				return err
 			}
 			continue
 		}
+		// A failure is told once per head; again on a new head unless every
+		// failing check gives a verdict of its own and they are the ones already
+		// told (a reviewer that wants a human says so on every push).
 		if failing && st.CIOID != p.HeadOID {
-			var names []string
-			for _, c := range p.FailingChecks {
-				if c.State == "failure" {
-					names = append(names, c.Name)
+			if !(verdicts && sig == st.CISig) {
+				var names []string
+				for _, c := range p.FailingChecks {
+					if c.State == "failure" {
+						n := c.Name
+						if c.Summary != "" {
+							n += " (" + tidy(c.Summary, 160) + ")"
+						}
+						names = append(names, n)
+					}
+				}
+				summary := "Checks failed on " + shortOID(p.HeadOID)
+				if len(names) > 0 {
+					summary += ": " + strings.Join(names, ", ")
+				}
+				if err := s.store.addPREvent(ctx, w, "ci", p.HeadOID, summary); err != nil {
+					return err
 				}
 			}
-			summary := "Checks failed on " + shortOID(p.HeadOID)
-			if len(names) > 0 {
-				summary += ": " + strings.Join(names, ", ")
-			}
-			if err := s.store.addPREvent(ctx, w, "ci", p.HeadOID, summary); err != nil {
-				return err
-			}
-			st.CIOID = p.HeadOID
+			st.CIOID, st.CISig = p.HeadOID, sig
 		}
 		if conflicting && !st.Conflict {
 			if err := s.store.addPREvent(ctx, w, "conflict", p.HeadOID, "Conflicts with "+cmp.Or(p.BaseRef, "its base")+"; no CI runs until it is resolved"); err != nil {
@@ -159,6 +170,22 @@ func (s *Server) prEvents(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// failingSig names the failing checks with their verdicts, in order, and says
+// whether every one of them gives a verdict.
+func failingSig(cs []PRCheck) (string, bool) {
+	var parts []string
+	all := true
+	for _, c := range cs {
+		if c.State != "failure" {
+			continue
+		}
+		parts = append(parts, c.Name+"="+c.Summary)
+		all = all && c.Summary != ""
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "\n"), all && len(parts) > 0
 }
 
 // pollReviews asks GitHub for the comments of the watched PRs that are due:

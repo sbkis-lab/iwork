@@ -325,6 +325,29 @@ func TestFailingChecksConflictsAndQueueDropsAreToldOnce(t *testing.T) {
 		t.Fatalf("the agent is told: %+v", ms)
 	}
 
+	verdict := []PRCheck{{Name: "sbkis-review", State: "failure", Summary: "Needs a human: binary files"}}
+	set(func(p *PullRequest) { p.HeadOID = "b00000001"; p.FailingChecks = verdict })
+	r.s.reviewRound(ctx)
+	if es = events(); len(es) != 2 || !strings.Contains(es[0].Summary, "sbkis-review (Needs a human: binary files)") {
+		t.Fatalf("a check's own verdict is told with it: %+v", es)
+	}
+	set(func(p *PullRequest) { p.HeadOID = "b00000002"; p.FailingChecks = verdict })
+	r.s.reviewRound(ctx)
+	if es = events(); len(es) != 2 {
+		t.Fatalf("the same verdict on the next push is not told again: %+v", es)
+	}
+	set(func(p *PullRequest) { p.HeadOID = "b00000003" })
+	r.s.reviewRound(ctx)
+	if es = events(); len(es) != 3 {
+		t.Fatalf("a plain CI failure on a new head is told: %+v", es)
+	}
+	set(func(p *PullRequest) { p.HeadOID = "b00000004" })
+	r.s.reviewRound(ctx)
+	if es = events(); len(es) != 4 {
+		t.Fatalf("and told again on the next head, since it gives no verdict of its own: %+v", es)
+	}
+	base.HeadOID = "b00000004"
+
 	set(func(p *PullRequest) {
 		p.HeadOID = "fff0000aaa"
 		p.Checks = "success"
@@ -333,7 +356,7 @@ func TestFailingChecksConflictsAndQueueDropsAreToldOnce(t *testing.T) {
 	})
 	r.s.reviewRound(ctx)
 	r.s.reviewRound(ctx)
-	if es = events(); len(es) != 2 || es[0].Kind != "conflict" {
+	if es = events(); len(es) != 5 || es[0].Kind != "conflict" {
 		t.Fatalf("a conflict is told once: %+v", es)
 	}
 
@@ -346,14 +369,14 @@ func TestFailingChecksConflictsAndQueueDropsAreToldOnce(t *testing.T) {
 	r.s.reviewRound(ctx)
 	set(func(p *PullRequest) { p.HeadOID = "fff0000aaa"; p.Checks = "success"; p.FailingChecks = nil })
 	r.s.reviewRound(ctx)
-	if es = events(); len(es) != 2 {
+	if es = events(); len(es) != 5 {
 		t.Fatalf("a PR just out of the queue may be merging: %+v", es)
 	}
 	later := r.store.now().Add(3 * time.Minute)
 	r.store.now = func() time.Time { return later }
 	r.s.reviewRound(ctx)
 	r.s.reviewRound(ctx)
-	if es = events(); len(es) != 3 || es[0].Kind != "queue" {
+	if es = events(); len(es) != 6 || es[0].Kind != "queue" {
 		t.Fatalf("still open and out of the queue, it was dropped, once: %+v", es)
 	}
 	if _, page := r.c.do("GET", "/reviews", nil, nil); !strings.Contains(page, "dropped from the merge queue") || !strings.Contains(page, "checks failed") {

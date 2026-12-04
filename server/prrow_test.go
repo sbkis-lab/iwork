@@ -87,8 +87,8 @@ func TestTheSyncRecordsMergeStateChecksQueueAndRepoSettings(t *testing.T) {
 	}
 	two, _ := s.PR(ctx, PRRef{"acme/api", 2})
 	if two.Mergeable != "conflicting" || two.MergeState != "unknown" || two.InQueue || two.AutoMerge != "" || len(two.FailingChecks) != 3 ||
-		two.FailingChecks[0] != (PRCheck{"lint", "failure", "https://github.com/acme/api/actions/runs/777/job/888"}) || two.FailingChecks[1] != (PRCheck{"ci/legacy", "failure", "https://ci.example/1"}) ||
-		two.FailingChecks[2] != (PRCheck{"tests", "pending", "https://github.com/acme/api/actions/runs/778/job/889"}) {
+		two.FailingChecks[0] != (PRCheck{"lint", "failure", "https://github.com/acme/api/actions/runs/777/job/888", ""}) || two.FailingChecks[1] != (PRCheck{"ci/legacy", "failure", "https://ci.example/1", ""}) ||
+		two.FailingChecks[2] != (PRCheck{"tests", "pending", "https://github.com/acme/api/actions/runs/778/job/889", ""}) {
 		t.Fatalf("failing checks first, then those running; passing and skipped ones left out: %+v", two.FailingChecks)
 	}
 	if three, _ := s.PR(ctx, PRRef{"acme/api", 3}); len(three.FailingChecks) != maxFailingChecks {
@@ -380,14 +380,14 @@ func TestWhatMayBeDoneToAPR(t *testing.T) {
 	}
 	failing := with(func(p *PullRequest) {
 		p.Checks, p.MergeState, p.Review = "failure", "unstable", "review_required"
-		p.FailingChecks = []PRCheck{{"lint", "failure", "https://github.com/acme/rent-api/actions/runs/11/job/1"}, {"unit", "failure", "https://github.com/acme/rent-api/actions/runs/11/job/2"},
-			{"e2e", "failure", "https://github.com/acme/rent-api/actions/runs/12/job/3"}, {"ext", "failure", "https://ci.example/9"}, {"slow", "pending", "https://github.com/acme/rent-api/actions/runs/13/job/4"}}
+		p.FailingChecks = []PRCheck{{"lint", "failure", "https://github.com/acme/rent-api/actions/runs/11/job/1", ""}, {"unit", "failure", "https://github.com/acme/rent-api/actions/runs/11/job/2", ""},
+			{"e2e", "failure", "https://github.com/acme/rent-api/actions/runs/12/job/3", ""}, {"ext", "failure", "https://ci.example/9", ""}, {"slow", "pending", "https://github.com/acme/rent-api/actions/runs/13/job/4", ""}}
 	})
 	if a := prActionsFor(failing, all, true); len(a) != 1 || a[0].Key != "rerun" || strings.Join(a[0].Runs, ",") != "11,12" || !strings.Contains(a[0].Ask, "2 workflow runs") {
 		t.Errorf("a re-run covers each workflow run of a failing check, once: %+v", a)
 	}
 	if got := keys(with(func(p *PullRequest) {
-		p.Checks, p.MergeState, p.FailingChecks = "failure", "unstable", []PRCheck{{"ext", "failure", "https://ci.example/9"}}
+		p.Checks, p.MergeState, p.FailingChecks = "failure", "unstable", []PRCheck{{"ext", "failure", "https://ci.example/9", ""}}
 	}), all); got != "" {
 		t.Errorf("no run to re-run: %q", got)
 	}
