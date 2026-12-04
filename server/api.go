@@ -48,6 +48,9 @@ type Server struct {
 	assistant  *assistant
 	classifier *classifier
 	models     modelCatalog
+	// reviewMu guards triaging, the reviews this server is triaging now.
+	reviewMu sync.Mutex
+	triaging map[int64]bool
 	// tmux types the operator's answers into agents' panes; answerMu keeps one
 	// send or one delivery of queued answers at a time.
 	tmux     tmuxRunner

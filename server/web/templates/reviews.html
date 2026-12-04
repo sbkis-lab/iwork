@@ -1,0 +1,10 @@
+{{define "content"}}
+<div class="head page">
+  <h1>PR reviews <span class="count">{{len .Reviews}}</span></h1>
+</div>
+<p class="muted small">{{if not .Set.On}}<b>Off in <a href="/settings">Settings</a>:</b> new comments are not collected.{{else if not .Sync.On}}<b>Not watching: {{or .Sync.Reason "the PR sync is off"}}.</b>{{else}}Watching {{plural .Watched "open pull request"}} of active tasks: every minute while one has news, every five otherwise.{{end}}
+  New comments are collected until they stop for 90 seconds, triaged by <a href="/agents/types/{{.Type.Slug}}">{{or .Type.Name .Type.Slug}}</a> ({{modelLabel .Type.Model .Type.Model}}, {{.Type.Effort}} effort) in the task's worktree, then handed to the task's agent after its current turn.</p>
+<section class="panel">
+{{template "reviewtable" .Reviews}}
+</section>
+{{end}}

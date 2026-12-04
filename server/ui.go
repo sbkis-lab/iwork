@@ -32,7 +32,7 @@ var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 var pages = map[string]*template.Template{}
 
 func init() {
-	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs", "settings", "search_log", "agents", "agent_type", "task_template"} {
+	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs", "settings", "search_log", "agents", "agent_type", "task_template", "reviews"} {
 		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/nav.html", "web/templates/assistant.html", "web/templates/"+page+".html"))
 	}
 }
@@ -47,22 +47,24 @@ var severalMachines atomic.Bool
 var assetVersion = cmp.Or(buildID, strconv.FormatInt(time.Now().Unix(), 36))
 
 var templateFuncs = template.FuncMap{
-	"asset":     func() string { return assetVersion },
-	"ago":       ago,
-	"dur":       dur,
-	"multi":     severalMachines.Load,
-	"repos":     func(rs []TaskRepo) string { return strings.Join(repoNames(rs), ", ") },
-	"branch":    shownBranch,
-	"md":        renderMarkdown,
-	"foldCalls": foldCalls,
-	"openCalls": openCalls,
-	"short":     shortID,
-	"query":     url.QueryEscape,
-	"bytes":     humanBytes,
-	"isText":    IsText,
-	"base":      path.Base,
-	"eq2":       func(a, b string) bool { return a == b },
-	"hasPrefix": strings.HasPrefix,
+	"asset":      func() string { return assetVersion },
+	"ago":        ago,
+	"dur":        dur,
+	"multi":      severalMachines.Load,
+	"repos":      func(rs []TaskRepo) string { return strings.Join(repoNames(rs), ", ") },
+	"branch":     shownBranch,
+	"md":         renderMarkdown,
+	"foldCalls":  foldCalls,
+	"short7":     shortOID,
+	"modelLabel": modelLabel,
+	"openCalls":  openCalls,
+	"short":      shortID,
+	"query":      url.QueryEscape,
+	"bytes":      humanBytes,
+	"isText":     IsText,
+	"base":       path.Base,
+	"eq2":        func(a, b string) bool { return a == b },
+	"hasPrefix":  strings.HasPrefix,
 	// hl escapes a search snippet, then turns its match markers into <mark>.
 	"hl": func(s string) template.HTML {
 		e := template.HTMLEscapeString(s)
@@ -612,6 +614,7 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("POST /settings", s.uiSaveSettings)
 	m.HandleFunc("GET /api/switch", s.apiSwitch)
 	m.HandleFunc("GET /search/log", s.uiSearchLog)
+	s.reviewRoutes(m)
 	m.HandleFunc("POST /assistant", s.uiAssistantSend)
 	m.HandleFunc("GET /assistant/threads", s.uiAssistantThreads)
 	m.HandleFunc("GET /assistant/{id}", s.uiAssistantConv)
@@ -1651,6 +1654,7 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 	sc := Scope{ProjectID: t.ProjectID, TaskID: t.ID}
 	brief, _ := s.store.Doc(ctx, sc, "BRIEF.md")
 	report, _ := s.store.Doc(ctx, sc, "report.md")
+	reviews, _ := s.store.PRReviews(ctx, PRReviewFilter{TaskID: t.ID, Limit: 10})
 	slug, files := "", []MemoryFile(nil)
 	if t.Location != nil && t.Location.ServerID == s.store.Self {
 		slug = claudeSlug(t.Location.Path)
@@ -1683,7 +1687,7 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 		"Title": t.Name, "Project": t.ProjectID, "T": t, "Here": "/t/" + t.ID, "board": b, "Next": nextFrom(b, "/t/"+t.ID),
 		"CanAddRepos": s.config.AllowSpawn && s.config.IworkBin != "" && s.store.TaskHere(ctx, t.ID),
 		"Siblings":    strip, "SibMore": more, "AllSiblings": siblings, "Events": events, "Repos": repos, "OtherPRs": otherPRs, "Log": entries, "Todos": todos, "InProgress": inProgress, "TodoCount": len(todos) + len(inProgress), "Docs": docs,
-		"Sessions": sessions, "Tiles": tiles, "Agents": agents, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body),
+		"Sessions": sessions, "Tiles": tiles, "Agents": agents, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body), "Reviews": reviews,
 		"MemorySlug": slug, "MemoryFiles": files, "Asked": asked, "AskedForms": s.answerForms(ctx, asked, waiting, false), "Sent": sent, "Assumed": s.store.QuestionsAssumed(ctx, t.ID),
 	})
 }

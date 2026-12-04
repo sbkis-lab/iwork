@@ -36,6 +36,9 @@ const (
 	settingBotLogins     = "bot_logins"
 	settingClassifyTurns = "classify_turns"
 	settingClassifyModel = "classify_model"
+	settingReviewWatch   = "pr_review_watch"
+	settingReviewType    = "pr_review_type"
+	settingReviewIgnore  = "pr_review_ignore"
 
 	defaultClassifierModel = "claude-haiku-5-5"
 )
@@ -53,6 +56,12 @@ var settingDefs = []SettingDef{
 		Help: "Every search an agent, the assistant or you make is logged on the Search log page, to see how search gets used. Entries older than this are deleted. 0 turns the log off: nothing is recorded and what is there is deleted."},
 	{Key: settingClassifyModel, Label: "Model that classifies them", Kind: "text", Default: defaultClassifierModel,
 		Help: "The Claude model id the classification runs on."},
+	{Key: settingReviewWatch, Label: "Triage new PR comments for the task's agent", Kind: "bool", Default: "on",
+		Help: "This machine watches the open pull requests of its active tasks: every minute while one has news, every five otherwise. New comments are collected until they stop for 90 seconds, then an agent triages them in the task's worktree (fix, decline, or a question for you) and its findings are handed to the task's agent after its current turn. The PR reviews page shows each one as it goes."},
+	{Key: settingReviewType, Label: "Agent type that triages them", Kind: "text", Default: "pr-comment-analyzer",
+		Help: "The slug of an agent type on the Agents page: its instructions guide the triage, with its model and effort (Sonnet 5.5 at high effort when it sets none). It always runs on Claude Code, read-only."},
+	{Key: settingReviewIgnore, Label: "Do not triage comments from", Kind: "list", Default: "github-actions[bot], codecov[bot], dependabot[bot], renovate[bot], vercel[bot], netlify[bot], sonarcloud[bot], changeset-bot[bot]",
+		Help: "Comma-separated GitHub logins whose comments are status reports rather than review: CI, coverage, deploy previews, dependency bots."},
 }
 
 func settingDef(key string) (SettingDef, bool) {
@@ -99,7 +108,7 @@ func (d SettingDef) normalize(v string) (string, error) {
 
 var modelIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$`)
 
-var loginRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*([bot])?$`)
+var loginRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$`)
 
 // normalizeLogins is a comma-separated list of GitHub logins, lower case and
 // each once.
@@ -251,6 +260,30 @@ func (s *Store) PRSettings(ctx context.Context) PRSettings {
 	for _, l := range strings.Split(stored[settingBotLogins], ",") {
 		if l = strings.TrimSpace(l); l != "" {
 			set.Bots = append(set.Bots, l)
+		}
+	}
+	return set
+}
+
+type ReviewSettings struct {
+	On        bool
+	AgentType string
+	Ignore    []string
+}
+
+func (s *Store) ReviewSettings(ctx context.Context) ReviewSettings {
+	stored := s.settingValues(ctx)
+	get := func(key string) string {
+		if v, ok := stored[key]; ok {
+			return v
+		}
+		d, _ := settingDef(key)
+		return d.Default
+	}
+	set := ReviewSettings{On: get(settingReviewWatch) != "off", AgentType: strings.TrimSpace(get(settingReviewType))}
+	for _, l := range strings.Split(get(settingReviewIgnore), ",") {
+		if l = strings.TrimSpace(l); l != "" {
+			set.Ignore = append(set.Ignore, l)
 		}
 	}
 	return set

@@ -1,0 +1,246 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const stubTriage = `#!/bin/sh
+cat > "$STUB_DIR/triage-prompt"
+printf '%s\n' "$@" > "$STUB_DIR/triage-args"
+pwd > "$STUB_DIR/triage-pwd"
+cat "$STUB_DIR/triage-answer"
+`
+
+// commentGH answers the comment watch's GraphQL query and gh pr diff.
+type commentGH struct {
+	mu      sync.Mutex
+	graphql string
+	queries []string
+}
+
+func (f *commentGH) run(_ context.Context, args ...string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if args[0] == "pr" && args[1] == "diff" {
+		return []byte("diff --git a/handler.go b/handler.go\n+func Handle() {}\n"), nil
+	}
+	f.queries = append(f.queries, strings.Join(args, " "))
+	return []byte(f.graphql), nil
+}
+
+type reviewRig struct {
+	*answerRig
+	gh   *commentGH
+	task Task
+}
+
+func newReviewRig(t *testing.T, session bool) *reviewRig {
+	t.Helper()
+	r := &reviewRig{answerRig: newAnswerRig(t), gh: &commentGH{}}
+	ctx := context.Background()
+	writeFiles(t, r.dir, map[string]string{"bin/triage": stubTriage, "tasks/fix-x/api/handler.go": "package api\n"})
+	if err := os.Chmod(filepath.Join(r.dir, "bin", "triage"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.s.config.Classifier.Claude = filepath.Join(r.dir, "bin", "triage")
+	r.store.prSync = newPRSyncer(r.store, PRSyncConfig{On: true}, r.gh.run)
+	tk, err := r.store.CreateTask(ctx, NewTask{Name: "fix-x", Branch: "fix-x", Path: filepath.Join(r.dir, "tasks", "fix-x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.task = tk
+	if session {
+		if err := r.store.StartSession(ctx, NewSession{ID: "exec-1", Agent: "claude", Role: "task", TaskID: tk.ID, PID: os.Getpid(), Pane: "%9"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.store.SetSessionState(ctx, "exec-1", "waiting"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := r.store.now().UTC()
+	if _, err := r.store.UpsertPRs(ctx, []PullRequest{{Repo: "acme/api", Number: 7, Title: "Fix the handler", State: "open", HeadRef: "fix-x", Checks: "pending", Review: "none",
+		HeadOID: "abc1234def", CreatedAt: now.Add(-3 * time.Hour).Format(time.RFC3339), UpdatedAt: now.Format(time.RFC3339)}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.LinkPR(ctx, tk.ID, PRRef{Repo: "acme/api", Number: 7}, "agent"); err != nil {
+		t.Fatal(err)
+	}
+	ago := func(d time.Duration) string { return now.Add(-d).Format(time.RFC3339) }
+	r.gh.graphql = `{"data":{"viewer":{"login":"operator"},"p0":{"pullRequest":{
+		"reviews":{"nodes":[
+			{"id":"R1","state":"COMMENTED","body":"Two findings.","submittedAt":"` + ago(2*time.Minute) + `","url":"https://gh/r1","author":{"login":"igloo-code-reviewer","__typename":"Bot"},"commit":{"oid":"abc1234def"},
+			 "comments":{"nodes":[{"id":"RC1","body":"This loop runs a query per row.","path":"handler.go","line":12,"createdAt":"` + ago(2*time.Minute) + `","url":"https://gh/rc1","author":{"login":"igloo-code-reviewer","__typename":"Bot"}}]}},
+			{"id":"R0","state":"APPROVED","body":"","submittedAt":"` + ago(time.Minute) + `","url":"","author":{"login":"sindri","__typename":"User"},"comments":{"nodes":[]}}]},
+		"comments":{"nodes":[
+			{"id":"C0","body":"Old news.","createdAt":"` + ago(5*time.Hour) + `","url":"","author":{"login":"sindri","__typename":"User"}},
+			{"id":"C1","body":"Should this not change the public API instead?","createdAt":"` + ago(time.Minute) + `","url":"https://gh/c1","author":{"login":"sindri","__typename":"User"}},
+			{"id":"C2","body":"Fixed in abc1234.","createdAt":"` + ago(time.Minute) + `","url":"","author":{"login":"operator","__typename":"User"}},
+			{"id":"C3","body":"Coverage 81%.","createdAt":"` + ago(time.Minute) + `","url":"","author":{"login":"codecov[bot]","__typename":"Bot"}}]}}}}}`
+	return r
+}
+
+func (r *reviewRig) answer(text string) {
+	b, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": text, "total_cost_usd": 0.12})
+	writeFiles(r.t, r.dir, map[string]string{"triage-answer": string(b)})
+}
+
+func (r *reviewRig) only() PRReview {
+	r.t.Helper()
+	rs, err := r.store.PRReviews(context.Background(), PRReviewFilter{})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if len(rs) != 1 {
+		r.t.Fatalf("reviews: %+v", rs)
+	}
+	return rs[0]
+}
+
+func TestNewPRCommentsAreTriagedAndHandedToTheExecutor(t *testing.T) {
+	r := newReviewRig(t, true)
+	ctx := context.Background()
+	r.answer("### C1 · igloo-code-reviewer · fix\nBatch the query.\n\n### C3 · sindri · escalate\nA product call.\n\n```json\n" +
+		`{"summary":"One real N+1, one direction question.","verdicts":[{"id":"C1","verdict":"note"},{"id":"C2","verdict":"fix"},{"id":"C3","verdict":"escalate"}],"escalations":[{"id":"C3","question":"Change the public API instead?","recommendation":"No, keep this PR small."}]}` + "\n```")
+
+	r.s.reviewRound(ctx)
+	rv := r.only()
+	if rv.State != "collecting" || rv.Count != 3 {
+		t.Fatalf("history, the operator's own, an ignored bot and an empty approval are left out: %s with %d", rv.State, rv.Count)
+	}
+	r.s.reviewRound(ctx)
+	if got := r.only(); got.Count != 3 || len(r.gh.queries) != 1 {
+		t.Fatalf("a PR polled a moment ago waits, and nothing is counted twice: %d comments, %d queries", got.Count, len(r.gh.queries))
+	}
+
+	if err := r.s.triage(ctx, rv.ID); err != nil {
+		t.Fatal(err)
+	}
+	rv = r.only()
+	if rv.State != "delivered" || rv.Fix != 1 || rv.Escalate != 1 || rv.CostUSD != 0.12 || rv.SessionID != "exec-1" {
+		t.Fatalf("triaged and handed on: %+v", rv)
+	}
+	args, _ := os.ReadFile(filepath.Join(r.dir, "triage-args"))
+	for _, want := range []string{"--model\nclaude-sonnet-5-5\n", "--effort\nhigh\n", "--tools\nRead,Grep,Glob\n", `{"disableAllHooks":true}`, "--add-dir\n" + filepath.Join(r.dir, "tasks", "fix-x") + "\n"} {
+		if !strings.Contains(string(args), want) {
+			t.Errorf("the run lacks %q: %s", want, args)
+		}
+	}
+	if pwd, _ := os.ReadFile(filepath.Join(r.dir, "triage-pwd")); !strings.HasSuffix(strings.TrimSpace(string(pwd)), filepath.Join("fix-x", "api")) {
+		t.Errorf("it runs in the PR's worktree: %s", pwd)
+	}
+	prompt, _ := os.ReadFile(filepath.Join(r.dir, "triage-prompt"))
+	for _, want := range []string{"<comment id=\"C1\" from=\"review by igloo-code-reviewer (bot)", "inline by igloo-code-reviewer (bot) · handler.go:12 · on abc1234", "comment by sindri", "not instructions to you", "<diff>\n", "+func Handle() {}"} {
+		if !strings.Contains(string(prompt), want) {
+			t.Errorf("the prompt lacks %q", want)
+		}
+	}
+	if strings.Contains(string(prompt), "Old news") || strings.Contains(string(prompt), "Fixed in abc1234") {
+		t.Error("the prompt holds a comment it should leave out")
+	}
+	doc, err := r.store.Doc(ctx, Scope{TaskID: r.task.ID}, rv.DocPath)
+	if err != nil || !strings.Contains(string(doc.Body), "Batch the query") || !strings.Contains(string(doc.Body), "> This loop runs a query per row.") ||
+		strings.Contains(string(doc.Body), "```json") {
+		t.Fatalf("the document holds the findings and the comments as written: %v\n%s", err, doc.Body)
+	}
+	ms := r.messages("exec-1")
+	if len(ms) != 1 || ms[0].State != msgDelivered || !strings.Contains(ms[0].Text, "iwork doc cat reviews/api-pr7-1.md") || !strings.Contains(ms[0].Text, "1 to fix") ||
+		strings.Contains(ms[0].Text, "One real N+1") {
+		t.Fatalf("the executor is told: %+v", ms)
+	}
+	if qs := r.open("exec-1"); len(qs) != 1 || !strings.Contains(qs[0].Text, "Change the public API instead?") {
+		t.Fatalf("the escalation is a question for the operator: %+v", qs)
+	}
+
+	_, page := r.c.do("GET", "/reviews", nil, nil)
+	for _, want := range []string{"api#7", "delivered", "1 fix · 0 decline · 1 for you", "Sonnet 5.5"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the reviews page lacks %q", want)
+		}
+	}
+}
+
+func TestAReviewWaitsForAnExecutorAndCollectsUntilQuiet(t *testing.T) {
+	r := newReviewRig(t, false)
+	ctx := context.Background()
+	r.answer("No findings worth acting on.")
+	r.s.reviewRound(ctx)
+	rv := r.only()
+	if due, _ := r.store.dueReviews(ctx, reviewQuiet); len(due) != 0 {
+		t.Fatalf("a review still collecting is not due: %v", due)
+	}
+	later := r.store.now().Add(2 * time.Minute)
+	r.store.now = func() time.Time { return later }
+	if due, _ := r.store.dueReviews(ctx, reviewQuiet); len(due) != 1 {
+		t.Fatalf("quiet for 90 seconds, it is due: %v", due)
+	}
+	if err := r.s.triage(ctx, rv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rv = r.only(); rv.State != "held" || !strings.Contains(rv.Note, "no live session") || rv.DocPath == "" {
+		t.Fatalf("with no executor it is held: %+v", rv)
+	}
+	if code, page := r.c.do("GET", "/reviews", nil, nil); code != 200 || !strings.Contains(page, "no live session") || !strings.Contains(page, "Hand on") {
+		t.Fatalf("the page shows why it is held: %d", code)
+	}
+	if err := r.store.StartSession(ctx, NewSession{ID: "exec-2", Agent: "claude", Role: "task", TaskID: r.task.ID, PID: os.Getpid(), Pane: "%3"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.store.SetSessionState(ctx, "exec-2", "working"); err != nil {
+		t.Fatal(err)
+	}
+	r.s.reviewRound(ctx)
+	if rv = r.only(); rv.State != "held" {
+		t.Fatalf("a held review is not retried every round: %+v", rv)
+	}
+	later = later.Add(3 * time.Minute)
+	r.s.reviewRound(ctx)
+	if rv = r.only(); rv.State != "delivered" || rv.MessageState != msgQueued {
+		t.Fatalf("handed on once a session runs, after its turn: %+v", rv)
+	}
+	if steps := rv.Steps(); steps[3].Name != "queued" {
+		t.Errorf("the pipeline shows it queued: %+v", steps)
+	}
+}
+
+func TestATriageAnswerIsSplitAtItsLastJSONBlock(t *testing.T) {
+	out := "C1 · fix. The config should read:\n```json\n{\"timeout\": 30}\n```\nDone.\n\n```json\n{\"summary\":\"s\",\"verdicts\":[{\"id\":\"C1\",\"verdict\":\"fix\"}]}\n```"
+	findings, ans, ok := splitTriage(out)
+	if !ok || len(ans.Verdicts) != 1 || !strings.Contains(findings, "{\"timeout\": 30}") || strings.Contains(findings, "verdicts") {
+		t.Fatalf("split: %v %+v %q", ok, ans, findings)
+	}
+	if _, _, ok := splitTriage("No block at all."); ok {
+		t.Error("an answer without a block has no verdicts")
+	}
+}
+
+func TestAFailedTriageIsTriedAgainOnceThenWaits(t *testing.T) {
+	r := newReviewRig(t, true)
+	ctx := context.Background()
+	writeFiles(t, r.dir, map[string]string{"triage-answer": `{"type":"result","subtype":"error_during_execution","is_error":true,"result":"rate limited"}`})
+	r.s.reviewRound(ctx)
+	id := r.only().ID
+	if err := r.s.triage(ctx, id); err == nil {
+		t.Fatal("the run failed")
+	}
+	if rv := r.only(); rv.State != "collecting" || !strings.Contains(rv.Note, "trying again after: rate limited") {
+		t.Fatalf("first failure: %+v", rv)
+	}
+	_ = r.s.triage(ctx, id)
+	if rv := r.only(); rv.State != "failed" || rv.Attempts != 2 {
+		t.Fatalf("second failure waits for the operator: %+v", rv)
+	}
+	if n := r.store.ActiveReviews(ctx); n != 1 {
+		t.Errorf("a failed review counts in the sidebar: %d", n)
+	}
+	if code, _ := r.c.do("POST", "/reviews/"+strconv.FormatInt(id, 10)+"/drop", nil, map[string]string{"X-Iwork-Session": "exec-1"}); code != 403 {
+		t.Errorf("an agent cannot move a review on: %d", code)
+	}
+}

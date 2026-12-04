@@ -218,10 +218,11 @@ func (c *classifier) apply(ctx context.Context, j classifyJob, cl Classification
 	}
 }
 
-// claudeArgs is the headless run's command line: no tools, no MCP servers, no
-// hooks, nothing saved; the prompt goes on stdin.
-func (c *classifier) args(model string) []string {
-	return []string{"-p", "--output-format", "json", "--model", model, "--tools", "", "--permission-mode", "dontAsk",
+// headlessArgs is a headless Claude Code run's command line: only the tools
+// named, no MCP servers, no hooks (it is no agent's session), nothing saved;
+// the prompt goes on stdin.
+func headlessArgs(model, tools string) []string {
+	return []string{"-p", "--output-format", "json", "--model", model, "--tools", tools, "--permission-mode", "dontAsk",
 		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--no-session-persistence", "--disable-slash-commands",
 		"--settings", `{"disableAllHooks":true}`}
 }
@@ -238,48 +239,56 @@ func (w *capWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// invoke runs claude once and returns the text of its answer.
-func (c *classifier) invoke(ctx context.Context, model, prompt string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
+// runHeadless runs claude once in dir and returns the text of its answer and
+// what it cost; what names the job in its errors.
+func runHeadless(ctx context.Context, bin, dir string, args []string, prompt string, timeout time.Duration, what string) (string, float64, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, c.cfg.Claude, c.args(model)...)
-	cmd.Dir = c.cfg.Dir
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir = dir
 	cmd.Env = headlessEnv(func(k string) bool { return strings.HasPrefix(k, "IWORK_ASSISTANT_") })
 	cmd.Stdin = strings.NewReader(prompt)
 	inOwnGroup(cmd)
-	out, errb := &capWriter{max: 1 << 20}, &tailBuffer{max: 4 << 10}
+	out, errb := &capWriter{max: 4 << 20}, &tailBuffer{max: 4 << 10}
 	cmd.Stdout, cmd.Stderr = out, errb
 	err := cmd.Run()
 	if cmd.Process != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	var res struct {
-		IsError bool   `json:"is_error"`
-		Subtype string `json:"subtype"`
-		Result  string `json:"result"`
+		IsError bool    `json:"is_error"`
+		Subtype string  `json:"subtype"`
+		Result  string  `json:"result"`
+		Cost    float64 `json:"total_cost_usd"`
 	}
 	parsed := json.Unmarshal(out.buf.Bytes(), &res) == nil
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return "", fmt.Errorf("the classification ran past %s and was stopped", c.cfg.Timeout)
+		return "", res.Cost, fmt.Errorf("the %s ran past %s and was stopped", what, timeout)
 	case errors.Is(ctx.Err(), context.Canceled):
-		return "", errors.New("the server stopped during the classification")
+		return "", res.Cost, fmt.Errorf("the server stopped during the %s", what)
 	case parsed && (res.IsError || (res.Subtype != "" && res.Subtype != "success")):
 		msg := strings.TrimSpace(res.Result)
 		if msg == "" {
 			msg = strings.ReplaceAll(res.Subtype, "_", " ")
 		}
-		return "", errors.New(msg)
+		return "", res.Cost, errors.New(msg)
 	case err != nil && !parsed:
 		msg := strings.TrimSpace(errb.String())
 		if msg == "" {
 			msg = err.Error()
 		}
-		return "", fmt.Errorf("claude exited without an answer: %s", lastLine(msg))
+		return "", 0, fmt.Errorf("claude exited without an answer: %s", lastLine(msg))
 	case !parsed:
-		return "", errors.New("claude's answer was not JSON")
+		return "", 0, errors.New("claude's answer was not JSON")
 	}
-	return res.Result, nil
+	return res.Result, res.Cost, nil
+}
+
+// invoke runs the classification once and returns the text of its answer.
+func (c *classifier) invoke(ctx context.Context, model, prompt string) (string, error) {
+	text, _, err := runHeadless(ctx, c.cfg.Claude, c.cfg.Dir, headlessArgs(model, ""), prompt, c.cfg.Timeout, "classification")
+	return text, err
 }
 
 // Classification is the model's reading of a message, after validation.

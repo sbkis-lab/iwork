@@ -229,6 +229,7 @@ type board struct {
 	Queue     []Todo
 	OpenTodos int
 	AgentDocs int
+	Triages   int
 }
 
 func (s *Server) board(ctx context.Context) (*board, error) {
@@ -266,6 +267,7 @@ func (s *Server) board(ctx context.Context) (*board, error) {
 	b.Queue, _ = st.Queue(ctx, QueueFilter{})
 	b.OpenTodos = st.OpenTodoCount(ctx)
 	b.AgentDocs = st.AgentDocCount(ctx)
+	b.Triages = st.ActiveReviews(ctx)
 
 	needs := map[string]int{}
 	for _, ts := range [][]Todo{b.Decide, b.Ready} {
@@ -469,6 +471,7 @@ type navView struct {
 	PRTip     string
 	Todos     int
 	AgentDocs int
+	Triages   int
 	Spawn     bool
 	Memories  bool
 	// The query the sidebar refreshes itself with.
@@ -493,7 +496,7 @@ func shown(us []unit, n int) int {
 // nav is the sidebar for a page: projectID and taskID are the page's, marked
 // current and opened.
 func (b *board) nav(path, projectID, taskID string) navView {
-	v := navView{Path: path, NowCount: b.NeedsYou(), Queue: len(b.Queue), PRs: b.PRCount(), PRTip: b.prCountTip(), Todos: b.OpenTodos, AgentDocs: b.AgentDocs}
+	v := navView{Path: path, NowCount: b.NeedsYou(), Queue: len(b.Queue), PRs: b.PRCount(), PRTip: b.prCountTip(), Todos: b.OpenTodos, AgentDocs: b.AgentDocs, Triages: b.Triages}
 	for _, p := range b.Projects {
 		p.Current = p.ID == projectID
 		p.Here = p.Current && taskID == ""

@@ -289,6 +289,7 @@ func cmdServe(args []string) error {
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	srv.RegisterOnShutdown(handler.EndStreams)
 	go handler.catchUpTurns(handler.streams)
+	go handler.reviewLoop(handler.streams)
 
 	done := make(chan struct{})
 	go func() {

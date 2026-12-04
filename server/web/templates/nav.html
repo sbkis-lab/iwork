@@ -2,6 +2,7 @@
   <a class="si{{if eq .Path "/"}} on{{end}}" href="/" title="Now">{{template "ico" "now"}}<span class="nm">Now</span>{{with .NowCount}}<span class="nb" title="{{.}} waiting on you">{{.}}</span>{{end}}</a>
   <a class="si" href="/#queue" title="Work queue">{{template "ico" "queue"}}<span class="nm">Work queue</span><span class="ct">{{.Queue}}</span></a>
   <a class="si{{if eq .Path "/prs"}} on{{end}}" href="/prs" title="Pull requests">{{template "ico" "pr"}}<span class="nm">Pull requests</span>{{with .PRs}}<span class="nb" title="{{$.PRTip}}">{{.}}</span>{{end}}</a>
+  <a class="si{{if eq .Path "/reviews"}} on{{end}}" href="/reviews" title="PR reviews: new comments, triaged and handed to the task's agent">{{template "ico" "pr"}}<span class="nm">PR reviews</span>{{with .Triages}}<span class="ct" title="{{.}} on their way to an agent">{{.}}</span>{{end}}</a>
   <a class="si{{if eq .Path "/todos"}} on{{end}}" href="/todos" title="Todos">{{template "ico" "todo"}}<span class="nm">Todos</span><span class="ct">{{.Todos}}</span></a>
   <a class="si{{if eq .Path "/search"}} on{{end}}" href="/search" title="Search">{{template "ico" "search"}}<span class="nm">Search</span></a>
   {{if .Spawn}}<a class="si{{if eq .Path "/new"}} on{{end}}" href="/new" title="New task">{{template "ico" "new"}}<span class="nm">New task</span></a>{{end}}
