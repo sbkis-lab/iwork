@@ -7,6 +7,8 @@ type Event struct {
 	Task    string `json:"task"`
 	Kind    string `json:"kind"`
 	At      string `json:"at"`
+	// Session is set on a "lines" event: that session's transcript grew.
+	Session string `json:"session,omitempty"`
 }
 
 // Broker fans changes out to the open event streams. A subscriber that falls
@@ -31,6 +33,12 @@ func (b *Broker) Unsubscribe(ch chan Event) {
 	b.mu.Lock()
 	delete(b.subs, ch)
 	b.mu.Unlock()
+}
+
+func (b *Broker) Subscribers() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.subs)
 }
 
 func (b *Broker) Publish(e Event) {

@@ -290,6 +290,7 @@ func cmdServe(args []string) error {
 	srv.RegisterOnShutdown(handler.EndStreams)
 	go handler.catchUpTurns(handler.streams)
 	go handler.reviewLoop(handler.streams)
+	go handler.watchTranscripts(handler.streams)
 
 	done := make(chan struct{})
 	go func() {

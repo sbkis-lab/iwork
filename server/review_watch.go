@@ -577,21 +577,13 @@ func reviewAuthors(cs []PRComment) []string {
 // Claiming it first (delivering) keeps the round, the triage and the panel's
 // button from sending it twice. With no executor to take it, it waits as held.
 func (s *Server) deliverReview(ctx context.Context, id int64) error {
-	claimed, err := s.store.reviewMove(ctx, id, []string{"ready", "held"}, "delivering", nil)
-	if err != nil || !claimed {
-		return err
-	}
 	rv, err := s.store.PRReview(ctx, id)
 	if err != nil {
 		return err
 	}
-	hold := func(note string) error {
-		_, err := s.store.reviewMove(ctx, id, []string{"delivering"}, "held", map[string]any{"note": note})
-		return err
-	}
 	sessions, err := s.store.LiveSessions(ctx, SessionFilter{TaskID: rv.TaskID})
 	if err != nil {
-		return hold(err.Error())
+		return err
 	}
 	var exec *Session
 	for i := range sessions {
@@ -599,8 +591,23 @@ func (s *Server) deliverReview(ctx context.Context, id int64) error {
 			exec = &sessions[i]
 		}
 	}
+	const noSession = "no live session of the task to hand it to"
 	if exec == nil {
-		return hold("no live session of the task to hand it to")
+		// Still nobody to take it: the next try waits, and the panel is not
+		// told of a change that is none.
+		if rv.State == "held" && rv.Note == noSession {
+			return s.store.touchReview(ctx, id)
+		}
+		_, err := s.store.reviewMove(ctx, id, []string{"ready", "held"}, "held", map[string]any{"note": noSession})
+		return err
+	}
+	claimed, err := s.store.reviewMove(ctx, id, []string{"ready", "held"}, "delivering", nil)
+	if err != nil || !claimed {
+		return err
+	}
+	hold := func(note string) error {
+		_, err := s.store.reviewMove(ctx, id, []string{"delivering"}, "held", map[string]any{"note": note})
+		return err
 	}
 	m, err := s.sendMessage(ctx, exec.ID, reviewMessage(rv), true)
 	var ref *refusal

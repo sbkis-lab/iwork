@@ -25,14 +25,28 @@
       live.textContent = "reconnecting";
       live.classList.remove("on");
     };
+    // A change refreshes the page only when it can be about what the page
+    // shows: its project's, its task's, or one of neither. Tool runs move only
+    // the tool chips.
     source.addEventListener("change", function (e) {
       var ev = {};
       try { ev = JSON.parse(e.data); } catch (_) {}
-      var project = here().project;
-      if (!project || !ev.project || ev.project === project) {
+      if (ev.kind === "tool") {
+        htmx.trigger(document.body, "iwork:tool");
+        if (location.pathname === "/tools") htmx.trigger(document.body, "iwork:changed");
+        return;
+      }
+      var h = here();
+      var task = (h.here || "").indexOf("/t/") === 0 ? h.here.slice(3) : "";
+      if ((!h.project || !ev.project || ev.project === h.project) && (!task || !ev.task || ev.task === task)) {
         htmx.trigger(document.body, "iwork:changed");
       }
       htmx.trigger(document.body, "iwork:any");
+    });
+    source.addEventListener("lines", function (e) {
+      var ev = {};
+      try { ev = JSON.parse(e.data); } catch (_) {}
+      if (ev.session) htmx.trigger(document.body, "iwork:lines-" + ev.session);
     });
   }
 

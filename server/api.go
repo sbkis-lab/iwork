@@ -1539,7 +1539,11 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 			return
 		case e := <-ch:
 			b, _ := json.Marshal(e)
-			fmt.Fprintf(w, "event: change\ndata: %s\n\n", b)
+			name := "change"
+			if e.Kind == "lines" {
+				name = "lines"
+			}
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
 			flusher.Flush()
 		case <-tick.C:
 			fmt.Fprint(w, ": keepalive\n\n")

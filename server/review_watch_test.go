@@ -191,6 +191,14 @@ func TestAReviewWaitsForAnExecutorAndCollectsUntilQuiet(t *testing.T) {
 	if code, page := r.c.do("GET", "/reviews", nil, nil); code != 200 || !strings.Contains(page, "no live session") || !strings.Contains(page, "Hand on") {
 		t.Fatalf("the page shows why it is held: %d", code)
 	}
+	var before, after int
+	_ = r.store.db.QueryRow(`SELECT count(*) FROM changes WHERE kind = 'review'`).Scan(&before)
+	later = later.Add(3 * time.Minute)
+	r.s.reviewRound(ctx)
+	_ = r.store.db.QueryRow(`SELECT count(*) FROM changes WHERE kind = 'review'`).Scan(&after)
+	if rv = r.only(); after != before || rv.State != "held" {
+		t.Errorf("a retry with still nobody to hand it to changes nothing the panel shows: %d review changes, was %d; %s", after, before, rv.State)
+	}
 	if err := r.store.StartSession(ctx, NewSession{ID: "exec-2", Agent: "claude", Role: "task", TaskID: r.task.ID, PID: os.Getpid(), Pane: "%3"}); err != nil {
 		t.Fatal(err)
 	}

@@ -19,7 +19,7 @@
   <button type="button" class="askbtn" id="ask-open" aria-controls="as-drawer" aria-expanded="false" title="Ask iwork">Ask</button>
   <span class="grow"></span>
   {{if multi}}{{with .Me}}<span id="machine" class="machine" title="This panel's machine">{{.Name}}</span>{{end}}{{end}}
-  <span id="tools" class="tools" hx-get="/tools/chips" hx-trigger="iwork:changed from:body throttle:2s, every 15s" hx-swap="morph:innerHTML">{{template "toolchips" .Tools}}</span>
+  <span id="tools" class="tools" hx-get="/tools/chips" hx-trigger="iwork:tool from:body throttle:2s, every 15s" hx-swap="morph:innerHTML">{{template "toolchips" .Tools}}</span>
   <span id="live" class="live" title="Live updates">offline</span>
 </header>
 {{with .Flash}}<div class="flash" role="status"><span>{{.}}</span><button type="button" class="mini quiet flash-x">dismiss</button></div>{{end}}
@@ -207,7 +207,7 @@
     {{if .TaskID}}<a href="/t/{{.TaskID}}">task</a>{{end}}
   </header>
   <div class="tile-info" id="info-{{.ID}}">{{template "infoinner" .Info}}</div>
-  <div class="tile-body" id="tile-{{.ID}}"{{if ne .State "ended"}} hx-get="/s/{{.ID}}/tail" hx-trigger="every 3s" hx-swap="morph:innerHTML"{{end}}><div class="tb">{{template "tilebody" .Items}}</div></div>
+  <div class="tile-body" id="tile-{{.ID}}"{{if ne .State "ended"}} hx-get="/s/{{.ID}}/tail" hx-trigger="iwork:lines-{{.ID}} from:body throttle:400ms, every 20s" hx-swap="morph:innerHTML"{{end}}><div class="tb">{{template "tilebody" .Items}}</div></div>
   {{template "msgbox" .}}
 </article>{{end}}
 

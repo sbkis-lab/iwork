@@ -365,6 +365,12 @@ func (s *Store) addPREvent(ctx context.Context, w watchedPR, kind, head, summary
 	})
 }
 
+// touchReview marks a try that changed nothing, for the retry's backoff.
+func (s *Store) touchReview(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE pr_reviews SET updated_at = ? WHERE id = ?`, s.at(), id)
+	return err
+}
+
 // markPolled notes a poll of a PR whose answer held nothing to keep, so a PR
 // GitHub no longer shows is not asked again every round.
 func (s *Store) markPolled(ctx context.Context, w watchedPR) error {
