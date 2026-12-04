@@ -258,6 +258,7 @@ table.reviews td.wrap { overflow-wrap: anywhere; }
 .pipe .ps-off { text-decoration: line-through; opacity: .6; }
 .rv-switch { display: flex; align-items: center; gap: 8px; }
 .rv-switch .on { color: var(--work); }
+.rv-kind { color: var(--danger); font-weight: 600; }
 .rv-acts { margin-top: 3px; }
 .rv-acts:empty { display: none; }
 .rv-acts form { display: inline; }

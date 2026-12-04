@@ -17,7 +17,12 @@ once they have (`iwork context` lists the open ones). When you are blocked on
 something else (CI, a review, a deploy), say so with `iwork waiting "<what>"
 [--pr <repo>#<N>]`. The panel shows the operator only what really waits on them.
 
-The usual questions: todos `iwork todos -p`, queue `iwork queue`, status
+{{- if .ReviewWatch}}
+iwork watches the tasks' pull requests and tells each task's agent about new
+review comments, failing checks, conflicts and merge-queue drops. Briefs need
+not ask agents to monitor their PRs, and no session here needs a watcher.
+
+{{end}}The usual questions: todos `iwork todos -p`, queue `iwork queue`, status
 `iwork context`, "what did we decide" `iwork search <words>`, PRs `iwork pr -p`,
 agents `iwork project agents`. Read and write iwork's data only through `iwork`
 (or the panel), never by querying its database or files.

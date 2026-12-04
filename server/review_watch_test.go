@@ -275,3 +275,101 @@ func TestAnEditedCommentIsNewsOfItsOwn(t *testing.T) {
 		t.Fatalf("the first review keeps the version it had: %+v", rs[1])
 	}
 }
+
+func TestFailingChecksConflictsAndQueueDropsAreToldOnce(t *testing.T) {
+	r := newReviewRig(t, true)
+	ctx := context.Background()
+	r.gh.graphql = `{"data":{"viewer":{"login":"operator"},"p0":{"pullRequest":{"reviews":{"nodes":[]},"comments":{"nodes":[]}}}}}`
+	base := PullRequest{Repo: "acme/api", Number: 7, Title: "Fix the handler", State: "open", HeadRef: "fix-x", BaseRef: "main", Checks: "failure", Review: "none",
+		HeadOID: "abc1234def", CreatedAt: r.store.at(), UpdatedAt: r.store.at(), FailingChecks: []PRCheck{{Name: "test-shard-3", State: "failure"}, {Name: "lint", State: "pending"}}}
+	set := func(mod func(*PullRequest)) {
+		p := base
+		mod(&p)
+		if _, err := r.store.UpsertPRs(ctx, []PullRequest{p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events := func() []PRReview {
+		rs, _ := r.store.PRReviews(ctx, PRReviewFilter{})
+		var out []PRReview
+		for _, rv := range rs {
+			if rv.Kind != "comments" {
+				out = append(out, rv)
+			}
+		}
+		return out
+	}
+	set(func(*PullRequest) {})
+	r.s.reviewRound(ctx)
+	if es := events(); len(es) != 0 {
+		t.Fatalf("what is true when the watch first sees a PR is not told: %+v", es)
+	}
+
+	set(func(p *PullRequest) { p.HeadOID = "fff0000aaa" })
+	r.s.reviewRound(ctx)
+	r.s.reviewRound(ctx)
+	es := events()
+	if len(es) != 1 || es[0].Kind != "ci" || es[0].State != "delivered" || !strings.Contains(es[0].Summary, "test-shard-3") || strings.Contains(es[0].Summary, "lint") {
+		t.Fatalf("a new head failing is told once, naming what failed: %+v", es)
+	}
+	ms := r.messages("exec-1")
+	if len(ms) != 1 || !strings.Contains(ms[0].Text, "Checks failed on api#7 at fff0000: test-shard-3") || !strings.Contains(ms[0].Text, "gh pr checks 7 --repo acme/api") {
+		t.Fatalf("the agent is told: %+v", ms)
+	}
+
+	set(func(p *PullRequest) {
+		p.HeadOID = "fff0000aaa"
+		p.Checks = "success"
+		p.FailingChecks = nil
+		p.Mergeable = "conflicting"
+	})
+	r.s.reviewRound(ctx)
+	r.s.reviewRound(ctx)
+	if es = events(); len(es) != 2 || es[0].Kind != "conflict" {
+		t.Fatalf("a conflict is told once: %+v", es)
+	}
+
+	set(func(p *PullRequest) {
+		p.HeadOID = "fff0000aaa"
+		p.Checks = "success"
+		p.FailingChecks = nil
+		p.QueueState = "queued"
+	})
+	r.s.reviewRound(ctx)
+	set(func(p *PullRequest) { p.HeadOID = "fff0000aaa"; p.Checks = "success"; p.FailingChecks = nil })
+	r.s.reviewRound(ctx)
+	if es = events(); len(es) != 2 {
+		t.Fatalf("a PR just out of the queue may be merging: %+v", es)
+	}
+	later := r.store.now().Add(3 * time.Minute)
+	r.store.now = func() time.Time { return later }
+	r.s.reviewRound(ctx)
+	r.s.reviewRound(ctx)
+	if es = events(); len(es) != 3 || es[0].Kind != "queue" {
+		t.Fatalf("still open and out of the queue, it was dropped, once: %+v", es)
+	}
+	if _, page := r.c.do("GET", "/reviews", nil, nil); !strings.Contains(page, "dropped from the merge queue") || !strings.Contains(page, "checks failed") {
+		t.Error("the reviews page lists the events")
+	}
+}
+
+func TestAgentsAreToldTheirPRsAreWatchedOnlyWhileTheyAre(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	tk, err := s.CreateTask(ctx, NewTask{Name: "fix-x", Branch: "fix-x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"task-session", "task-context"} {
+		on, err := s.Render(ctx, name, &tk, nil)
+		if err != nil || !strings.Contains(on, "Do not poll your PRs") {
+			t.Errorf("%s with the watch on: %v\n%s", name, err, on)
+		}
+	}
+	if err := s.SetSettings(ctx, map[string]string{settingReviewWatch: "off"}); err != nil {
+		t.Fatal(err)
+	}
+	if off, _ := s.Render(ctx, "task-session", &tk, nil); strings.Contains(off, "watches your pull requests") {
+		t.Errorf("with the watch off nothing says so:\n%s", off)
+	}
+}

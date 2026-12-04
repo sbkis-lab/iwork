@@ -144,6 +144,9 @@ type reviewStep struct {
 // Steps are the review's way through the pipeline: done, current or to come,
 // with the current one marked when it went wrong or waits.
 func (r PRReview) Steps() []reviewStep {
+	if r.Kind != "" && r.Kind != "comments" {
+		return r.eventSteps()
+	}
 	names := []string{"collecting", "triaging", "ready", "delivered"}
 	at := map[string]int{"collecting": 0, "triaging": 1, "failed": 1, "ready": 2, "held": 2, "delivering": 3, "delivered": 3, "dropped": -1}[r.State]
 	out := make([]reviewStep, len(names))
@@ -172,6 +175,29 @@ func (r PRReview) Steps() []reviewStep {
 		}
 	}
 	return out
+}
+
+// eventSteps are an event's: seen, then handed on; it has no triage.
+func (r PRReview) eventSteps() []reviewStep {
+	out := []reviewStep{{Name: "seen", Class: "done"}, {Name: "delivered", Class: "todo"}}
+	switch {
+	case r.State == "dropped":
+		out[0].Class, out[1].Class = "off", "off"
+	case r.State == "held":
+		out[1] = reviewStep{Name: "held", Class: "wait", Tip: r.Note}
+	case r.State == "delivered" && r.MessageState == msgQueued:
+		out[1] = reviewStep{Name: "queued", Class: "on", Tip: "Typed in when the agent's current turn ends"}
+	case r.State == "delivered":
+		out[1].Class = "done"
+	default:
+		out[1].Class = "on"
+	}
+	return out
+}
+
+// KindLabel names an event for the comments column.
+func (r PRReview) KindLabel() string {
+	return map[string]string{"ci": "checks failed", "conflict": "conflicts", "queue": "dropped from the merge queue"}[r.Kind]
 }
 
 // Since is when the review entered its current step.

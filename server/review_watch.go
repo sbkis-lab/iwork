@@ -70,6 +70,7 @@ func (s *Server) reviewRound(ctx context.Context) {
 		_ = s.pollReviews(ctx, p)
 	}
 	_ = s.store.dropClosedReviews(ctx)
+	_ = s.prEvents(ctx)
 	if due, err := s.store.dueReviews(ctx, reviewQuiet); err == nil {
 		for _, id := range due {
 			s.startTriage(ctx, id)
@@ -80,6 +81,84 @@ func (s *Server) reviewRound(ctx context.Context) {
 			_ = s.deliverReview(ctx, id)
 		}
 	}
+}
+
+// queueSettle is how long a PR must stay out of the merge queue, and open,
+// before it counts as dropped: leaving the queue and merging are seen by
+// separate syncs.
+const queueSettle = 2 * time.Minute
+
+// prEvents tells a task's agent what happened to its PR that no comment says:
+// checks failing on its head, a conflict with its base, a drop from the merge
+// queue. Each is told once (per failing head, per conflict, per drop). A PR's
+// state when the watch first sees it is recorded, not told.
+func (s *Server) prEvents(ctx context.Context) error {
+	ws, err := s.store.watchedPRs(ctx)
+	if err != nil {
+		return err
+	}
+	now := s.store.now()
+	for _, w := range ws {
+		p, err := s.store.PR(ctx, PRRef{Repo: w.Repo, Number: w.Number})
+		if err != nil {
+			continue
+		}
+		st, err := s.store.prWatchState(ctx, w)
+		if err != nil {
+			return err
+		}
+		failing := p.Checks == "failure" && p.HeadOID != ""
+		conflicting := p.Mergeable == "conflicting"
+		if !st.Seen {
+			st = prWatch{Conflict: conflicting, Queued: p.InQueue}
+			if failing {
+				st.CIOID = p.HeadOID
+			}
+			if err := s.store.setPRWatchState(ctx, w, st); err != nil {
+				return err
+			}
+			continue
+		}
+		if failing && st.CIOID != p.HeadOID {
+			var names []string
+			for _, c := range p.FailingChecks {
+				if c.State == "failure" {
+					names = append(names, c.Name)
+				}
+			}
+			summary := "Checks failed on " + shortOID(p.HeadOID)
+			if len(names) > 0 {
+				summary += ": " + strings.Join(names, ", ")
+			}
+			if err := s.store.addPREvent(ctx, w, "ci", p.HeadOID, summary); err != nil {
+				return err
+			}
+			st.CIOID = p.HeadOID
+		}
+		if conflicting && !st.Conflict {
+			if err := s.store.addPREvent(ctx, w, "conflict", p.HeadOID, "Conflicts with "+cmp.Or(p.BaseRef, "its base")+"; no CI runs until it is resolved"); err != nil {
+				return err
+			}
+		}
+		st.Conflict = conflicting
+		switch {
+		case p.InQueue:
+			st.Queued, st.LeftQueueAt = true, ""
+		case st.Queued && st.LeftQueueAt == "":
+			st.LeftQueueAt = now.UTC().Format(time.RFC3339)
+		case st.Queued:
+			if left, err := time.Parse(time.RFC3339, st.LeftQueueAt); err == nil && now.Sub(left) >= queueSettle {
+				if err := s.store.addPREvent(ctx, w, "queue", p.HeadOID, "Left the merge queue without merging"); err != nil {
+					return err
+				}
+				st.Queued, st.LeftQueueAt = false, ""
+			}
+		}
+		if err := s.store.setPRWatchState(ctx, w, st); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // pollReviews asks GitHub for the comments of the watched PRs that are due:
@@ -546,6 +625,17 @@ func (s *Server) deliverReview(ctx context.Context, id int64) error {
 // wrote: that is in the document, read as a document, not typed in as if the
 // operator had said it.
 func reviewMessage(rv PRReview) string {
+	pr := fmt.Sprintf("%s#%d", path.Base(rv.Repo), rv.Number)
+	ghRef := fmt.Sprintf("%d --repo %s", rv.Number, rv.Repo)
+	switch rv.Kind {
+	case "ci":
+		return fmt.Sprintf("Checks failed on %s at %s%s. Look at what failed (gh pr checks %s), fix the cause, and push. A check that failed for a reason outside this PR (a flaky test, an outage) can be rerun instead; say which in the PR if you do. iwork tells you about the next failure the same way, so you need not watch CI yourself.",
+			pr, shortOID(rv.HeadOID), strings.TrimPrefix(rv.Summary, "Checks failed on "+shortOID(rv.HeadOID)), ghRef)
+	case "conflict":
+		return fmt.Sprintf("%s now conflicts with its base, so no CI runs on it. Update your branch from the base, resolve the conflicts, run the tests that cover them, and push.", pr)
+	case "queue":
+		return fmt.Sprintf("%s left the merge queue without merging. Find out why (gh pr view %s --json statusCheckRollup, and gh run list --repo %s --event merge_group for the queue's own run), fix it if the PR is at fault, and tell the operator what happened so it can be queued again.", pr, ghRef, rv.Repo)
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "New review on %s#%d: %s from %s, on %s. A triage agent (%s) read them against the code",
 		path.Base(rv.Repo), rv.Number, plural(len(rv.Comments), "comment"), strings.Join(reviewAuthors(rv.Comments), ", "), shortOID(rv.HeadOID),

@@ -93,6 +93,16 @@ lines of at most 800 characters. A PR URL is logged for you when `gh pr create`
 runs. When nothing is worth keeping, record nothing: a padded log is worse
 than a short one.
 
+## Your pull requests are watched for you
+
+While PR review triage is on (the panel's Settings, or the switch on its PR
+reviews page), iwork watches the open PRs of every task and tells the task's
+agent, after its current turn, about new review comments (triaged first by a
+reviewing agent, whose findings are an iwork document), checks failing on the
+latest push, a conflict with the base, and a drop from the merge queue. Do not
+poll PRs or run watchers for them. The PR reviews page lists every hand-off.
+Your session's first message says whether the watch is on.
+
 ## Ending a turn
 
 The operator's panel lists the agents waiting for them, and a turn that ends is

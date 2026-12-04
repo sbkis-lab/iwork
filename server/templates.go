@@ -52,6 +52,9 @@ type TemplateData struct {
 	Role         *AgentType
 	// Templates are every task template, for the assistant to suggest one.
 	Templates []TaskTemplate
+	// ReviewWatch: iwork tells task agents about their PRs (review comments,
+	// failing checks, conflicts, queue drops), so they need not watch them.
+	ReviewWatch bool
 }
 
 func DefaultTemplate(name string) (string, error) {
@@ -172,7 +175,7 @@ func (s *Store) Render(ctx context.Context, name string, task *Task, project *Pr
 	if err != nil {
 		return "", err
 	}
-	data := TemplateData{Task: task, Project: project}
+	data := TemplateData{Task: task, Project: project, ReviewWatch: s.ReviewSettings(ctx).On}
 	if project != nil {
 		data.Goal = s.ProjectGoal(ctx, project.ID)
 	}

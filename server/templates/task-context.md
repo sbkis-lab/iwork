@@ -61,6 +61,23 @@ commits them, other agents and other machines never see them, and they are
 deleted with the worktrees. Record as you go; when nothing is worth keeping,
 record nothing.
 
-Creating or removing tasks, `add-repo`, `rm`, `park` and `resurrect` are the
+{{- if .ReviewWatch}}
+## Your pull requests are watched for you
+
+iwork watches the open PRs of this task. New review comments (from bots and
+people, triaged first by a reviewing agent), checks failing on your latest
+push, a conflict with the base, and a drop from the merge queue each reach you
+as a message, typed in after your current turn. A review's message names an
+iwork document with the triage's findings and the comments as written.
+
+- Do not poll your PRs, loop on `gh pr checks`, or run a watcher or Monitor
+  for comments or CI. After a push, end your turn or go on with other work.
+- The triage is advice. Judge each finding against the whole change: fix the
+  real cause, answer a bot with your reasoning, and draft replies to people for
+  the operator instead of posting them.
+- Before calling a PR ready, the message for your latest push is what you go
+  by: you need not check again by hand.
+
+{{end}}Creating or removing tasks, `add-repo`, `rm`, `park` and `resurrect` are the
 operator's{{if .Project}} (and the project master's){{end}}: do not run them unless asked.
 `iwork guide` explains all of it.

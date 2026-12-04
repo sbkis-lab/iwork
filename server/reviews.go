@@ -39,15 +39,17 @@ type Escalation struct {
 }
 
 type PRReview struct {
-	ID          int64        `json:"id"`
-	TaskID      string       `json:"task_id"`
-	TaskName    string       `json:"task"`
-	Repo        string       `json:"repo"`
-	Number      int          `json:"number"`
-	Title       string       `json:"title"`
-	URL         string       `json:"url"`
-	HeadOID     string       `json:"head_oid"`
-	State       string       `json:"state"`
+	ID       int64  `json:"id"`
+	TaskID   string `json:"task_id"`
+	TaskName string `json:"task"`
+	Repo     string `json:"repo"`
+	Number   int    `json:"number"`
+	Title    string `json:"title"`
+	URL      string `json:"url"`
+	HeadOID  string `json:"head_oid"`
+	State    string `json:"state"`
+	// Kind is comments (triaged), or ci, conflict or queue: an event told as is.
+	Kind        string       `json:"kind"`
 	AgentType   string       `json:"agent_type"`
 	Model       string       `json:"model"`
 	Effort      string       `json:"effort"`
@@ -78,7 +80,7 @@ type PRReview struct {
 	Comments []PRComment `json:"-"`
 }
 
-const prReviewCols = `r.id, r.task_id, t.name, r.repo, r.number, coalesce(pr.title, ''), coalesce(pr.url, ''), r.head_oid, r.state,
+const prReviewCols = `r.id, r.task_id, t.name, r.repo, r.number, coalesce(pr.title, ''), coalesce(pr.url, ''), r.head_oid, r.state, r.kind,
 	r.agent_type, r.model, r.effort, r.doc_path, r.summary, r.fix, r.decline, r.escalate, r.escalations, r.note, r.attempts,
 	coalesce(r.cost_usd, 0), coalesce(r.duration_ms, 0), coalesce(r.session_id, ''), coalesce(r.message_id, 0), coalesce(m.state, ''),
 	r.created_at, r.last_comment, coalesce(r.started_at, ''), coalesce(r.finished_at, ''), coalesce(m.delivered_at, r.delivered_at, ''), r.updated_at,
@@ -91,7 +93,7 @@ const prReviewFrom = ` FROM pr_reviews r JOIN tasks t ON t.id = r.task_id
 func scanPRReview(row interface{ Scan(...any) error }) (PRReview, error) {
 	var r PRReview
 	var esc string
-	err := row.Scan(&r.ID, &r.TaskID, &r.TaskName, &r.Repo, &r.Number, &r.Title, &r.URL, &r.HeadOID, &r.State,
+	err := row.Scan(&r.ID, &r.TaskID, &r.TaskName, &r.Repo, &r.Number, &r.Title, &r.URL, &r.HeadOID, &r.State, &r.Kind,
 		&r.AgentType, &r.Model, &r.Effort, &r.DocPath, &r.Summary, &r.Fix, &r.Decline, &r.Escalate, &esc, &r.Note, &r.Attempts,
 		&r.CostUSD, &r.DurationMS, &r.SessionID, &r.MessageID, &r.MessageState,
 		&r.CreatedAt, &r.LastComment, &r.StartedAt, &r.FinishedAt, &r.DeliveredAt, &r.UpdatedAt, &r.Count)
@@ -324,6 +326,43 @@ func (s *Store) recordPRComments(ctx context.Context, w watchedPR, viewer string
 		return s.change(ctx, tx, "review", w.ProjectID, w.TaskID)
 	})
 	return added, err
+}
+
+// prWatch is what was last told about a PR's state.
+type prWatch struct {
+	Seen, Conflict, Queued bool
+	CIOID, LeftQueueAt     string
+}
+
+func (s *Store) prWatchState(ctx context.Context, w watchedPR) (prWatch, error) {
+	var st prWatch
+	var left sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT seen, ci_oid, conflict, queued, left_queue_at FROM pr_watch WHERE repo = ? AND number = ?`, w.Repo, w.Number).
+		Scan(&st.Seen, &st.CIOID, &st.Conflict, &st.Queued, &left)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	st.LeftQueueAt = left.String
+	return st, err
+}
+
+func (s *Store) setPRWatchState(ctx context.Context, w watchedPR, st prWatch) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO pr_watch(repo, number, since, seen, ci_oid, conflict, queued, left_queue_at) VALUES(?,?,?,1,?,?,?,?)
+		ON CONFLICT(repo, number) DO UPDATE SET seen = 1, ci_oid = excluded.ci_oid, conflict = excluded.conflict, queued = excluded.queued, left_queue_at = excluded.left_queue_at`,
+		w.Repo, w.Number, s.now().Add(-reviewHistory).UTC().Format(time.RFC3339), st.CIOID, st.Conflict, st.Queued, nullable(st.LeftQueueAt))
+	return err
+}
+
+// addPREvent records an event to hand on to the PR's task, ready at once.
+func (s *Store) addPREvent(ctx context.Context, w watchedPR, kind, head, summary string) error {
+	at := s.at()
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO pr_reviews(task_id, repo, number, head_oid, state, kind, summary, created_at, last_comment, finished_at, updated_at)
+			VALUES(?,?,?,?, 'ready', ?,?,?,?,?,?)`, w.TaskID, w.Repo, w.Number, head, kind, summary, at, at, at, at); err != nil {
+			return err
+		}
+		return s.change(ctx, tx, "review", w.ProjectID, w.TaskID)
+	})
 }
 
 // markPolled notes a poll of a PR whose answer held nothing to keep, so a PR

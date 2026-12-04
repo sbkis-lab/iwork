@@ -39,7 +39,14 @@ Stacking is the reason this session exists. --from branches one task off
 another, so a chain of PRs can be opened before the first merges. Write the
 chain down as you build it: 'iwork decided "B stacks on A; its PR targets A"'.
 
-Reaching a task's agent is your own tooling, not iwork's: pair ListAgents
+{{- if .ReviewWatch}}
+iwork tells each task's agent what happens to its PRs: review comments (triaged
+first), failing checks, conflicts and drops from the merge queue, as a message
+after its turn. Do not brief agents to monitor their PRs or run watchers, and
+run none yourself; the panel's PR reviews page shows every hand-off, and one
+held because a task has no live session waits there.
+
+{{end}}Reaching a task's agent is your own tooling, not iwork's: pair ListAgents
 with 'iwork project agents --json' on the tmux pane, then SendMessage the
 name, then check it flipped to working. For a task with no session, start
 one: iwork --detach -m "<what to do>" claude <task>
