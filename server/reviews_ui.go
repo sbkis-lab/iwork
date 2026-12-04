@@ -182,7 +182,7 @@ func (r PRReview) eventSteps() []reviewStep {
 	out := []reviewStep{{Name: "seen", Class: "done"}, {Name: "delivered", Class: "todo"}}
 	switch {
 	case r.State == "dropped":
-		out[0].Class, out[1].Class = "off", "off"
+		out[0].Class, out[1] = "off", reviewStep{Name: "withdrawn", Class: "off", Tip: r.Note}
 	case r.State == "held":
 		out[1] = reviewStep{Name: "held", Class: "wait", Tip: r.Note}
 	case r.State == "delivered" && r.MessageState == msgQueued:
