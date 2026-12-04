@@ -802,8 +802,10 @@ ul.prs { container: prl / inline-size; }
 .prtop { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
 .prtop > .main-col { min-width: 0; }
 .prtop > .mine { min-width: 0; position: sticky; top: calc(var(--top-h) + 14px); max-height: calc(100vh - var(--top-h) - 28px); overflow-y: auto; }
-.mine li { display: block; padding: 5px 0; border-top: 1px solid var(--line); }
-.mine li:first-child { border-top: 0; }
+.mine > .prs > li { display: block; padding: 5px 0; border-top: 1px solid var(--line); }
+.mine > .prs > li:first-child { border-top: 0; }
+.mine .minesec { margin-bottom: 16px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.mine .minesec .meta.clamp { white-space: normal; display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline; }
 .mine .mm { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 8px; min-width: 0; font-size: 12px; color: var(--muted); }
 .mine .mm .prref { color: var(--accent); }
 .mine .rel { color: var(--text); font-weight: 600; }

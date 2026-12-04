@@ -815,6 +815,20 @@ func prsPageURL(all, grouped bool) string {
 // the rest follow by latest activity; a stacked PR sits under its base. The
 // task that links a PR, with its project, is on the row; grouped, the rows sit
 // under their project's heading instead.
+// attended are rows that say what each PR needs of the operator, as Your open
+// PRs does: an approved one waits to be merged.
+func (s *Server) attended(b *board, prs []PullRequest) []prRow {
+	now := time.Now()
+	out := make([]prRow, len(prs))
+	for i, p := range prs {
+		out[i] = b.Rows.row(p, "page")
+		if a, ok := attentionOf(p, now, b.Set); ok {
+			out[i].Why, out[i].Level, out[i].Note = a.Why, a.Level, a.Note
+		}
+	}
+	return arrangeRows(out)
+}
+
 func (s *Server) yourOpenPRs(ctx context.Context, b *board, mine []PullRequest, grouped, all bool) prOpen {
 	now := time.Now()
 	type item struct {
@@ -933,6 +947,20 @@ func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sort.SliceStable(reviewed, func(i, j int) bool { return reviewed[i].Yours.ReviewedAt > reviewed[j].Yours.ReviewedAt })
+	// Approved and queued PRs of the operator's move to the right-hand column,
+	// in the order they go: approved, in the merge queue, merged.
+	var open, approved, queued []PullRequest
+	for _, p := range mine {
+		switch {
+		case p.InQueue:
+			queued = append(queued, p)
+		case p.Review == "approved" && !p.Draft:
+			approved = append(approved, p)
+		default:
+			open = append(open, p)
+		}
+	}
+	mine = open
 	all := r.URL.Query().Get("all") == "1"
 	_, explicit := r.URL.Query()["group"]
 	grouped := r.URL.Query().Get("group") == "project"
@@ -952,7 +980,8 @@ func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 	merged := s.recentlyMerged(ctx, rc, b.Set, all)
 	s.render(w, r, "prs", pageData{"Title": "Pull requests", "Reviews": reviews, "Yours": s.yourOpenPRs(ctx, b, mine, grouped, all),
 		"Reviewed": reviewedList, "Account": b.Account, "Merged": merged.List, "MergedOlder": merged.Older,
-		"Mine": merged.Mine, "Open": len(b.Open), "All": all, "Older": b.PROlder(), "Window": b.Set.WindowLabel(), "Sync": s.store.PRSyncStatus(),
+		"Mine": merged.Mine, "Approved": prList{Key: "approved", Rows: s.attended(b, newestFirst(approved, lastMoved))},
+		"Queued": prList{Key: "queued", Rows: s.attended(b, newestFirst(queued, lastMoved))}, "Open": len(b.Open), "All": all, "Older": b.PROlder(), "Window": b.Set.WindowLabel(), "Sync": s.store.PRSyncStatus(),
 		"GroupExplicit": explicit, "Grouped": grouped, "NoneURL": prsPageURL(all, false), "ProjectURL": prsPageURL(all, true),
 		"AllURL": prsPageURL(true, grouped), "WindowURL": prsPageURL(false, grouped), "board": b})
 }

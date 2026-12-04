@@ -28,6 +28,14 @@
 </section>
 </div>
 <aside class="panel mine" id="mine">
+  <section class="minesec" id="approved">
+  <div class="head"><h2>Your approved PRs <span class="count">{{len .Approved.Rows}}</span></h2><span class="muted small">ready to merge once checks pass</span></div>
+  {{if .Approved.Rows}}{{template "prlist" .Approved}}{{else}}<p class="quiet-line">None approved and waiting.</p>{{end}}
+  </section>
+  <section class="minesec" id="queued">
+  <div class="head"><h2>In the merge queue <span class="count">{{len .Queued.Rows}}</span></h2><span class="muted small">yours, on their way in</span></div>
+  {{if .Queued.Rows}}{{template "prlist" .Queued}}{{else}}<p class="quiet-line">None queued.</p>{{end}}
+  </section>
   <div class="head"><h2>Your merged PRs <span class="count">{{len .Mine}}</span></h2><span class="muted small">the last {{len .Mine}}{{with .Account}} by {{.}}{{end}}</span></div>
   {{if .Mine}}<ul class="prs">{{range .Mine}}<li><a class="t" href="{{.URL}}" target="_blank" rel="noopener noreferrer" title="{{.Title}}">{{.Title}}</a><div class="mm">{{template "prref" .}}{{template "prstate" .}}<span>{{ago .MergedAt}}</span>{{if .ReleaseKnown}}{{if .ReleasedIn}}<span>released in <b class="rel">{{.ReleasedIn}}</b></span>{{else}}<span>not released yet</span>{{end}}{{end}}</div></li>{{end}}</ul>{{else}}<p class="quiet-line">{{if .Account}}None merged lately.{{else}}The PR sync has not learned your GitHub account yet.{{end}}</p>{{end}}
 </aside>

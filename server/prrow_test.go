@@ -802,6 +802,9 @@ func TestYourOpenPRsIsOneListOfEveryPRTheOperatorOwns(t *testing.T) {
 	section := func(page string) string {
 		return page[strings.Index(page, `id="open"`):strings.Index(page, `id="merged"`)]
 	}
+	approved := func(page string) string {
+		return page[strings.Index(page, `id="approved"`):strings.Index(page, `id="queued"`)]
+	}
 
 	_, page := c.do("GET", "/prs", nil, nil)
 	open := section(page)
@@ -810,14 +813,18 @@ func TestYourOpenPRsIsOneListOfEveryPRTheOperatorOwns(t *testing.T) {
 		if n == 5 {
 			want = 0
 		}
-		if got := strings.Count(page, `id="prr-acme-api-`+strconv.Itoa(n)+`"`); got != want || strings.Count(open, `id="prr-acme-api-`+strconv.Itoa(n)+`"`) != want {
-			t.Errorf("api#%d is on the page %d times, wanted %d, all of them under Your open PRs", n, got, want)
+		where := open
+		if n == 3 {
+			where = approved(page)
+		}
+		if got := strings.Count(page, `id="prr-acme-api-`+strconv.Itoa(n)+`"`); got != want || strings.Count(where, `id="prr-acme-api-`+strconv.Itoa(n)+`"`) != want {
+			t.Errorf("api#%d is on the page %d times, wanted %d, under Your open PRs, or Your approved PRs when approved", n, got, want)
 		}
 	}
-	if !strings.Contains(open, `Your open PRs <span class="count">6 · 2 need you</span>`) {
+	if !strings.Contains(open, `Your open PRs <span class="count">5 · 1 need you</span>`) {
 		t.Errorf("the header counts every PR and those needing the operator:\n%s", open)
 	}
-	if !inOrder(open, "prr-acme-api-2", "checks failing", "prr-acme-api-6", "prr-acme-api-3", "approved, not merged", "prr-acme-api-1", "prr-acme-api-4", "prr-acme-api-7") {
+	if !inOrder(open, "prr-acme-api-2", "checks failing", "prr-acme-api-6", "prr-acme-api-1", "prr-acme-api-4", "prr-acme-api-7") || !strings.Contains(approved(page), "approved, not merged") {
 		t.Errorf("those needing the operator first, then the rest by latest activity, a stacked PR under its base:\n%s", open)
 	}
 	if !strings.Contains(open, `<div class="prrow under" data-row="prrow" id="prr-acme-api-6">`) || strings.Count(open, `class="prrow under"`) != 1 {
@@ -832,7 +839,7 @@ func TestYourOpenPRsIsOneListOfEveryPRTheOperatorOwns(t *testing.T) {
 
 	_, page = c.do("GET", "/prs?group=project", nil, nil)
 	open = section(page)
-	if !inOrder(open, `class="prgh"><a href="/p/`+proj.ID+`">billing</a>`, "prr-acme-api-7", `class="prgh">No project`, "prr-acme-api-2", "prr-acme-api-6", "prr-acme-api-3", "prr-acme-api-1", "prr-acme-api-4") {
+	if !inOrder(open, `class="prgh"><a href="/p/`+proj.ID+`">billing</a>`, "prr-acme-api-7", `class="prgh">No project`, "prr-acme-api-2", "prr-acme-api-6", "prr-acme-api-1", "prr-acme-api-4") {
 		t.Errorf("grouped by project, the rows in the same order within each group:\n%s", open)
 	}
 	if strings.Contains(open, ">billing › feat-x</a>") || !strings.Contains(open, ">feat-x</a>") || !strings.Contains(open, `data-group="project" class="on"`) || !strings.Contains(open, `data-explicit="1"`) {
