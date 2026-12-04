@@ -69,6 +69,17 @@
 {{/* Each action asks first: its button only opens the question, and the confirming button is the one that posts. */}}
 {{define "practs"}}{{if .Actions}}<div class="pr-acts">{{range .Actions}}<details class="pc" id="pc-{{$.DomID}}-{{.Key}}"{{if eq $.Open .Key}} open{{end}}><summary class="mini{{if .Quiet}} quiet{{end}}">{{.Label}}</summary><form method="post" action="/prs/{{$.Repo}}/{{$.Number}}/{{.Key}}" hx-post="/prs/{{$.Repo}}/{{$.Number}}/{{.Key}}" hx-target="closest .prrow" hx-swap="outerHTML"><input type="hidden" name="confirm" value="1"><input type="hidden" name="method" value="{{.Method}}"><input type="hidden" name="view" value="{{$.View}}"><span class="pc-q">{{.Ask}}</span> <button class="mini">{{.Confirm}}</button> <button type="button" class="mini quiet pc-cancel">cancel</button></form></details>{{end}}</div>{{end}}{{end}}
 
+{{/* A PR in the narrow column beside the lists: its title, then only what says how close it is to merging. */}}
+{{define "prmini"}}<li class="pm" id="prr-{{.DomID}}">
+  <div class="pm-top"><a class="t" href="{{.URL}}" target="_blank" rel="noopener noreferrer" title="{{.Title}}">{{.Title}}</a>{{with .UpdatedAt}}<time class="pr-time" title="last activity on GitHub: {{.}}">{{dur .}}</time>{{end}}</div>
+  <div class="mm">{{template "prref" .PullRequest}}
+    {{- if .InQueue}}<span class="mg mg-queue" title="{{.QueueState}}{{with .QueueAt}} since {{ago .}}{{end}}">in merge queue{{if .QueuePosition}} · #{{.QueuePosition}}{{end}}</span>{{else if .AutoMerge}}<span class="mg mg-auto">auto-merge on</span>{{end}}
+    {{- with prChecks .Checks}}<span class="ck ck-{{$.Checks}}">{{.}}</span>{{end}}
+    {{- if eq .Mergeable "conflicting"}}<span class="mg mg-bad">conflicts</span>{{end}}
+    {{- with .Why}}<span class="why w-{{$.Level}}"{{with $.Note}} title="{{.}}"{{end}}>{{.}}</span>{{end}}</div>
+  {{template "practs" .}}
+</li>{{end}}
+
 {{define "prlist"}}<ul class="prs">{{range .Rows}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul>{{template "prolder" .}}{{end}}
 
 {{/* The groups of the operator's open PRs: a muted heading per project when grouped, else one list. */}}
