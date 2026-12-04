@@ -848,3 +848,6 @@ form.stack textarea.mono { font-family: var(--mono); font-size: 13px; }
 .add-repo > summary { list-style: none; }
 .add-repo > summary::-webkit-details-marker { display: none; }
 .add-repo > summary::before, .add-repo > summary::marker { content: none; display: none; }
+/* A summary drawn as a button is a button, not a fold-out heading. */
+details > summary.minibtn::before, details > summary.mini::before { content: none; }
+details > summary.minibtn, details > summary.mini { list-style: none; }
