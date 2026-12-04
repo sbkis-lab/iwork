@@ -833,3 +833,6 @@ form.stack textarea.mono { font-family: var(--mono); font-size: 13px; }
 .tmpl-pick { color: var(--muted); }
 #member-add { width: auto; }
 .members .member-acts { white-space: nowrap; text-align: right; }
+.msgbox { display: flex; gap: 8px; align-items: flex-end; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.msgbox textarea { flex: 1; min-height: 32px; resize: none; font-size: 13px; line-height: 1.4; padding: 6px 8px; }
+.msgbox label { white-space: nowrap; display: flex; gap: 4px; align-items: center; }

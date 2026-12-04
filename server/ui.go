@@ -576,6 +576,7 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("POST /todos/{id}/{action}", s.uiTodo)
 	m.HandleFunc("POST /questions/{id}/{action}", s.uiQuestion)
 	m.HandleFunc("POST /s/{id}/answers", s.uiAnswers)
+	m.HandleFunc("POST /s/{id}/message", s.uiSessionMessage)
 	m.HandleFunc("POST /messages/{id}/dismiss", s.uiMessageDismiss)
 	m.HandleFunc("POST /log/bulk", s.uiLogBulk)
 	m.HandleFunc("POST /log/{id}/{action}", s.uiLogAction)

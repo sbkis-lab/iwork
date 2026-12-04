@@ -488,6 +488,87 @@ func (s *Server) sendAnswers(ctx context.Context, sessionID string, as []answer)
 	return s.store.message(ctx, m.ID)
 }
 
+// maxMessageText bounds a message the operator types to a session.
+const maxMessageText = 20000
+
+// sendMessage types the operator's own message into a session. Unlike an
+// answer it goes at once even while the agent works, unless after: the agent
+// CLIs take typed input mid-turn and read it at their next step, which is what
+// steering needs. A *refusal is a request turned down with nothing recorded.
+func (s *Server) sendMessage(ctx context.Context, sessionID, text string, after bool) (OutMessage, error) {
+	s.answerMu.Lock()
+	defer s.answerMu.Unlock()
+	ts, err := s.store.deliveryTargets(ctx, sessionID)
+	if err != nil {
+		return OutMessage{}, err
+	}
+	t, ok := ts[sessionID]
+	if !ok {
+		return OutMessage{}, ErrNotFound
+	}
+	switch mode, note := s.store.answerMode(t); {
+	case mode == "":
+		return OutMessage{}, notRunning(t)
+	case mode != "send":
+		return OutMessage{}, &refusal{http.StatusConflict, note}
+	}
+	if err := s.checkPane(ctx, t); err != nil {
+		return OutMessage{}, err
+	}
+	m, err := s.store.AddMessage(ctx, sessionID, text, nil)
+	if err != nil {
+		return m, err
+	}
+	if after && t.State == "working" {
+		return m, nil
+	}
+	if err := s.typeMessage(ctx, t, m, false); err != nil {
+		_ = s.store.MessageFailed(ctx, m.ID, err.Error())
+		return s.store.message(ctx, m.ID)
+	}
+	if err := s.store.MessageDelivered(ctx, m); err != nil {
+		return m, err
+	}
+	return s.store.message(ctx, m.ID)
+}
+
+// uiSessionMessage sends what the operator typed in a session's message box.
+func (s *Server) uiSessionMessage(w http.ResponseWriter, r *http.Request) {
+	if actor(Scope{SessionID: strings.TrimSpace(r.Header.Get("X-Iwork-Session"))}) == "agent" {
+		http.Error(w, "Only the operator writes to an agent's session, from the panel.", http.StatusForbidden)
+		return
+	}
+	text := cleanAnswer(r.FormValue("text"))
+	switch {
+	case text == "":
+		refuse(w, r, http.StatusBadRequest, "Type a message first.", "/")
+		return
+	case len([]rune(text)) > maxMessageText:
+		refuse(w, r, http.StatusBadRequest, fmt.Sprintf("A message is at most %d characters.", maxMessageText), "/")
+		return
+	}
+	m, err := s.sendMessage(r.Context(), r.PathValue("id"), text, r.FormValue("after") != "")
+	var ref *refusal
+	switch {
+	case errors.As(err, &ref):
+		refuse(w, r, ref.Status, ref.Msg, "/")
+		return
+	case err != nil:
+		s.uiStoreError(w, r, err)
+		return
+	}
+	switch m.State {
+	case msgFailed:
+		refuse(w, r, http.StatusBadGateway, "Could not send it: "+m.Error, "/")
+		return
+	case msgQueued:
+		flash(w, r, "Queued: it is sent when the agent's turn ends.")
+	default:
+		flash(w, r, "Sent.")
+	}
+	back(w, r, "/")
+}
+
 // deliverQueued types the oldest message waiting for a session whose turn has
 // just ended, and says whether it did. The next one waits for the next turn:
 // the first starts one.

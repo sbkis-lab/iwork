@@ -207,7 +207,15 @@
   </header>
   <div class="tile-info" id="info-{{.ID}}">{{template "infoinner" .Info}}</div>
   <div class="tile-body" id="tile-{{.ID}}"{{if ne .State "ended"}} hx-get="/s/{{.ID}}/tail" hx-trigger="every 3s" hx-swap="innerHTML"{{end}}>{{template "tilebody" .Items}}</div>
+  {{template "msgbox" .}}
 </article>{{end}}
+
+{{/* Writing to a session: typed into its agent's window, at once even mid-turn (the agent reads it at its next step), or after the turn. */}}
+{{define "msgbox"}}{{if ne .State "ended"}}<form class="msgbox" method="post" action="/s/{{.ID}}/message" hx-post="/s/{{.ID}}/message" hx-swap="none">
+  <textarea name="text" rows="1" maxlength="20000" placeholder="Message this session: Enter sends, Shift+Enter is a new line" aria-label="Message to the session"></textarea>
+  <label class="small muted" title="Wait until the agent's current turn ends instead of steering it now"><input type="checkbox" name="after" value="1"> after this turn</label>
+  <button class="mini">Send</button>
+</form>{{end}}{{end}}
 
 {{define "infoinner"}}{{if or .Line .Subagents}}<div class="tm"><span class="muted" title="{{.Product}}{{with .Version}} {{.}}{{end}}{{with .Permission}}, {{.}} mode{{end}}">{{.Line}}</span>{{with .Running}}<span class="sub-run">{{.}} subagent{{if ne . 1}}s{{end}} running</span>{{end}}</div>{{template "subagents" .Subagents}}{{end}}{{end}}
 

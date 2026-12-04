@@ -458,3 +458,48 @@ func TestAV12DatabaseGainsMessages(t *testing.T) {
 		t.Fatal("the state is one of queued, delivered, failed and dismissed")
 	}
 }
+
+// Writing to a session from the panel steers it: the message goes in at once
+// even while the agent works, unless it is to wait for the turn to end.
+func TestTheOperatorWritesToASessionFromThePanel(t *testing.T) {
+	r := newAnswerRig(t)
+	tk := r.agent("feat-steer", "s-w", "%8", "working")
+	if _, page := r.c.do("GET", "/t/"+tk.ID, nil, nil); !strings.Contains(page, `hx-post="/s/s-w/message"`) {
+		t.Fatalf("the task page has a message box for its live session:\n%s", page)
+	}
+	rr := hxDo(t, r.c, "POST", "/s/s-w/message", url.Values{"text": {"Stop: use the existing ledger helper\x1b[0m instead."}}, hx)
+	if rr.code != 200 && rr.code != 204 {
+		t.Fatalf("%d %s", rr.code, rr.body)
+	}
+	eq(t, r.tmux.log(), []string{
+		"display -p -t %8 #{pane_current_command}",
+		"load-buffer -b iwork-answer-1 -",
+		"paste-buffer -p -d -b iwork-answer-1 -t %8",
+		"send-keys -t %8 Enter",
+	})
+	if got := r.tmux.stdin["load-buffer"]; got != "Stop: use the existing ledger helper[0m instead." {
+		t.Errorf("typed text is cleaned of escapes: %q", got)
+	}
+
+	r.tmux.reset()
+	if rr = hxDo(t, r.c, "POST", "/s/s-w/message", url.Values{"text": {"When you are done, push."}, "after": {"1"}}, hx); rr.code != 200 && rr.code != 204 {
+		t.Fatalf("%d %s", rr.code, rr.body)
+	}
+	eq(t, r.tmux.log(), []string{"display -p -t %8 #{pane_current_command}"})
+	if ms := r.messages("s-w"); len(ms) != 2 || ms[1].State != msgQueued {
+		t.Fatalf("after this turn queues it: %+v", ms)
+	}
+
+	agent := r.c
+	agent.session = "s-w"
+	if code, _ := agent.do("POST", "/s/s-w/message", url.Values{"text": {"hi"}}, hx); code != 403 {
+		t.Errorf("an agent does not write to sessions through the panel: %d", code)
+	}
+	r.tmux.command = "zsh"
+	if rr = hxDo(t, r.c, "POST", "/s/s-w/message", url.Values{"text": {"hello"}}, hx); rr.code != 409 {
+		t.Errorf("nothing is typed into a shell: %d %s", rr.code, rr.body)
+	}
+	if rr = hxDo(t, r.c, "POST", "/s/s-w/message", url.Values{"text": {"  "}}, hx); rr.code != 400 {
+		t.Errorf("an empty message is refused: %d", rr.code)
+	}
+}

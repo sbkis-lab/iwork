@@ -1423,3 +1423,27 @@
     renumber(body);
   });
 })();
+
+// A session's message box: Enter sends, Shift+Enter is a new line; a sent
+// message clears the box and the conversation is read again to show it.
+(function () {
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    if (!t.closest || !t.closest("form.msgbox") || t.tagName !== "TEXTAREA" || e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    if (t.value.trim() && t.form.requestSubmit) t.form.requestSubmit();
+  });
+  document.addEventListener("input", function (e) {
+    var t = e.target;
+    if (!t.closest || !t.closest("form.msgbox") || t.tagName !== "TEXTAREA") return;
+    t.style.height = "auto";
+    t.style.height = Math.min(t.scrollHeight, 200) + "px";
+  });
+  document.addEventListener("htmx:afterRequest", function (e) {
+    var f = e.detail && e.detail.elt;
+    if (!f || !f.matches || !f.matches("form.msgbox") || !e.detail.successful) return;
+    var t = f.querySelector("textarea");
+    t.value = "";
+    t.style.height = "";
+  });
+})();
