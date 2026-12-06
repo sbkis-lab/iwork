@@ -248,7 +248,7 @@ func (r *crig) script() {
 		toolCall("set_overview", M{"title": "Refunds", "summary": "Refunds deposits.", "new_or_changed": answer, "foundation": answer, "behind_a_flag": answer, "does_what_it_says": answer,
 			"claims": []M{{"text": "Deposits are refunded when a lease ends. Nothing else changes.", "pr": "api#7", "holds": "yes", "actual": "It does."}}}))
 	r.calls("check", toolCall("add_finding", finding("Still reads the column", "foundation", "app/report.py", 1, 2, "lease.paid_at", 10)))
-	r.calls("gaps", toolCall("set_overview", M{"tables": []M{{"name": "Lease", "pr": "api", "status": "changed", "columns": []M{{"name": "paid_at", "change": "removed", "existing_rows": "Lost.", "found_in": "The report."}}}}}))
+	r.calls("gaps", toolCall("set_overview", M{"tables": []M{{"name": "Lease", "pr": "api", "status": "changed", "columns": []M{{"name": "paid_at", "type": "date", "change": "removed", "existing_rows": "Lost.", "found_in": "The report."}}}}}))
 	writeFiles(r.t, r.stub, map[string]string{"text-gaps": "Look at F2 first."})
 }
 

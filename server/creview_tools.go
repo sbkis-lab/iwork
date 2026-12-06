@@ -183,8 +183,8 @@ func init() {
 				"not_mentioned": schemaList("What the change does that no pull request mentions and the operator would want to know.", schemaObject([]string{"text"}, map[string]any{"text": schemaString("One short sentence."), "findings": schemaRefs})),
 				"tables": schemaList("The data model: every table or model the change adds, changes or removes, and existing ones that matter to judging it, such as one that already does the same job.", schemaObject([]string{"name", "pr", "status", "columns"}, map[string]any{
 					"name": schemaString("The model's or table's name."), "pr": schemaPR, "status": schemaEnum("What happens to it.", []string{"new", "changed", "removed", "existing"}),
-					"columns": schemaList("For a new or changed table, every column that is added, changed, renamed or removed. For an existing one, the few worth comparing.", schemaObject([]string{"name", "change"}, map[string]any{
-						"name": schemaString("The column."), "change": schemaEnum("What happens to it.", []string{"added", "changed", "renamed", "removed", "same"}),
+					"columns": schemaList("For a new or changed table, every column that is added, changed, renamed or removed. For an existing one, the few worth comparing.", schemaObject([]string{"name", "type", "change"}, map[string]any{
+						"name": schemaString("The column."), "type": schemaString("Its type first, then its rules, for example: boolean, default false; decimal(14,4), may be empty; text, one of draft or sent; link to Customer. For a changed type: text → integer. Where iwork can read it from the model, the page shows that."), "change": schemaEnum("What happens to it.", []string{"added", "changed", "renamed", "removed", "same"}),
 						"detail":        schemaString("What changes, for example: could be empty, now required."),
 						"existing_rows": schemaString("What happens to rows that already exist."),
 						"found_in":      schemaString("Where you found it used, in this change and outside it. Search for it."), "findings": schemaRefs})),
@@ -718,7 +718,10 @@ func reviewSetOverview(s *Server, r *http.Request, raw json.RawMessage) (string,
 		}
 		for j := range x.Columns {
 			k := &x.Columns[j]
-			k.Name, k.Detail, k.Existing, k.UsedBy, k.Findings = tidy(oneline(k.Name), 60), tidy(k.Detail, 240), tidy(k.Existing, 240), tidy(k.UsedBy, 240), refs(k.Findings)
+			k.Name, k.Type, k.Detail, k.Existing, k.UsedBy, k.Findings = tidy(oneline(k.Name), 60), tidy(oneline(k.Type), 120), tidy(k.Detail, 240), tidy(k.Existing, 240), tidy(k.UsedBy, 240), refs(k.Findings)
+			if _, ok := given["tables"]; ok && k.Type == "" {
+				return "", invalidf("%s.%s: give its type, such as boolean or text", x.Name, k.Name)
+			}
 			if x.Status == "changed" && k.Change != "same" && k.Existing == "" {
 				return "", invalidf("%s.%s: say in existing_rows what happens to rows that already exist", x.Name, k.Name)
 			}

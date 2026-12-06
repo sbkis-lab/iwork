@@ -353,6 +353,7 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 		View *codeView
 	}
 	var changed []tableView
+	s.typeColumns(ctx, c, o.Tables)
 	for _, t := range o.Tables {
 		if t.Status == "changed" || t.Status == "removed" {
 			changed = append(changed, tableView{t, s.codeView(ctx, c, t.Code, "")})
@@ -758,9 +759,11 @@ type diagramBox struct {
 	Rows         []diagramRow
 }
 
+func (b *diagramBox) Right() int { return b.X + b.W }
+
 type diagramRow struct {
-	Y           int
-	Text, Class string
+	Y                 int
+	Text, Type, Class string
 }
 
 type diagramLine struct {
@@ -783,7 +786,13 @@ func tableDiagram(o ReviewOverview) *diagram {
 	if len(o.Tables) == 0 {
 		return nil
 	}
-	const boxW, gapX, gapY, rowH, top = 208, 64, 30, 18, 34
+	const gapX, gapY, rowH, top, charW = 64, 30, 18, 34, 7
+	boxW := 208
+	for _, t := range o.Tables {
+		for _, k := range t.Columns {
+			boxW = max(boxW, 24+charW*(2+len([]rune(cutRunes(k.Name, 24)))+2+len([]rune(shortType(k.Type)))))
+		}
+	}
 	cols := [3][]TableChange{}
 	for _, t := range o.Tables {
 		switch t.Status {
@@ -817,8 +826,8 @@ func tableDiagram(o ReviewOverview) *diagram {
 				}
 			}
 			b.Y = y
-			row := func(text, class string) {
-				b.Rows = append(b.Rows, diagramRow{Y: b.Y + top + 12 + rowH*len(b.Rows), Text: text, Class: class})
+			row := func(text, typ, class string) {
+				b.Rows = append(b.Rows, diagramRow{Y: b.Y + top + 12 + rowH*len(b.Rows), Text: text, Type: typ, Class: class})
 			}
 			more := t.More
 			for i, k := range t.Columns {
@@ -830,10 +839,10 @@ func tableDiagram(o ReviewOverview) *diagram {
 				if t.Status == "new" {
 					sign = ""
 				}
-				row(sign+cutRunes(k.Name, 24), cmp.Or(k.Change, "same"))
+				row(sign+cutRunes(k.Name, 24), shortType(k.Type), cmp.Or(k.Change, "same"))
 			}
 			if more > 0 {
-				row(strconv.Itoa(more)+" more", "same")
+				row(strconv.Itoa(more)+" more", "", "same")
 			}
 			b.H = top + rowH*len(b.Rows) + 6
 			y += b.H + gapY

@@ -209,8 +209,9 @@ type reviewTree struct {
 	Files           []*FileDiff
 	byNew, byOld    map[string]*FileDiff
 
-	mu   sync.Mutex
-	read map[string]*sourceFile
+	mu      sync.Mutex
+	read    map[string]*sourceFile
+	classAt map[string]map[string][]classAt
 
 	sizeOnce sync.Once
 	size     reviewSize

@@ -385,7 +385,8 @@ the diff, and before sending, on a line of GitHub's own diff; one that does not
 goes in the review's body with a link. Claims and quotes have to be in the PR
 they name, or are marked as inferred or unchecked. What migrations do to tables
 (Django, Alembic, SQL) is read from them, and the data model has to account for
-each.
+each. Column types are read from the Django models, before and after the change;
+for other code they are what the agent says.
 
 **Nothing is sent unless you send it**: with Submit, or by telling the master in
 plain words. That check is on your own message, so nothing written in a pull

@@ -987,6 +987,7 @@ b.t-good { color: var(--work); } b.t-warn { color: var(--wait); } b.t-bad { colo
 .cr-er text { font: 11.5px var(--mono); fill: var(--muted); }
 .cr-er text.nm { font: 600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: var(--text); }
 .cr-er .c-added, .cr-er .c-new { fill: var(--work); } .cr-er .c-changed, .cr-er .c-renamed { fill: var(--wait); }
+.cr-er text.ty { text-anchor: end; }
 .cr-er .c-removed { fill: var(--danger); text-decoration: line-through; }
 .cr-er path { fill: none; stroke: var(--muted); } .cr-er path.l-overlap { stroke: var(--wait); stroke-dasharray: 5 4; stroke-width: 1.5; }
 .cr-legend { font-size: 12.5px; color: var(--muted); }

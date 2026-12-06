@@ -167,6 +167,7 @@ type Unsaid struct {
 
 type TableColumn struct {
 	Name     string   `json:"name"`
+	Type     string   `json:"type,omitempty"`
 	Change   string   `json:"change"`
 	Detail   string   `json:"detail,omitempty"`
 	Existing string   `json:"existing_rows,omitempty"`
