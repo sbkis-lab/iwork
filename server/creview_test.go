@@ -22,7 +22,7 @@ import (
 const stubReviewer = `#!/bin/sh
 cat > "$STUB_DIR/prompt.$$"
 case "$(head -c 400 "$STUB_DIR/prompt.$$")" in
-  *"You lead this review"*) turn=master ;;
+  *"You lead this review"*|*"only agent on this review"*) turn=master ;;
   *"judges its foundation"*) turn=finder ;;
   *"bug finder is done"*) turn=check ;;
   *"not complete yet"*) turn=gaps ;;

@@ -169,6 +169,8 @@ func (s *Store) TaskContext(ctx context.Context, taskID string, logLines int) (s
 		writeRevised(&b, revised)
 	}
 
+	s.writeRepos(ctx, &b, append([]TaskRepo{}, t.Repos...))
+
 	if t.ProjectID != "" {
 		b.WriteString("\n")
 		pc, err := s.ProjectContext(ctx, t.ProjectID, t.ID, logLines)
@@ -236,6 +238,9 @@ func (s *Store) ProjectContext(ctx context.Context, projectID, except string, lo
 		return "", err
 	}
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].Name < tasks[j].Name })
+	if except == "" {
+		s.writeRepos(ctx, &b, nil)
+	}
 	label := "Tasks (live):"
 	if except != "" {
 		label = "Other tasks (live):"

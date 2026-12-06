@@ -167,6 +167,24 @@ A document is replaced whole and the server keeps the earlier version, so do
 not use one for something several agents add to; that is what the log is for.
 `PROJECT.md` is the operator's: say what is stale rather than rewriting it.
 
+## Other repositories
+
+Every repository is yours to read, without asking:
+
+```bash
+iwork look                   # every repository: what it is and who uses it
+iwork look <repo>...         # the path of a copy of each, at its newest main
+iwork add-repo -r <repo>     # this task has to change it too: a worktree here,
+                             # on the task's branch
+iwork look --set <repo> --about "..." --uses "<repo>: what for" --not-uses <repo>
+                             # correct the map when the code shows it is wrong
+```
+
+Only read in a copy: it is shared by every task, and whatever is written in it is
+thrown away. Before you change something other repositories can see (an endpoint,
+a field, an event, a setting, a package), look in the ones that use it. After an
+`add-repo`, tell the operator and record why with `iwork decided`.
+
 ## For a master
 
 You coordinate; you do not write the code. On top of the above:
@@ -194,7 +212,7 @@ session, start one: `iwork --detach -m "<what to do>" claude <task>`.
 
 ## Not yours
 
-Creating tasks (unless you are a master), `add-repo`, `rm`, `park`, `resurrect`,
+Creating tasks (unless you are a master), `rm`, `park`, `resurrect`,
 `install-hooks`, `project delete`, `server`, `migrate`, `export` and `template`
 are the operator's. They change or destroy worktrees, restart every agent, or
 change what every agent is told. Do not run them unless you were asked to.

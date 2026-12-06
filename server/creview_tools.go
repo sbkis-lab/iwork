@@ -89,7 +89,7 @@ var (
 	schemaRefs = schemaList("Refs of the findings about this, such as [\"F2\"].", map[string]any{"type": "string"})
 	schemaCode = func(desc string) map[string]any {
 		o := schemaObject([]string{"pr", "path", "start_line", "end_line", "key_text"}, map[string]any{
-			"pr":         schemaPR,
+			"pr":         schemaString("The pull request, as repo#number, or the name of a repository beside them."),
 			"path":       schemaString("The file's path in its repository. It may be a file the change does not touch."),
 			"old":        schemaBool("True to count lines in the file as it was before the change, to show code that is gone."),
 			"start_line": schemaInt("First line to show."),
@@ -165,6 +165,8 @@ func init() {
 		{mcpTool: mcpTool{Name: "add_finding", Description: "Record one finding, as soon as you are sure of it: the operator sees it right away. One problem per finding. Answers with its ref.",
 			InputSchema: schemaObject([]string{"title", "area", "severity", "why", "if_merged", "evidence", "comment_on", "comment"}, findingProps), call: reviewAddFinding}},
 		{mcpTool: mcpTool{Name: "update_finding", Description: "Change a finding: give its ref and only the fields that change.", InputSchema: schemaObject([]string{"ref"}, update), call: reviewUpdateFinding}},
+		{mcpTool: mcpTool{Name: "open_repo", Description: "Bring another of the operator's repositories into your working directory, at its main branch, to read: one that uses what the change touches, or one a question is about.",
+			InputSchema: schemaObject([]string{"repo"}, map[string]any{"repo": schemaString("Its name, as in the list you were given.")}), call: reviewOpenRepo}},
 		{only: "master", mcpTool: mcpTool{Name: "set_overview", Description: "Write the page's overview, which the operator reads before any finding. You can send it in parts: a field you give replaces that field, the others stay.",
 			InputSchema: schemaObject(nil, map[string]any{
 				"title":             schemaString("The feature's name, in at most 5 words."),
@@ -196,6 +198,10 @@ func init() {
 				"behaviour": schemaList("What users or other systems experience today, and after the change. Changed and deleted test assertions are a good source.", schemaObject([]string{"before", "after", "said"}, map[string]any{
 					"before": schemaString("Today, in one short sentence."), "after": schemaString("After the change, in one short sentence."),
 					"said": schemaEnum("Whether a pull request says so.", []string{"yes", "partly", "no"}), "note": schemaString("A few words more, such as: decided against in api#88."), "findings": schemaRefs, "code": schemaCode("The code or test that shows it, when no finding does.")})),
+				"other_repos": schemaList("What the change does to the repositories outside it: one entry for each that uses a changed one.", schemaObject([]string{"repo", "effect", "text"}, map[string]any{
+					"repo":   schemaString("The repository's name."),
+					"effect": schemaEnum("breaks: something in it stops working, or works differently; works: it uses what changed and still works; unaffected: it uses nothing that changed.", []string{"breaks", "works", "unaffected"}),
+					"text":   schemaString("One sentence: what it uses of this and what happens to it. For unaffected, what you searched for."), "findings": schemaRefs, "code": schemaCode("The place in it that shows this, when no finding does.")})),
 			}), call: reviewSetOverview}},
 		{only: "master chat", mcpTool: mcpTool{Name: "pick_findings", Description: "Tick findings so their comments are in the review, or untick them. Only when the operator asks.",
 			InputSchema: schemaObject([]string{"refs", "pick"}, map[string]any{"refs": schemaRefs, "pick": schemaBool("True to tick, false to untick.")}), call: reviewPick}},
@@ -222,6 +228,18 @@ func (s *Server) needPR(c CodeReview, ref string) (*ReviewPR, error) {
 	return p, nil
 }
 
+func (s *Server) needSource(c CodeReview, ref string) (*ReviewPR, error) {
+	p, ok := c.source(ref)
+	if !ok {
+		var names []string
+		for _, p := range c.sources() {
+			names = append(names, p.Short())
+		}
+		return nil, invalidf("%q is not in this review: it has %s; open_repo opens another repository", ref, strings.Join(names, ", "))
+	}
+	return p, nil
+}
+
 const (
 	maxExcerpt = 60
 	maxKeys    = 25
@@ -230,7 +248,7 @@ const (
 // checkCode makes a pointer true or says why it is not. A pointer whose text is
 // in the file once, only on other lines, is moved there.
 func (s *Server) checkCode(ctx context.Context, c CodeReview, ref *CodeRef) error {
-	p, err := s.needPR(c, ref.PR)
+	p, err := s.needSource(c, ref.PR)
 	if err != nil {
 		return err
 	}
@@ -649,7 +667,7 @@ func reviewSetOverview(s *Server, r *http.Request, raw json.RawMessage) (string,
 		return "", err
 	}
 	for k, dst := range map[string]func(){"claims": func() { o.Claims = nil }, "not_mentioned": func() { o.Unsaid = nil }, "tables": func() { o.Tables = nil }, "table_links": func() { o.Links = nil },
-		"flow": func() { o.Flow = nil }, "also_runs": func() { o.AlsoRuns = nil }, "behaviour": func() { o.Behaviour = nil }} {
+		"flow": func() { o.Flow = nil }, "also_runs": func() { o.AlsoRuns = nil }, "behaviour": func() { o.Behaviour = nil }, "other_repos": func() { o.Others = nil }} {
 		if _, ok := given[k]; ok {
 			dst()
 		}
@@ -748,6 +766,26 @@ func reviewSetOverview(s *Server, r *http.Request, raw json.RawMessage) (string,
 		x := &o.Behaviour[i]
 		x.Before, x.After, x.Note, x.Findings = tidy(x.Before, 240), tidy(x.After, 240), tidy(x.Note, 120), refs(x.Findings)
 	}
+	if len(o.Others) > 12 {
+		return "", invalidf("at most 12 other repositories; keep those the change matters to")
+	}
+	for i := range o.Others {
+		x := &o.Others[i]
+		p, err := s.needSource(c, x.Repo)
+		if err != nil {
+			return "", fmt.Errorf("other_repos %d: %w", i+1, err)
+		}
+		if p.Number != 0 {
+			return "", invalidf("%s is part of the change; other_repos is for the repositories outside it", p.Name())
+		}
+		x.Repo, x.Text, x.Findings = p.Name(), tidy(x.Text, 300), refs(x.Findings)
+		if !slices.Contains([]string{"breaks", "works", "unaffected"}, x.Effect) {
+			return "", invalidf("%s: effect is breaks, works or unaffected", x.Repo)
+		}
+		if x.Effect == "breaks" && len(x.Findings) == 0 && x.Code == nil {
+			return "", invalidf("%s breaks, so give the finding that shows it, or the code in it", x.Repo)
+		}
+	}
 	for _, ref := range overviewCode(&o) {
 		if err := s.checkCode(ctx, c, ref); err != nil {
 			return "", err
@@ -791,6 +829,9 @@ func overviewCode(o *ReviewOverview) []*CodeRef {
 	}
 	for i := range o.Behaviour {
 		add(o.Behaviour[i].Code)
+	}
+	for i := range o.Others {
+		add(o.Others[i].Code)
 	}
 	return out
 }
@@ -911,11 +952,11 @@ func reviewBlame(s *Server, r *http.Request, raw json.RawMessage) (string, error
 	if err != nil {
 		return "", err
 	}
-	p, err := s.needPR(c, in.PR)
+	p, err := s.needSource(c, in.PR)
 	if err != nil {
 		return "", err
 	}
-	dir, err := s.reviewRepo(r.Context(), p.Repo)
+	dir, err := s.sourceDir(r.Context(), *p)
 	if err != nil {
 		return "", err
 	}
@@ -1000,13 +1041,13 @@ func reviewDiscussion(s *Server, r *http.Request, raw json.RawMessage) (string, 
 		return "", invalidf("name the pull request as repo#number")
 	}
 	repo := ""
-	for _, p := range c.PRs {
+	for _, p := range c.sources() {
 		if strings.EqualFold(p.Name(), repoName(name)) {
 			repo = p.Repo
 		}
 	}
 	if repo == "" {
-		return "", invalidf("only pull requests of this review's repositories can be read: %s", c.prNames())
+		return "", invalidf("only pull requests of repositories in this review can be read; open_repo opens another")
 	}
 	text, err := s.prDiscussion(r.Context(), PRRef{repo, n})
 	if err != nil {

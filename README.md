@@ -392,7 +392,14 @@ It deliberately does **not** point at `iwork -h`. That is a long page of mostly
 operator material, and it advertises `iwork rm -f`, which deletes worktrees
 *including ones with uncommitted work* — not something to hand an agent that is
 casting around for what it can do. The context says instead that creating tasks,
-`add-repo`, `rm` and `park` are not the agent's to run uninvited.
+`rm` and `park` are not the agent's to run uninvited.
+
+Other repositories are the agent's to read. `iwork look` prints what each one is
+and who uses it, `iwork look <repo>` the path of a read-only copy at its newest
+main, shared by every task. A task that has to change another repository adds it
+with `iwork add-repo -r <repo>`, and its agent tells you and records why. The
+panel's Repositories page holds the map: draft it from the code with one button,
+then correct it.
 
 Because the context sits in a marker-delimited block, one code path serves a new
 task, a retrofit and a refresh, and your own edits to the rest of the file survive

@@ -28,6 +28,8 @@ type agentJob struct {
 	Timeout  time.Duration
 	// What names the job in errors: "triage".
 	What string
+	// Deny are files Claude Code may not read, as permission rules.
+	Deny []string
 }
 
 // runAgent runs the job read-only and returns the agent's final message and,
@@ -45,6 +47,9 @@ func (s *Server) runAgent(ctx context.Context, j agentJob) (string, float64, err
 		}
 		if j.Effort != "" {
 			args = append(args, "--effort", j.Effort)
+		}
+		if len(j.Deny) > 0 {
+			args = append(append(args, "--disallowedTools"), j.Deny...)
 		}
 		return runHeadless(ctx, bin, j.Dir, args, j.Prompt, j.Timeout, j.What)
 	case "codex":

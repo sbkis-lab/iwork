@@ -692,7 +692,7 @@ func (s *Server) apiSwitch(w http.ResponseWriter, r *http.Request) {
 	if q != "" {
 		var pages []switchItem
 		for _, p := range [][2]string{{"Now", "/"}, {"Work queue", "/#queue"}, {"Pull requests", "/prs"}, {"Todos", "/todos"},
-			{"Search", "/search"}, {"Memories", "/memories"}, {"Documents", "/docs"}, {"Templates", "/templates"}, {"Tools", "/tools"}, {"Settings", "/settings"}} {
+			{"Search", "/search"}, {"Memories", "/memories"}, {"Documents", "/docs"}, {"Templates", "/templates"}, {"Repositories", "/repos"}, {"Tools", "/tools"}, {"Settings", "/settings"}} {
 			if has(p[0]) {
 				pages = append(pages, switchItem{Kind: "page", Label: p[0], URL: p[1]})
 			}

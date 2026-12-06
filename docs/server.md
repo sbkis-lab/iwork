@@ -388,6 +388,14 @@ they name, or are marked as inferred or unchecked. What migrations do to tables
 each. Column types are read from the Django models, before and after the change;
 for other code they are what the agent says.
 
+**The repositories around the change are read too.** The ones that use a changed
+repository, then the ones it uses, at most six in all (the Repositories page's
+map), are checked out beside the PRs at their newest main before the first read.
+The overview has to say for each user whether it breaks, still works or is
+unaffected. Any agent of the review can bring in another repository with
+`open_repo`, also to answer a question. Each stays at the commit it was opened at,
+so evidence that points into it holds.
+
 **Nothing is sent unless you send it**: with Submit, or by telling the master in
 plain words. That check is on your own message, so nothing written in a pull
 request can approve it. An approval is refused when the PR has commits you have

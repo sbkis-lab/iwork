@@ -30,9 +30,18 @@ type CodeReview struct {
 	PRs         []ReviewPR
 	Findings    []Finding
 	Runs        []ReviewRun
+	// Repos are read beside the pull requests; they are not part of the change.
+	Repos []ReviewRepo
 }
 
+// ReviewRepo is a repository a review's agents opened, at one commit of its
+// main: the clone's folder, and its owner/name when it is on GitHub.
+type ReviewRepo struct{ Name, Repo, OID string }
+
 type ReviewPR struct {
+	// Clone is set on a repository beside the pull requests, which has no number.
+	Clone string
+
 	Repo                      string
 	Number                    int
 	Title, Body, Author       string
@@ -46,9 +55,14 @@ type ReviewPR struct {
 	PostState, PostNote, PostURL, PostedAt string
 }
 
-func (p ReviewPR) Ref() PRRef    { return PRRef{p.Repo, p.Number} }
-func (p ReviewPR) Short() string { return repoName(p.Repo) + "#" + strconv.Itoa(p.Number) }
-func (p ReviewPR) Name() string  { return repoName(p.Repo) }
+func (p ReviewPR) Ref() PRRef { return PRRef{p.Repo, p.Number} }
+func (p ReviewPR) Short() string {
+	if p.Number == 0 {
+		return p.Name()
+	}
+	return repoName(p.Repo) + "#" + strconv.Itoa(p.Number)
+}
+func (p ReviewPR) Name() string { return cmp.Or(p.Clone, repoName(p.Repo)) }
 func (p ReviewPR) URL() string {
 	return "https://github.com/" + p.Repo + "/pull/" + strconv.Itoa(p.Number)
 }
@@ -210,6 +224,15 @@ type BehaviourChange struct {
 	Code     *CodeRef `json:"code,omitempty"`
 }
 
+// RepoEffect is what the change does to a repository outside it.
+type RepoEffect struct {
+	Repo     string   `json:"repo"`
+	Effect   string   `json:"effect"`
+	Text     string   `json:"text"`
+	Findings []string `json:"findings,omitempty"`
+	Code     *CodeRef `json:"code,omitempty"`
+}
+
 // ReviewOverview is what the page opens with: what the change is and whether it
 // stands on the right ground, before any single finding.
 type ReviewOverview struct {
@@ -226,6 +249,7 @@ type ReviewOverview struct {
 	Flow       []FlowStep        `json:"flow,omitempty"`
 	AlsoRuns   []FlowStep        `json:"also_runs,omitempty"`
 	Behaviour  []BehaviourChange `json:"behaviour,omitempty"`
+	Others     []RepoEffect      `json:"other_repos,omitempty"`
 }
 
 type ReviewNote struct {
@@ -263,6 +287,29 @@ func (c CodeReview) pr(ref string) (*ReviewPR, bool) {
 		}
 	}
 	return found, found != nil
+}
+
+// sources are everything a pointer may point into: the pull requests, and each
+// repository beside them as one with no number that changes nothing.
+func (c CodeReview) sources() []ReviewPR {
+	out := slices.Clone(c.PRs)
+	for _, r := range c.Repos {
+		out = append(out, ReviewPR{Clone: r.Name, Repo: r.Repo, BaseOID: r.OID, HeadOID: r.OID})
+	}
+	return out
+}
+
+func (c CodeReview) source(ref string) (*ReviewPR, bool) {
+	if p, ok := c.pr(ref); ok {
+		return p, true
+	}
+	ref = strings.TrimSpace(ref)
+	for _, p := range c.sources()[len(c.PRs):] {
+		if strings.EqualFold(ref, p.Name()) || ref != "" && strings.EqualFold(ref, p.Repo) {
+			return &p, true
+		}
+	}
+	return nil, false
 }
 
 func (c CodeReview) prNames() string {
@@ -384,8 +431,35 @@ func (s *Store) CodeReview(ctx context.Context, id int64) (CodeReview, error) {
 	if c.Findings, err = s.reviewFindings(ctx, id); err != nil {
 		return c, err
 	}
-	c.Runs, err = s.reviewRuns(ctx, id)
+	if c.Runs, err = s.reviewRuns(ctx, id); err != nil {
+		return c, err
+	}
+	c.Repos, err = s.reviewRepos(ctx, id)
 	return c, err
+}
+
+func (s *Store) reviewRepos(ctx context.Context, id int64) ([]ReviewRepo, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT name, repo, oid FROM code_review_repos WHERE review_id = ? ORDER BY opened_at, name`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ReviewRepo
+	for rows.Next() {
+		var r ReviewRepo
+		if err := rows.Scan(&r.Name, &r.Repo, &r.OID); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) addReviewRepo(ctx context.Context, id int64, r ReviewRepo) error {
+	return s.reviewWrite(ctx, id, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO code_review_repos(review_id, name, repo, oid, opened_at) VALUES(?,?,?,?,?)`, id, r.Name, r.Repo, r.OID, s.at())
+		return err
+	})
 }
 
 func (s *Store) reviewPRs(ctx context.Context, id int64) ([]ReviewPR, error) {
@@ -775,6 +849,10 @@ func (o *ReviewOverview) rewriteRefs(refs map[string]string) {
 	for i := range o.Behaviour {
 		text(&o.Behaviour[i].Before, &o.Behaviour[i].After, &o.Behaviour[i].Note)
 		list(&o.Behaviour[i].Findings)
+	}
+	for i := range o.Others {
+		text(&o.Others[i].Text)
+		list(&o.Others[i].Findings)
 	}
 }
 

@@ -11,6 +11,10 @@ and every task's brief and report) lives in the iwork server, not in files
 here. Run `iwork context` first: it prints the project, its tasks and what
 they are doing, and the newest handoff. `iwork guide` explains the rest.
 
+`iwork look` lists every repository and who uses it; `iwork look <repo>` prints
+the path of a copy to read, at its newest main. Read any of them when a question
+reaches into it. Never work in those copies.
+
 When you need the operator to answer or decide something, record each question
 with `iwork ask "<question>"` before you end your turn, and `iwork answered <id>`
 once they have (`iwork context` lists the open ones). When you are blocked on

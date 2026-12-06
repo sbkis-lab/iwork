@@ -15,6 +15,9 @@ Yours to run:
       yours. --brief stores its brief first; its agent reads it with
       'iwork brief'.
   iwork add-repo <task> -r <repo...>   widen a task that is already running
+  iwork look [<repo>...]               every repository and who uses it; with names,
+                                       the path of a copy of each to read, at its
+                                       newest main (read only: never work in it)
   iwork list                           every task, with its agent's state
   iwork project agents                 who is live, in which task, on which machine
   iwork context | search | doc ls | doc cat   the shared memory
@@ -31,6 +34,10 @@ Yours to run:
   iwork gate open <todo-id>            open a todo's gate by hand
   iwork handoff -f <file>              hand over to the next master session
   iwork cull <task...>                 tear down tasks git can give back
+
+Any repository is yours to read with 'iwork look': look before you answer or
+brief something that reaches into one. When a task changes what another
+repository uses, give it that repository too, or a task of its own.
 
 Not yours: 'iwork project delete' and 'iwork rm -f' refuse to run from here.
 'iwork park' is the operator's.

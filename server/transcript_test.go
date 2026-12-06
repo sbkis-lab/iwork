@@ -103,7 +103,8 @@ func TestTranscriptOnlyFromTheClaudeDir(t *testing.T) {
 	s, c := newTestServer(t, ServeConfig{ClaudeDir: claude})
 	p, _ := s.CreateProject(ctx, "billing", "")
 	for id, path := range map[string]string{"in": inPath, "out": outPath} {
-		if err := s.StartSession(ctx, NewSession{ID: id, Role: "master", ProjectID: p.ID, Transcript: path}); err != nil {
+		role := map[string]string{"in": "master", "out": "project"}[id]
+		if err := s.StartSession(ctx, NewSession{ID: id, Role: role, ProjectID: p.ID, Transcript: path}); err != nil {
 			t.Fatal(err)
 		}
 	}

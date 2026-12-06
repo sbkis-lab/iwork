@@ -61,7 +61,7 @@ func (s *Server) reviewTree(ctx context.Context, p ReviewPR) (*reviewTree, error
 	if p.BaseOID == "" || p.HeadOID == "" {
 		return nil, invalidf("the code of %s has not been fetched yet", p.Short())
 	}
-	dir, err := s.reviewRepo(ctx, p.Repo)
+	dir, err := s.sourceDir(ctx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -127,6 +127,15 @@ func (s *Server) reviewRepo(ctx context.Context, repo string) (string, error) {
 	s.creviewRepos[key] = dir
 	s.creviewMu.Unlock()
 	return dir, nil
+}
+
+// sourceDir is the clone that holds a PR's commits, or a repository beside them.
+func (s *Server) sourceDir(ctx context.Context, p ReviewPR) (string, error) {
+	if p.Clone != "" {
+		dir, _, err := s.cloneOf(p.Clone)
+		return dir, err
+	}
+	return s.reviewRepo(ctx, p.Repo)
 }
 
 func (s *Server) reviewDir(id int64) string {
@@ -195,10 +204,7 @@ func (s *Server) fetchReview(ctx context.Context, c CodeReview) ([]ReviewPR, err
 		if err != nil {
 			return nil, err
 		}
-		remote := "https://github.com/" + p.Repo + ".git"
-		if s.config.ReviewRemote != nil {
-			remote = s.config.ReviewRemote(p.Repo)
-		}
+		remote := s.githubRemote(p.Repo)
 		head, base := reviewRef(c.ID, p, "head"), reviewRef(c.ID, p, "base")
 		fetch := func(spec string) error {
 			return s.gitWrite(ctx, dir, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", remote, spec)
@@ -237,31 +243,25 @@ func (s *Server) fetchReview(ctx context.Context, c CodeReview) ([]ReviewPR, err
 	return prs, nil
 }
 
-// reviewWorktrees makes sure the agents have the code on disk at its commits.
+// reviewWorktrees makes sure the agents have the code on disk at its commits. A
+// repository beside the PRs that cannot be checked out is left out; the review
+// goes on without it.
 func (s *Server) reviewWorktrees(ctx context.Context, c CodeReview) error {
-	root := s.reviewDir(c.ID)
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return err
-	}
-	for _, p := range c.PRs {
-		dir, err := s.reviewRepo(ctx, p.Repo)
-		if err != nil {
-			return err
-		}
-		at := filepath.Join(root, c.folder(p))
-		if isDir(at) {
-			if b, err := gitRead(ctx, at, nil, "rev-parse", "HEAD"); err == nil && strings.TrimSpace(string(b)) == p.HeadOID {
-				continue
+	errs := make([]error, len(c.PRs)+len(c.Repos))
+	var wg sync.WaitGroup
+	for i, p := range c.sources() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			dir, err := s.sourceDir(ctx, p)
+			if err == nil {
+				err = s.checkoutAt(ctx, dir, filepath.Join(s.reviewDir(c.ID), c.folder(p)), p.HeadOID)
 			}
-			if err := s.gitWrite(ctx, dir, "worktree", "remove", "--force", at); err != nil {
-				return err
-			}
-		}
-		if err := s.gitWrite(ctx, dir, "worktree", "add", "--quiet", "--force", "--detach", at, p.HeadOID); err != nil {
-			return err
-		}
+			errs[i] = err
+		}()
 	}
-	return nil
+	wg.Wait()
+	return errors.Join(errs[:len(c.PRs)]...)
 }
 
 // dropWorktrees frees the disk a finished review holds. Its refs stay, so its
@@ -271,9 +271,18 @@ func (s *Server) dropWorktrees(ctx context.Context, c CodeReview) {
 	if s.config.ReviewDir == "" || !isDir(root) {
 		return
 	}
-	for _, p := range c.PRs {
-		if dir, err := s.reviewRepo(ctx, p.Repo); err == nil && isDir(filepath.Join(root, c.folder(p))) {
-			_ = s.gitWrite(ctx, dir, "worktree", "remove", "--force", filepath.Join(root, c.folder(p)))
+	for _, p := range c.sources() {
+		at := filepath.Join(root, c.folder(p))
+		if !isDir(at) {
+			continue
+		}
+		dir, err := s.sourceDir(ctx, p)
+		if err == nil {
+			err = s.gitWrite(ctx, dir, "worktree", "remove", "--force", at)
+		}
+		// A copy whose clone is gone has nothing git could say about it.
+		if err != nil && p.Clone != "" && ownFolder(s.config.ReviewDir, at) {
+			_ = os.RemoveAll(at)
 		}
 	}
 	// Only an empty folder goes: anything git would not remove is looked at first.
@@ -443,12 +452,13 @@ func (s *Server) changePrompt(ctx context.Context, c CodeReview) (string, int, e
 		}
 		b.WriteString("\nAlso changed, not shown:\n" + list)
 	}
+	b.WriteString(s.aroundPrompt(ctx, c))
 	return b.String(), lines, nil
 }
 
 const reviewSystem = `You are reviewing pull requests for the operator, an experienced engineer who will read your work on one page and decide what to say to the author. You change nothing and run nothing: you read the code and record what you find with the iwork tools.
 
-Your working directory holds one folder per pull request, checked out at the commit under review. Each is the whole repository, so you can search and read beyond the diff. Do that: most of what matters is how the change meets the code around it.
+Your working directory holds one folder per pull request, checked out at the commit under review. Each is the whole repository, so you can search and read beyond the diff. Do that: most of what matters is how the change meets the code around it. Other repositories that use the changed ones may be beside them, and open_repo brings in any other of the operator's. If a question needs one, open it and look; do not answer that you cannot see it.
 
 How to write, everywhere the operator reads:
 - Plain words and short sentences. Say what happens to people and data before how the code does it. Someone who has not seen the change must understand each piece on its own.
@@ -463,14 +473,14 @@ const masterTask = `You lead this review. The operator's first question is wheth
 
 1. Read the change below, then the code it touches and the code it might have reused.
 2. Record your findings with add_finding as you reach them, foundation and intent first. Leave line-level bugs to %s.
-3. Write the page's overview with set_overview: the summary, the four answers, the claims the pull requests make and whether each holds, what they do not mention, the data model, the flow and the behaviour changes. Leave out tables, flow or behaviour only when the change has none.
+3. Write the page's overview with set_overview: the summary, the four answers, the claims the pull requests make and whether each holds, what they do not mention, the data model, the flow, the behaviour changes, and what the change does to the repositories that use these. Leave out tables, flow or behaviour only when the change has none.
 4. Finish with one or two sentences to the operator: what you would look at first, and why. That message opens the conversation beside the review.
 
 Aim for the few findings that would change what the operator says to the author. Five that matter are better than fifteen that might.`
 
 const soloTask = `You are the only agent on this review: the change is small. Judge the foundation, and also look for bugs, regressions, cases that are not handled and promises the code does not keep.
 
-Record findings with add_finding as you reach them, and write the page's overview with set_overview: the summary, the four answers, and the claims, data model, flow and behaviour that apply. Finish with one or two sentences to the operator: what you would look at first, and why. If the change is fine, say so; no finding is better than an invented one.`
+Record findings with add_finding as you reach them, and write the page's overview with set_overview: the summary, the four answers, and the claims, data model, flow, behaviour and other repositories that apply. Finish with one or two sentences to the operator: what you would look at first, and why. If the change is fine, say so; no finding is better than an invented one.`
 
 const finderTask = `Another agent, the review's master, reads the same change and judges its foundation: the data model, the design, what it could have reused. You look for what is wrong in it.
 
@@ -823,6 +833,7 @@ func reviewerDoing(name string, input json.RawMessage) string {
 		Title    string `json:"title"`
 		PR       string `json:"pr"`
 		Ref      string `json:"ref"`
+		Repo     string `json:"repo"`
 	}
 	_ = json.Unmarshal(input, &in)
 	short := func(p string) string {
@@ -846,6 +857,8 @@ func reviewerDoing(name string, input json.RawMessage) string {
 		return "recording: " + tidy(oneline(in.Title), 80)
 	case "update_finding":
 		return "revising " + in.Ref
+	case "open_repo":
+		return "opening " + in.Repo
 	case "set_overview":
 		return "writing the overview"
 	case "submit_review":
@@ -986,6 +999,12 @@ func (s *Server) firstRead(ctx context.Context, id int64) error {
 	}
 	if err := s.reviewWorktrees(ctx, c); err != nil {
 		return err
+	}
+	if len(c.Runs) == 0 {
+		s.openNeighbours(ctx, c)
+		if c, err = s.store.CodeReview(ctx, id); err != nil {
+			return err
+		}
 	}
 	if _, err := s.store.moveCodeReview(ctx, id, active, "reading", ""); err != nil {
 		return err
@@ -1145,6 +1164,9 @@ func (s *Server) reviewGaps(ctx context.Context, c CodeReview) []string {
 	for _, m := range s.missingColumns(ctx, c) {
 		out = append(out, "tables does not show what a migration does: "+m)
 	}
+	for _, m := range s.missingOthers(ctx, c) {
+		out = append(out, "other_repos says nothing about "+m)
+	}
 	return out
 }
 
@@ -1213,7 +1235,8 @@ func (s *Server) chatReview(ctx context.Context, id int64, asked string) (string
 	for _, p := range c.PRs {
 		settled = append(settled, p.Short()+": "+cmp.Or(p.Verdict, "undecided")+map[bool]string{true: ", submitted"}[p.PostState == "posted"])
 	}
-	prompt := "The operator writes to you in the review. Answer them in a few plain sentences, after reading whatever code you need. If they ask for a change to the review, make it with the tools, then say what you changed. They see the findings beside this conversation.\n\nThe review now:\n" +
+	around := s.aroundPrompt(ctx, c)
+	prompt := "The operator writes to you in the review. Answer them in a few plain sentences, after reading whatever code you need. If they ask for a change to the review, make it with the tools, then say what you changed. They see the findings beside this conversation.\n" + around + "\nThe review now:\n" +
 		findingLines(c, false) + "Verdicts: " + strings.Join(settled, "; ") + "\n\n<operator>\n" + asked + "\n</operator>"
 	j := reviewJob{role: "master", step: "chat", prompt: prompt, asked: asked, limit: reviewChatLimit}
 	text, err := s.runReviewer(ctx, id, j)
@@ -1223,7 +1246,7 @@ func (s *Server) chatReview(ctx context.Context, id int64, asked string) (string
 			return "", cerr
 		}
 		overview, _ := json.Marshal(c.Overview)
-		j.fresh, j.prompt = true, "You lead this review. It was read before, by a session that is gone; this is the change, and what was recorded.\n"+change+"\n<overview>\n"+string(overview)+"\n</overview>\n\n"+prompt
+		j.fresh, j.prompt = true, "You lead this review. It was read before, by a session that is gone; this is the change, and what was recorded.\n"+change+"\n<overview>\n"+string(overview)+"\n</overview>\n\n"+strings.Replace(prompt, around, "", 1)
 		text, err = s.runReviewer(ctx, id, j)
 	}
 	return text, err
@@ -1450,16 +1473,22 @@ func (s *Server) followReview(ctx context.Context, before, c CodeReview) ([]Find
 	for i := range o.Behaviour {
 		follow(&o.Behaviour[i].Code)
 	}
+	for i := range o.Others {
+		follow(&o.Others[i].Code)
+	}
 	return out, o, ferr
 }
 
 // followCode moves a pointer to where its key lines are now; false when one of
 // them is gone or they moved apart.
 func (s *Server) followCode(ctx context.Context, before, c CodeReview, ref *CodeRef) (bool, error) {
-	old, ok := before.pr(ref.PR)
-	now, ok2 := c.pr(ref.PR)
+	old, ok := before.source(ref.PR)
+	now, ok2 := c.source(ref.PR)
 	if !ok || !ok2 || len(ref.Key) == 0 {
 		return false, nil
+	}
+	if old.BaseOID == now.BaseOID && old.HeadOID == now.HeadOID {
+		return true, nil
 	}
 	shift := 0
 	for i, k := range ref.Key {
@@ -1636,6 +1665,10 @@ func (s *Server) tidyReviews(ctx context.Context) {
 	}
 	forget := s.store.now().Add(-reviewForgetAfter).UTC().Format(time.RFC3339)
 	for _, c := range cs {
+		// The list has each review's PRs only.
+		if c, err = s.store.CodeReview(ctx, c.ID); err != nil {
+			continue
+		}
 		ended := c.State == "submitted" || c.State == "closed"
 		over := !ended
 		for _, p := range c.PRs {
@@ -1659,8 +1692,8 @@ func (s *Server) tidyReviews(ctx context.Context) {
 
 // forgetCommits deletes the refs that keep a review's commits in the clones.
 func (s *Server) forgetCommits(ctx context.Context, c CodeReview) {
-	for _, p := range c.PRs {
-		dir, err := s.reviewRepo(ctx, p.Repo)
+	for _, p := range c.sources() {
+		dir, err := s.sourceDir(ctx, p)
 		if err != nil {
 			continue
 		}

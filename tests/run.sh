@@ -3220,6 +3220,35 @@ test_hook_registers_a_master_only_with_the_marker() {
   assert_contains "and a task is told it by session too" "session master-1" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
 }
 
+test_look_gives_a_repo_to_read_at_its_newest_main() {
+  mk_repo backend
+  mk_repo frontend
+  iw feat/one -r backend >/dev/null 2>&1
+  local out path
+
+  out="$(iw_in "$SB_TASKS/feat-one" look 2>&1)"
+  assert_contains "it lists the repositories" "frontend" "$out"
+  out="$(iw look --set frontend --about "The web app." --uses "backend: orders" 2>&1)"
+  assert_contains "the map is corrected" "uses backend (orders)" "$out"
+  assert_contains "a task is told who uses its repository" "used by frontend (orders)" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+
+  git clone -q "$SB_ORIGINS/frontend.git" "$SB/elsewhere"
+  echo new > "$SB/elsewhere/new.txt"
+  git -C "$SB/elsewhere" add -A
+  git -C "$SB/elsewhere" commit -qm "pushed by someone else"
+  git -C "$SB/elsewhere" push -q
+  out="$(iw_in "$SB_TASKS/feat-one" look frontend 2>&1)"
+  path="$(printf '%s\n' "$out" | head -n 1)"
+  assert_file "the copy has what was pushed since the clone was made" "$path/new.txt"
+  assert_contains "it says what it is" "The web app." "$out"
+  assert_fails "a repository that is not there" iw look nosuchrepo
+  assert_fails "one that is not there among others" iw look nosuchrepo frontend
+  assert_contains "the others are still given" "$path" "$(iw look nosuchrepo frontend 2>/dev/null || true)"
+
+  out="$(iw_in "$SB_TASKS/feat-one" add-repo -r frontend 2>&1)"
+  assert_dir "a task adds one it has to change" "$SB_TASKS/feat-one/frontend"
+}
+
 # Claude Code fires SessionStart again after a compaction, and a master made in
 # the panel, or running from before the marker, has none in its environment.
 test_a_master_without_the_marker_stays_the_master_when_it_compacts() {
@@ -6145,7 +6174,7 @@ start_iworkd() {
   need_iworkd || return 1
   rm -f "$SB/iworkd.addr"
   HOME="$SB_HOME" IWORK_SERVER_TOKEN="$token" "$IWORKD_BIN" serve --db "$SB/iwork.db" --addr 127.0.0.1:0 --addr-file "$SB/iworkd.addr" \
-    --state-dir "$SB_HOME/.local/share/iwork" \
+    --state-dir "$SB_HOME/.local/share/iwork" --repo-dir "$SB_REPOS" \
     --projects-dir "$SB_PROJECTS" --tasks-dir "$SB_TASKS" --claude-dir "$SB_HOME/.claude/projects" \
     --pr-sync off --gh "$SB/no-gh" --claude "$SB/bin/claude" "$@" \
     </dev/null >"$SB/iworkd.log" 2>&1 &

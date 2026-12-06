@@ -283,6 +283,7 @@ func cmdServe(args []string) error {
 		Token: *token, TasksDir: expandHome(*tasksDir), ProjectsDir: expandHome(*projectsDir),
 		ClaudeDir: expandHome(*claudeDir), CodexDir: expandHome(*codexDir), ContextWindows: *contextWindows, IworkBin: *iworkBin, AllowSpawn: *allowSpawn, MinClientAPI: *minClient,
 		Assistant: assistantCfg, Classifier: classifierCfg, ReviewDir: filepath.Join(expandHome(*stateDir), "code-reviews"),
+		LookDir: filepath.Join(expandHome(*stateDir), "look"),
 	})
 	// Requests do not inherit ctx, so a signal lets in-flight writes finish.
 	// Open event streams would hold Shutdown until its timeout; they end as it starts.

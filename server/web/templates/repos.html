@@ -1,0 +1,27 @@
+{{define "content"}}
+<div class="page-head">
+  <div class="title-line"><h1>Repositories</h1><span class="muted small">what each one is and who uses it: every agent is told, and a code review opens the ones that use what a PR changes</span></div>
+</div>
+{{if .CanDraft}}<section class="panel repos-draft">
+  {{if .Draft.Running}}<p>An agent is reading the repositories. It started {{ago .Draft.Started}} and takes several minutes; the map fills in when it is done.</p>
+  {{else}}<form method="post" action="/repos/draft" hx-post="/repos/draft" hx-swap="none"><button class="mini{{if .Known}} quiet{{end}}">{{if .Known}}Draft it again{{else}}Draft it from the code{{end}}</button> <span class="muted small">Sonnet reads your clones, changes nothing in them, and fills in what you have not written yourself.</span></form>
+  {{with .Draft.Err}}<p class="err">The draft failed: {{.}}</p>{{end}}
+  {{if .Draft.Added}}<p class="muted small">Drafted {{.Draft.Added}} repositories{{if .Draft.Cost}} for {{printf "$%.2f" .Draft.Cost}}{{end}}. Check them: agents go by this.</p>{{end}}
+  {{with .Draft.Unsure}}<p class="small">It was not sure about:</p><ul class="small">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}{{end}}
+</section>{{end}}
+<section class="panel">
+  <table class="tasks repos">
+  <thead><tr><th>Repository</th><th>Used by</th><th>Uses</th><th></th></tr></thead>
+  <tbody>{{range .Repos}}<tr id="repo-{{.Name}}">
+    <td><b>{{.Name}}</b>{{if not .Here}} <span class="badge">no clone here</span>{{end}}<div class="{{if .About}}small{{else}}muted small{{end}}">{{or .About "Not described yet."}}</div></td>
+    <td>{{range .UsedBy}}<div><a href="#repo-{{.Repo}}">{{.Repo}}</a>{{with .What}} <span class="muted small">{{.}}</span>{{end}}</div>{{end}}</td>
+    <td>{{range .Uses}}<div><a href="#repo-{{.Uses}}">{{.Uses}}</a>{{with .What}} <span class="muted small">{{.}}</span>{{end}}</div>{{end}}</td>
+    <td class="repo-edit">{{if eq .By "agent"}}<span class="muted small" title="Written by an agent {{ago .At}}; saving it makes it yours">by an agent</span> {{end}}<details id="repo-edit-{{.Name}}"><summary class="minibtn">Edit</summary>
+      <form method="post" action="/repos/map/{{.Name}}" hx-post="/repos/map/{{.Name}}" hx-swap="none" data-reset>
+        <label>What it is<input name="about" id="repo-about-{{.Name}}" value="{{.About}}" maxlength="200" data-keep autocomplete="off"></label>
+        <label>Uses, one per line<textarea name="uses" id="repo-uses-{{.Name}}" rows="4" data-keep spellcheck="false" placeholder="accounting-api: products and VAT steps">{{.UsesText}}</textarea></label>
+        <button class="mini">Save</button>
+      </form></details></td></tr>{{else}}<tr><td colspan="4" class="muted">No clones found. Set IWORK_REPO_DIR to the folder that holds them.</td></tr>{{end}}</tbody>
+  </table>
+</section>
+{{end}}

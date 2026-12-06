@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -76,6 +77,9 @@ type Store struct {
 	prSync *prSyncer
 	tools  toolSpecs
 	scan   worktreeScan
+	// repoDir holds this machine's clones.
+	repoDir  string
+	repoEdit sync.Mutex
 }
 
 func OpenStore(dbPath string, events *Broker) (*Store, error) {

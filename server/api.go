@@ -39,7 +39,9 @@ type ServeConfig struct {
 	// ReviewDir is where code reviews check out what their agents read; empty
 	// turns code reviews off. ReviewRemote and ReviewRetry are for tests: where
 	// a repository is fetched from, and the wait before a failed read is retried.
-	ReviewDir    string
+	ReviewDir string
+	// LookDir is where 'iwork look' keeps its copies of repositories.
+	LookDir      string
 	ReviewRemote func(repo string) string
 	ReviewRetry  time.Duration
 }
@@ -65,6 +67,12 @@ type Server struct {
 	creviewTrees map[string]*treeSlot
 	creviewRepos map[string]string
 	creviewWG    sync.WaitGroup
+	// lookMu guards what was looked at lately and the map's draft; looks keeps
+	// one job at a time on each copy of a repository.
+	lookMu sync.Mutex
+	looked map[string]lookSeen
+	draft  repoDraft
+	looks  repoLocks
 	// tmux types the operator's answers into agents' panes; answerMu keeps one
 	// send or one delivery of queued answers at a time.
 	tmux     tmuxRunner
@@ -76,6 +84,7 @@ type Server struct {
 
 func NewServer(store *Store, cfg ServeConfig) *Server {
 	s := &Server{store: store, config: cfg, mux: http.NewServeMux(), tmux: execTmux(cmp.Or(cfg.Tmux, "tmux")), switchSeen: map[string]switchLast{}}
+	store.repoDir = cfg.Assistant.RepoDir
 	_ = store.RegisterTool(context.Background(), tmuxTool())
 	s.streams, s.EndStreams = context.WithCancel(context.Background())
 	if cfg.IworkBin != "" {
@@ -265,6 +274,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/briefs/{id}/consumed", s.consumeBrief)
 	m.HandleFunc("/mcp", s.mcp)
 	s.agentRoutes(m)
+	s.repoRoutes(m)
 	s.uiRoutes()
 }
 

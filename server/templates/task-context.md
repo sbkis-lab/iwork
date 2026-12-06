@@ -19,8 +19,19 @@ project's,{{end}} in the iwork server, not in files.
 
 ## Scope
 
-- Stay within this task folder. Do not read, edit, or run commands in
-  repositories outside the worktrees listed above.
+- Change code only in the worktrees listed above, and run commands only there.
+- To read another repository, run `iwork look <repo>`: it prints the path of a
+  copy at that repository's newest main, shared by every task. Only read there;
+  whatever is written in it is thrown away. Do not read the clones elsewhere on
+  this machine. Use it without asking: a question that reaches into another
+  repository is yours to look up. `iwork look` lists every repository and who
+  uses it.
+- Before you change something other repositories can see (an endpoint, a field,
+  an event, a setting, a package), look in the ones that use it. If they would
+  break, say so and handle it: keep the old way working, or change them too.
+- When this task has to change another repository, add it yourself:
+  `iwork add-repo -r <repo>` makes its worktree here, on this task's branch. Tell
+  the operator, and record why with `iwork decided`.
 - Each repository may have its own CLAUDE.md / AGENTS.md: read it before
   working in that repository and follow its conventions.
 
@@ -78,6 +89,6 @@ iwork document with the triage's findings and the comments as written.
 - Before calling a PR ready, the message for your latest push is what you go
   by: you need not check again by hand.
 
-{{end}}Creating or removing tasks, `add-repo`, `rm`, `park` and `resurrect` are the
+{{end}}Creating or removing tasks, `rm`, `park` and `resurrect` are the
 operator's{{if .Project}} (and the project master's){{end}}: do not run them unless asked.
 `iwork guide` explains all of it.

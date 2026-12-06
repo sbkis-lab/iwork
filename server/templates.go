@@ -7,6 +7,7 @@ import (
 	"embed"
 	"errors"
 	"io"
+	"slices"
 	"text/template"
 )
 
@@ -37,6 +38,8 @@ type TemplateData struct {
 	// Repos and Groups are what '-r' takes on this machine, for the assistant.
 	Repos  []string
 	Groups []RepoGroup
+	// Map is what each repository is and who uses it.
+	Map string
 	// RepoDir is where those repositories are checked out, which the assistant
 	// may search.
 	RepoDir string
@@ -148,7 +151,7 @@ func templateSamples(name string) []TemplateData {
 	case "turn-classifier":
 		return []TemplateData{{Server: server, Operator: "Fix the export.", Message: "Done. Anything else?", Questions: []QuestionItem{{ID: 1, Text: "Which plan?"}}}, {Server: server}}
 	case "assistant":
-		return []TemplateData{{Server: server, Repos: []string{"sample-repo"}, Groups: []RepoGroup{{Name: "stack", Repos: "sample-repo other-repo"}},
+		return []TemplateData{{Server: server, Repos: []string{"sample-repo"}, Map: "sample-repo: a sample\n", Groups: []RepoGroup{{Name: "stack", Repos: "sample-repo other-repo"}},
 			Templates: []TaskTemplate{*tmpl}}, {Server: server}}
 	}
 	return append(forTask, forProject)
@@ -219,6 +222,9 @@ func (s *Store) RenderAssistant(ctx context.Context, repos []string, repoDir str
 	}
 	data := TemplateData{Repos: repos, RepoDir: repoDir}
 	data.Groups, _ = s.RepoGroups(ctx)
+	if m, err := s.RepoMap(ctx); err == nil && slices.ContainsFunc(m, RepoInfo.Known) {
+		data.Map = m.text("")
+	}
 	data.Templates, _ = s.TaskTemplates(ctx)
 	return s.execTemplate(ctx, "assistant", body, data)
 }

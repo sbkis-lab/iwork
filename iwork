@@ -456,6 +456,8 @@ Subcommands:
                  longer-horizon effort (see Projects below)
   context        What this task and its project know, for an agent to start from
   search         Search the log, todos and documents (accent- and case-blind)
+  look           What every repository is and who uses it; 'look <repo>' prints the
+                 path of a copy to read, at its newest main, shared by every task
   doc            Documents kept with the project or the task
   todo           Capture something that needs doing but not in this PR; todo
                  take / release: the todos this task is working on
@@ -2484,7 +2486,7 @@ _iwork() {
   fi
 
   if [[ -z "$cmd" ]]; then
-    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo todos log decided revoke done drop queue unqueue gate pr context search doc task whoami guide handoff brief report server migrate export refresh-context template init setup install-hooks --no-tmux --no-context --detach -d --big --template --agent --model --effort --from -b --branch --message -m --brief --brief-from -h --help --completion" -- "$cur") )
+    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo todos log decided revoke done drop queue unqueue gate pr context search look doc task whoami guide handoff brief report server migrate export refresh-context template init setup install-hooks --no-tmux --no-context --detach -d --big --template --agent --model --effort --from -b --branch --message -m --brief --brief-from -h --help --completion" -- "$cur") )
     return 0
   fi
 
@@ -2704,6 +2706,7 @@ _iwork() {
       'pr[list this task'"'"'s pull requests, or link one]' \
       'context[what this task and its project know]' \
       'search[search the log, todos and documents]' \
+      'look[read any repository, and see who uses which]' \
       'doc[documents kept with the project or task]' \
       'task[show any task, or list them all]' \
       'whoami[this machine, task and project in iwork]' \
@@ -9358,6 +9361,77 @@ cmd_context() {
   fi
 }
 
+look_usage() {
+  cat <<'EOF'
+usage: iwork look                      every repository: what it is, and who uses it
+       iwork look <repo>...            the path of a copy of each to read, at its
+                                       newest main. Every task shares it: only read
+                                       there, what is written in it is thrown away
+       iwork look --set <repo> [--about "<what it is>"]
+                  [--uses "<repo>: <what for>"]... [--not-uses <repo>]...
+                                       correct the map
+  To change a repository, add it to the task: iwork add-repo -r <repo>
+EOF
+}
+
+cmd_look() {
+  local set_repo=""
+  local repos=()
+  local fields=()
+  local repo=""
+  local path=""
+  local rc=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help) look_usage; return 0 ;;
+      --set|--about|--uses|--not-uses)
+        [[ $# -ge 2 ]] || die "expected a value after $1"
+        case "$1" in
+          --set) set_repo="$2" ;;
+          --about) fields+=("about=$2") ;;
+          --uses) fields+=("uses=$2") ;;
+          --not-uses) fields+=("drop=$2") ;;
+        esac
+        shift 2
+        ;;
+      -*) die "unknown option '$1' (run 'iwork look -h')" ;;
+      *) repos+=("$1"); shift ;;
+    esac
+  done
+
+  require_config
+  server_supports look || die_server_predates "look"
+  if [[ -n "$set_repo" ]]; then
+    (( ${#repos[@]} == 0 && ${#fields[@]} > 0 )) || { look_usage >&2; exit 1; }
+    server_post "/api/repos/$(urlencode "$set_repo")" "${fields[@]}" || die_server
+    printf '%s\n' "$SERVER_BODY"
+    return 0
+  fi
+  (( ${#fields[@]} == 0 )) || die "--about, --uses and --not-uses go with --set <repo>"
+  if (( ${#repos[@]} == 0 )); then
+    server_request GET /api/repos || die_server
+    printf '%s\n' "$SERVER_BODY"
+    return 0
+  fi
+  for repo in "${repos[@]}"; do
+    # The first look at a large repository checks all of it out.
+    if ! SERVER_TIMEOUT=600 server_post /api/look "repo=$repo"; then
+      echo "Error: $SERVER_BODY" >&2
+      rc=1
+      continue
+    fi
+    path="$(printf '%s\n' "$SERVER_BODY" | head -n 1)"
+    if [[ ! -d "$path" ]]; then
+      echo "Error: $repo is on the server's machine, in $path, and not on this one" >&2
+      rc=1
+      continue
+    fi
+    printf '%s\n' "$SERVER_BODY"
+  done
+  return $rc
+}
+
 cmd_search() {
   local proj=""
   local all=""
@@ -9507,6 +9581,11 @@ Recording — each is one entry, safe while sibling tasks record too:
   iwork doc put <path> -f <file> anything else worth keeping (-f - reads stdin)
   iwork handoff -f <file>        a master's handoff; context names the newest
 
+Other repositories — every one is yours to read:
+  iwork look                     each repository: what it is and who uses it
+  iwork look <repo>...           the path of a copy to read, at its newest main
+  iwork add-repo -r <repo>       this task has to change it too; tell the operator
+
 Managing — the operator's, not an agent's; these change or destroy tasks, so do
 not run them unless you were asked to directly (a project's master may also run
 'iwork cull', which removes only tasks git can give back):
@@ -9518,7 +9597,7 @@ not run them unless you were asked to directly (a project's master may also run
      every worktree in them. Both are listed before it asks, and a task
      holding uncommitted work is flagged, because -f drops that
 
-For task and tmux management (creating tasks, add-repo, rm, park, resurrect,
+For task and tmux management (creating tasks, rm, park, resurrect,
 install-hooks) and the server (server, migrate, export) see 'iwork -h'.
 EOF
 }
@@ -10897,14 +10976,14 @@ if [[ $# -eq 0 ]]; then
 fi
 
 case "${1:-}" in
-  rm|list|cd|init|setup|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|todos|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export|ask|answered|waiting)
+  rm|list|cd|init|setup|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|todos|doc|context|search|look|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export|ask|answered|waiting)
     warn_message_undelivered "'$1' does not start an agent"
     ;;
 esac
 case "${1:-}" in
   -*) ;;
   *)
-    if [[ -n "$BRIEF_FILE$BRIEF_FROM" && "${2:-}" != "-r" ]] && [[ "$1" =~ ^(rm|list|cd|init|setup|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|todos|doc|context|search|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export|ask|answered|waiting|add-repo|park|cull|claude|codex|master|resurrect|repos|skills|update-agents|config)$ ]]; then
+    if [[ -n "$BRIEF_FILE$BRIEF_FROM" && "${2:-}" != "-r" ]] && [[ "$1" =~ ^(rm|list|cd|init|setup|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|todos|doc|context|search|look|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export|ask|answered|waiting|add-repo|park|cull|claude|codex|master|resurrect|repos|skills|update-agents|config)$ ]]; then
       warn "--brief and --brief-from apply only when creating a task; ignored for '$1'"
     fi
     ;;
@@ -11082,6 +11161,7 @@ if [[ "${2:-}" != "-r" ]]; then
     doc) shift; cmd_doc "$@"; exit $? ;;
     context) shift; cmd_context "$@"; exit 0 ;;
     search) shift; cmd_search "$@"; exit $? ;;
+    look) shift; cmd_look "$@"; exit $? ;;
     task) shift; cmd_task "$@"; exit 0 ;;
     whoami) shift; cmd_whoami "$@"; exit 0 ;;
     guide) shift; cmd_guide "$@"; exit 0 ;;
@@ -11371,6 +11451,10 @@ if [[ "${1:-}" == "add-repo" ]]; then
   register_task "$folder_name" "$branch"
   report_task_skills "$folder_name"
   extend_task_session "$folder_name"
+  if [[ -n "${CLAUDE_CODE_SESSION_ID:-}" ]]; then
+    echo ""
+    echo "Tell the operator you added ${repos[*]}, and record why: iwork decided \"added ${repos[0]} to this task because ...\""
+  fi
   exit 0
 fi
 

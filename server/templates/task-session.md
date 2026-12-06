@@ -6,6 +6,7 @@ When a turn ends because you need the operator, say so first: 'iwork ask "<quest
 iwork watches your pull requests for you: new review comments (triaged first), failing checks, conflicts and drops from the merge queue come to you as a message after your turn. Do not poll your PRs or run a watcher for them; after a push, end your turn or go on with other work.{{end}}
 Everything you need is in iwork, by id: 'iwork brief', 'iwork context', 'iwork doc cat <path>', 'iwork session tail <task>'. Nothing is handed to you as a file.
 Never leave notes or reports as files in the task folder, for others or for yourself: no one else will see them; store them in iwork.
+Other repositories are yours to read: 'iwork look <repo>' prints the path of a copy at its newest main, and 'iwork look' lists them and who uses each. Look in the ones that use what you change. When this task must change one, 'iwork add-repo -r <repo>' adds it here; tell the operator and record why. This replaces anything older that says to stay out of other repositories.
 'iwork guide' explains the rest. Creating, removing and parking tasks are the operator's.
 {{- with .TaskTemplate}}
 This task runs the template '{{.Name}}'{{with $.Role}}, and you are its {{.Name}}{{if .Instructions}}: 'iwork context' and this folder's CLAUDE.md / AGENTS.md give your role{{end}}{{end}}.{{end}}

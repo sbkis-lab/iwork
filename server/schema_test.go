@@ -516,6 +516,9 @@ func TestWriteSchemaFixture(t *testing.T) {
 	if err := s.SetRepoGroup(ctx, "stack", "api web"); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.SetRepo(ctx, "web", "The web app.", []RepoUse{{Uses: "api", What: "pagination"}}, "operator"); err != nil {
+		t.Fatal(err)
+	}
 	v := latestVersion(t)
 	db := fmt.Sprintf("testdata/db/v%d.db", v)
 	out := fmt.Sprintf("testdata/db/v%d-export", v)

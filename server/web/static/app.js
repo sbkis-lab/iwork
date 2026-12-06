@@ -1388,7 +1388,7 @@
   });
   document.addEventListener("htmx:afterRequest", function (e) {
     var d = e.detail;
-    if (!d.requestConfig || d.requestConfig.verb !== "post" || !d.elt.closest || !d.elt.closest(".cr")) return;
+    if (!d.requestConfig || d.requestConfig.verb !== "post" || !d.elt.closest || !d.elt.closest(".cr, table.repos")) return;
     if (d.successful) {
       if (d.elt.matches("form[data-reset]")) d.elt.querySelectorAll("[data-keep]").forEach(function (t) { delete typed[t.id]; });
       return;

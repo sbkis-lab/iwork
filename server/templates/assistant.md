@@ -112,6 +112,11 @@ Repos a task can use{{if .Repos}}: {{range $i, $r := .Repos}}{{if $i}}, {{end}}{
 {{- if .Groups}}
 Groups (`-r @name`):{{range .Groups}} @{{.Name}} ({{.Repos}});{{end}}
 {{- end}}
+{{- if .Map}}
+
+What they are, and who uses each. A change to one may need a look, or work, in
+those that use it:
+{{.Map}}{{end}}
 
 ## An error to investigate
 

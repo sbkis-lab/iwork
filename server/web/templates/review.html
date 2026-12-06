@@ -39,6 +39,9 @@
 {{if .Behaviour}}<section class="cr-sec"><h2>Behaviour</h2><div class="cr-panel"><table class="cr-t"><thead><tr><th>Today</th><th>After this change</th><th>Does a PR say so?</th></tr></thead><tbody>
 {{range .Behaviour}}<tr><td class="muted">{{rt .Before}}</td><td>{{rt .After}}{{with .View}}<details class="cr-show"><summary>Show the code</summary>{{template "crcode" .}}</details>{{end}}</td><td><span class="cr-chip {{if eq .Said "yes"}}t-good{{else}}t-warn{{end}}">{{.Said}}</span> {{with .Note}}<span class="muted">{{rt .}}</span> {{end}}{{template "crrefs" .Findings}}</td></tr>{{end}}</tbody></table></div></section>{{end}}
 
+{{if .Others}}<section class="cr-sec"><h2>Other repositories</h2><div class="cr-panel"><table class="cr-t"><thead><tr><th>Repository</th><th>Effect</th><th>What happens to it</th></tr></thead><tbody>
+{{range .Others}}<tr><td><code class="k-repo">{{.Repo}}</code></td><td>{{if eq .Effect "breaks"}}<span class="cr-chip t-bad">breaks</span>{{else if eq .Effect "works"}}<span class="cr-chip t-good">still works</span>{{else}}<span class="cr-chip t-plain">unaffected</span>{{end}}</td><td>{{rt .Text}} {{template "crrefs" .Findings}}{{with .View}}<details class="cr-show"><summary>Show the code</summary>{{template "crcode" .}}</details>{{end}}</td></tr>{{end}}</tbody></table></div></section>{{end}}
+
 <section class="cr-sec" id="findings"><h2>Findings <span class="count">{{len .Findings}}</span></h2>
 {{if .Findings}}<p class="muted">Foundation first. Tick what you want to raise. To add a comment of your own, click a line number in any changed code.</p>{{else if not $c.Busy}}<p class="muted">{{if eq $c.State "failed"}}None yet.{{else}}The agents found nothing to raise.{{end}}</p>{{end}}
 {{range .Findings}}{{template "crfinding" .}}{{end}}</section>

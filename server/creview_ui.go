@@ -54,9 +54,9 @@ func (s *Server) codeView(ctx context.Context, c CodeReview, ref *CodeRef, label
 		return nil
 	}
 	v := &codeView{PR: ref.PR, Path: ref.Path, Label: label, Old: ref.Old, ReviewID: c.ID}
-	p, ok := c.pr(ref.PR)
+	p, ok := c.source(ref.PR)
 	if !ok {
-		v.Err = "This pull request is not in the review."
+		v.Err = "This code is not in the review."
 		return v
 	}
 	v.Repo = p.Name()
@@ -134,7 +134,7 @@ func (s *Server) findingView(ctx context.Context, c CodeReview, f Finding) findi
 		v := evidenceView{Evidence: e}
 		if e.Gone && e.Code != nil {
 			v.View = &codeView{PR: e.Code.PR, Path: e.Code.Path, Label: e.Label, Err: "A push since then changed this code."}
-			if p, ok := c.pr(e.Code.PR); ok {
+			if p, ok := c.source(e.Code.PR); ok {
 				v.View.Repo = p.Name()
 			}
 		} else {
@@ -348,6 +348,14 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 	for _, x := range o.Behaviour {
 		behaviour = append(behaviour, behaviourView{x, s.codeView(ctx, c, x.Code, "")})
 	}
+	type otherView struct {
+		RepoEffect
+		View *codeView
+	}
+	var others []otherView
+	for _, x := range o.Others {
+		others = append(others, otherView{x, s.codeView(ctx, c, x.Code, "")})
+	}
 	type tableView struct {
 		TableChange
 		View *codeView
@@ -365,7 +373,7 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 			ready++
 		}
 	}
-	for k, v := range map[string]any{"PRs": prs, "Findings": findings, "Picked": picked, "Bar": bar, "Total": total, "Rest": rest, "Folded": folded, "O": o, "Claims": claims, "Behaviour": behaviour,
+	for k, v := range map[string]any{"PRs": prs, "Findings": findings, "Picked": picked, "Bar": bar, "Total": total, "Rest": rest, "Folded": folded, "O": o, "Claims": claims, "Behaviour": behaviour, "Others": others,
 		"Changed": changed, "Diagram": tableDiagram(o), "Moved": moved, "ReadyPRs": ready, "Chat": s.reviewChat(ctx, c)} {
 		d[k] = v
 	}
