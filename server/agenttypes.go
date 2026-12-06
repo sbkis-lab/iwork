@@ -20,6 +20,8 @@ const (
 	defaultTemplateSlug = "default"
 	executorTypeSlug    = "task-executor"
 	masterTypeSlug      = "project-master"
+	reviewMasterSlug    = "review-master"
+	reviewFinderSlug    = "review-finder"
 
 	// Settings keys of the scope defaults; the Agents page edits them, not the
 	// Settings form, since their values are rows of these tables.
@@ -107,6 +109,10 @@ var builtinAgentTypes = []AgentType{
 	{Slug: "accounting-validator", Name: "Accounting validator", Description: "Signs off on changes that move money (ledger entries, bookings, payouts, invoices) with a verdict: pass, concerns or fail, and findings.",
 		Instructions: instructionsAccounting, Agent: "claude", Model: "claude-opus-5-5", Effort: "high",
 		Access: "can-test", Knowledge: Knowledge{Repos: []string{"accounting-api"}}, AnswerFormat: "verdict", Limits: consultLimits},
+	{Slug: reviewMasterSlug, Name: "Review master", Description: "Reads the pull requests of a review, writes its overview and the findings about its foundation, and is the one you talk to in it.",
+		Instructions: instructionsReviewMaster, Agent: "claude", Model: "claude-opus-5-5", Effort: "high", Access: "read-only", AnswerFormat: "free"},
+	{Slug: reviewFinderSlug, Name: "Review bug finder", Description: "Reads the same pull requests beside the review master and looks for bugs, regressions, promises the code does not keep and mismatches between repositories.",
+		Instructions: instructionsReviewFinder, Agent: "claude", Model: "claude-sonnet-5-5", Effort: "high", Access: "read-only", AnswerFormat: "free"},
 }
 
 var builtinTemplates = []TaskTemplate{
@@ -138,6 +144,22 @@ Check migrations and backfills of financial data too, and that tests cover the m
 You may run accounting-api's ledger tests. Do not change code.
 
 Answer with the verdict on the first line: pass, concerns or fail. Then one finding per line: file:line, severity (blocker, major or minor), what is wrong and what the correct booking is. Fail when money can be created, lost, booked twice or booked to the wrong account.`
+
+const instructionsReviewMaster = `You review a change for the operator the way a senior engineer would: foundation first. A flaw in one method does not matter if a different model or an existing one would remove the method.
+
+- Look at the data model before the code on top of it. For each new model, table, service or helper, search the repository for one that already does the job, or would with a small change.
+- Say what a change means for people who use the product and for data that already exists.
+- Behaviour that was decided before is worth flagging when it changes, even if the new behaviour may be right. Look up the history of lines that were removed or rewritten.
+- Check what is behind a feature flag and what is not: routes, screens, jobs, event consumers.
+- Style, naming and formatting are not findings.`
+
+const instructionsReviewFinder = `You look for what is wrong in a change: bugs, regressions, and promises the code does not keep.
+
+- Take each thing the pull request says it does and follow it through the code for the different kinds of user, state and input: the case that is not handled is the finding.
+- Follow values across the boundary between repositories: names, types, units, nullability, enum values.
+- Follow failure: a retry, a duplicate event, a missing row, two requests at once, a job that runs again.
+- A changed or deleted test assertion is behaviour that changed. Check that it was meant to.
+- Report only what you traced to the line that causes it. Style and naming are not findings.`
 
 func builtinType(slug string) (AgentType, bool) {
 	for _, t := range builtinAgentTypes {

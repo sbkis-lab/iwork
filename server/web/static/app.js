@@ -8,6 +8,8 @@
   window.iworkPanel = true;
   var live = document.getElementById("live");
   var source;
+  // The text of code review drafts the server does not have yet, by box.
+  var unsaved = {};
 
   function here() {
     var m = document.getElementById("main");
@@ -36,6 +38,18 @@
         if (location.pathname === "/tools") htmx.trigger(document.body, "iwork:changed");
         return;
       }
+      // A code review is read line by line, so only its own news (and its PRs')
+      // redraws it; nobody else needs to hear an agent turn a page.
+      var reading = document.getElementById("cr");
+      if (ev.kind === "codereview-live") {
+        if (reading) htmx.trigger(document.body, "iwork:reviewlive");
+        return;
+      }
+      if (reading && ev.kind !== "codereview" && ev.kind !== "pr") {
+        htmx.trigger(document.body, "iwork:any");
+        return;
+      }
+      if (reading) htmx.trigger(document.body, "iwork:reviewlive");
       var h = here();
       var task = (h.here || "").indexOf("/t/") === 0 ? h.here.slice(3) : "";
       if ((!h.project || !ev.project || ev.project === h.project) && (!task || !ev.task || ev.task === task)) {
@@ -54,7 +68,10 @@
   // a hidden tab need not poll transcripts.
   document.addEventListener("htmx:beforeRequest", function (e) {
     var active = document.activeElement;
-    if (e.detail.elt.id === "main" && active && /INPUT|TEXTAREA|SELECT/.test(active.tagName) && active.value) {
+    var typing = active && /INPUT|TEXTAREA|SELECT/.test(active.tagName) && active.value && !(active.type === "checkbox" && active.matches(".cr input, .prsel"));
+    // A finding's comment comes filled in: only one being changed holds the page.
+    if (typing && active.matches(".cr-draft")) typing = active.id in unsaved;
+    if (e.detail.elt.id === "main" && (typing || (active && active.closest(".cr-inline")))) {
       e.preventDefault();
     }
     if (document.hidden && (e.detail.elt.classList.contains("tile-body") || e.detail.elt.id === "tools" || e.detail.elt.id === "side")) {
@@ -72,6 +89,14 @@
     Idiomorph.defaults.ignoreActiveValue = true;
     Idiomorph.defaults.callbacks.beforeAttributeUpdated = function (attr, el) {
       return !(attr === "open" && el.tagName === "DETAILS");
+    };
+    // A file's diff once fetched, and a comment being written on a line, are
+    // not in the page the server sends.
+    Idiomorph.defaults.callbacks.beforeNodeMorphed = function (el) {
+      return !(el.classList && el.classList.contains("cr-hunks") && el.dataset.loaded);
+    };
+    Idiomorph.defaults.callbacks.beforeNodeRemoved = function (el) {
+      return !(el.classList && el.classList.contains("cr-inline"));
     };
   }
 
@@ -1206,6 +1231,240 @@
       say(toast, "Copied. Paste it into the agent's session.", 5000);
     }).catch(function () {});
   });
+
+  // Code reviews. A draft is saved as it is typed; until the server has it, a
+  // refresh puts the typed text back. Boxes whose text goes nowhere until it is
+  // sent (data-keep) are kept the same way.
+  var saving = {};
+  var typed = {};
+  function saveDraft(t) {
+    var text = t.value;
+    clearTimeout(saving[t.id]);
+    var p = new URLSearchParams({ text: text });
+    if (t.dataset.pr) p.set("pr", t.dataset.pr);
+    post(t.dataset.save, p).then(function (res) {
+      if (res.ok) {
+        if (unsaved[t.id] === text) delete unsaved[t.id];
+      } else say(toast, "Your comment is not saved: " + (res.text || "try again."), 8000);
+    });
+  }
+  document.addEventListener("input", function (e) {
+    var t = e.target;
+    if (t.matches && t.matches("[data-keep]")) typed[t.id] = t.value;
+    if (!t.matches || !t.matches(".cr-draft")) return;
+    unsaved[t.id] = t.value;
+    clearTimeout(saving[t.id]);
+    saving[t.id] = setTimeout(function () { saveDraft(t); }, 500);
+  });
+  document.addEventListener("focusout", function (e) {
+    var t = e.target;
+    if (t.matches && t.matches(".cr-draft") && t.id in unsaved) saveDraft(t);
+    if (t.matches && t.matches(".cr input, .cr textarea, .cr select")) setTimeout(function () { htmx.trigger(document.body, "iwork:changed"); }, 900);
+  });
+  document.addEventListener("htmx:afterSettle", function () {
+    [unsaved, typed].forEach(function (kept) {
+      Object.keys(kept).forEach(function (id) {
+        var t = document.getElementById(id);
+        if (!t) delete kept[id];
+        else if (t.value !== kept[id]) t.value = kept[id];
+      });
+    });
+  });
+
+  function reviewGo(id) {
+    var t = document.getElementById(id);
+    if (!t) return false;
+    // At once: a refresh on the way would leave a smooth scroll short.
+    t.scrollIntoView({ block: "start" });
+    t.tabIndex = -1;
+    t.focus({ preventScroll: true });
+    t.classList.add("seen");
+    setTimeout(function () { t.classList.remove("seen"); }, 1600);
+    return true;
+  }
+  function lineForm(b) {
+    var row = b.closest(".ln");
+    var next = row.nextElementSibling;
+    if (next && next.classList.contains("cr-inline")) {
+      next.remove();
+      return;
+    }
+    var fig = b.closest("[data-path]");
+    var f = el("form", "cr-inline");
+    var t = el("textarea");
+    t.rows = 3;
+    t.setAttribute("aria-label", "Your comment on line " + b.dataset.line);
+    t.placeholder = "Your comment on " + fig.dataset.path + ":" + b.dataset.line;
+    var acts = el("div", "cr-acts");
+    var add = el("button", "mini", "Add to review");
+    var no = el("button", "mini quiet", "Cancel");
+    var err = el("span", "error");
+    no.type = "button";
+    no.addEventListener("click", function () { f.remove(); });
+    acts.append(add, no, err);
+    f.append(t, acts);
+    f.addEventListener("submit", function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!t.value.trim()) return;
+      add.disabled = true;
+      var p = new URLSearchParams({ pr: fig.dataset.pr, head: fig.dataset.head, path: fig.dataset.path, line: b.dataset.line, text: t.value });
+      if (b.dataset.old) {
+        p.set("old", "1");
+        p.set("path", fig.dataset.oldpath || fig.dataset.path);
+      }
+      post("/review/" + document.getElementById("cr").dataset.id + "/comment", p).then(function (res) {
+        add.disabled = false;
+        if (!res.ok) {
+          err.textContent = res.text || "That did not work.";
+          return;
+        }
+        f.remove();
+        say(toast, "Added to your review.", 4000);
+        htmx.trigger(document.body, "iwork:changed");
+      });
+    });
+    row.after(f);
+    t.focus();
+  }
+  document.addEventListener("click", function (e) {
+    if (!e.target.closest) return;
+    var g = e.target.closest("[data-go]");
+    if (g) {
+      e.preventDefault();
+      e.stopPropagation();
+      reviewGo(g.dataset.go);
+      return;
+    }
+    var n = e.target.closest(".cr-code [data-line]");
+    if (n) {
+      lineForm(n);
+      return;
+    }
+    var a = e.target.closest("[data-askabout]");
+    var box = document.getElementById("cr-askbox");
+    if (a && box) {
+      box.value = (box.value.trim() ? box.value.trim() + "\n" : "") + "About " + a.dataset.askabout + ": ";
+      typed[box.id] = box.value;
+      box.focus();
+    }
+  }, true);
+  // The conversation follows its newest line unless the reader scrolled up.
+  var chatEnd = true;
+  document.addEventListener("htmx:beforeSwap", function (e) {
+    var t = e.detail.target;
+    if (t && t.id === "cr-chat") chatEnd = t.scrollHeight - t.scrollTop - t.clientHeight < 40 || (e.detail.requestConfig || {}).verb === "post";
+  });
+  document.addEventListener("htmx:afterSwap", function (e) {
+    var t = e.detail.target;
+    if (t && t.id === "cr-chat" && chatEnd) t.scrollTop = t.scrollHeight;
+  });
+  // A changed file's diff is fetched the first time it is opened.
+  document.addEventListener("toggle", function (e) {
+    var d = e.target;
+    if (!d.matches || !d.matches("details.cr-file") || !d.open) return;
+    var box = d.querySelector(".cr-hunks");
+    if (box.dataset.loaded) return;
+    box.dataset.loaded = "1";
+    fetch(d.dataset.src, { credentials: "same-origin" }).then(function (r) {
+      if (!r.ok) throw new Error();
+      return r.text();
+    }).then(function (html) { box.innerHTML = html; }).catch(function () {
+      delete box.dataset.loaded;
+      box.textContent = "Could not load it. Close it and open it again.";
+    });
+  }, true);
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var f = e.detail.elt;
+    if (!f.matches || !f.matches(".cr-send")) return;
+    var left = Array.prototype.find.call(document.querySelectorAll(".cr-inline textarea, .cr-general textarea"), function (t) { return t.value.trim(); });
+    if (!left) return;
+    e.preventDefault();
+    say(toast, "You wrote a comment that is not in the review yet. Add it or clear it first.", 8000);
+    var d = left.closest("details");
+    if (d) d.open = true;
+    left.scrollIntoView({ block: "center" });
+    left.focus();
+  });
+  document.addEventListener("htmx:afterRequest", function (e) {
+    var d = e.detail;
+    if (!d.requestConfig || d.requestConfig.verb !== "post" || !d.elt.closest || !d.elt.closest(".cr")) return;
+    if (d.successful) {
+      if (d.elt.matches("form[data-reset]")) d.elt.querySelectorAll("[data-keep]").forEach(function (t) { delete typed[t.id]; });
+      return;
+    }
+    // A tick or a small button has no room for the reason.
+    if (d.elt.matches("input[type=checkbox]")) d.elt.checked = !d.elt.checked;
+    if (d.elt.matches("input, button")) say(toast, d.xhr.status ? d.xhr.responseText.trim() || "That did not work." : "Could not reach the server.", 8000);
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.target.id !== "cr-askbox" || e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    if (e.target.value.trim()) e.target.form.requestSubmit();
+  });
+  document.addEventListener("iwork:go", function (e) { go(e.detail.url); });
+
+  // Ticking pull requests on their page offers one review of them all.
+  var prPicks = {};
+  var prBar = null;
+  function showPRBar() {
+    var refs = Object.keys(prPicks);
+    if (!refs.length) {
+      if (prBar) prBar.remove();
+      prBar = null;
+      return;
+    }
+    if (!prBar) {
+      prBar = el("div", "selbar");
+      prBar.setAttribute("role", "region");
+      prBar.setAttribute("aria-label", "Pull requests to review");
+      prBar.append(el("span", "n"), el("button", "mini", ""), el("button", "mini quiet", "clear"), el("span", "msg"));
+      prBar.children[1].addEventListener("click", function () {
+        var btn = prBar.children[1];
+        btn.disabled = true;
+        fetch("/review", { method: "POST", credentials: "same-origin", headers: { "X-Iwork-Fetch": "1" }, body: new URLSearchParams({ pr: Object.keys(prPicks).join(" ") }) }).then(function (r) {
+          var to = r.headers.get("HX-Trigger");
+          return r.text().then(function (text) {
+            btn.disabled = false;
+            if (!r.ok) {
+              if (prBar) prBar.children[3].textContent = text.trim() || "That did not work.";
+              return;
+            }
+            prPicks = {};
+            showPRBar();
+            go(JSON.parse(to)["iwork:go"].url);
+          });
+        }).catch(function () {
+          btn.disabled = false;
+          if (prBar) prBar.children[3].textContent = "Could not reach the server.";
+        });
+      });
+      prBar.children[2].addEventListener("click", function () {
+        prPicks = {};
+        syncPRs();
+      });
+      document.body.appendChild(prBar);
+    }
+    prBar.children[0].textContent = refs.length + " selected";
+    prBar.children[1].textContent = refs.length === 1 ? "Review it" : "Review these " + refs.length + " together";
+  }
+  function syncPRs() {
+    var present = {};
+    document.querySelectorAll("input.prsel").forEach(function (b) {
+      present[b.value] = true;
+      b.checked = !!prPicks[b.value];
+    });
+    Object.keys(prPicks).forEach(function (k) { if (!present[k]) delete prPicks[k]; });
+    showPRBar();
+  }
+  document.addEventListener("change", function (e) {
+    var b = e.target;
+    if (!b.matches || !b.matches("input.prsel")) return;
+    if (b.checked) prPicks[b.value] = true;
+    else delete prPicks[b.value];
+    syncPRs();
+  });
+  document.addEventListener("htmx:afterSettle", syncPRs);
 
   // The sidebar: which projects are open is kept per browser. The page's own
   // project opens by itself unless it was closed on this page.

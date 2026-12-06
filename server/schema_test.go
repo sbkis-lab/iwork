@@ -324,11 +324,32 @@ func TestUpgradeFromEverySchemaVersion(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			withoutSeeds(t, s, v)
 			got, wantRows := withoutReaderFloor(dumpTables(t, s.db, dumpColumns(string(want)))), withoutReaderFloor(string(want))
 			if got != wantRows {
 				t.Errorf("rows a v%d database held changed in the upgrade:\n%s", v, firstDiff(wantRows, got))
 			}
 		})
+	}
+}
+
+// seeded are the rows a migration adds to a table older than itself: new
+// built-in agent types. They are not data an older database held.
+var seeded = map[int][]string{22: {reviewMasterSlug, reviewFinderSlug}}
+
+func withoutSeeds(t *testing.T, s *Store, from int) {
+	t.Helper()
+	for v, slugs := range seeded {
+		for _, slug := range slugs {
+			if from >= v {
+				continue
+			}
+			if res, err := s.db.Exec("DELETE FROM agent_types WHERE slug = ? AND builtin = 1", slug); err != nil {
+				t.Fatal(err)
+			} else if n, _ := res.RowsAffected(); n != 1 {
+				t.Errorf("the upgrade from v%d did not add the agent type %s", from, slug)
+			}
+		}
 	}
 }
 

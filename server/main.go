@@ -282,7 +282,7 @@ func cmdServe(args []string) error {
 	handler := NewServer(store, ServeConfig{
 		Token: *token, TasksDir: expandHome(*tasksDir), ProjectsDir: expandHome(*projectsDir),
 		ClaudeDir: expandHome(*claudeDir), CodexDir: expandHome(*codexDir), ContextWindows: *contextWindows, IworkBin: *iworkBin, AllowSpawn: *allowSpawn, MinClientAPI: *minClient,
-		Assistant: assistantCfg, Classifier: classifierCfg,
+		Assistant: assistantCfg, Classifier: classifierCfg, ReviewDir: filepath.Join(expandHome(*stateDir), "code-reviews"),
 	})
 	// Requests do not inherit ctx, so a signal lets in-flight writes finish.
 	// Open event streams would hold Shutdown until its timeout; they end as it starts.
@@ -290,6 +290,7 @@ func cmdServe(args []string) error {
 	srv.RegisterOnShutdown(handler.EndStreams)
 	go handler.catchUpTurns(handler.streams)
 	go handler.reviewLoop(handler.streams)
+	go handler.codeReviewLoop(handler.streams)
 	go handler.watchTranscripts(handler.streams)
 
 	done := make(chan struct{})
@@ -308,6 +309,7 @@ func cmdServe(args []string) error {
 	// the assistant's turns have been stopped and recorded.
 	<-done
 	handler.assistant.Shutdown(8 * time.Second)
+	handler.endReviews(5 * time.Second)
 	select {
 	case err := <-fatal:
 		return err

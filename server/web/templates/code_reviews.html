@@ -1,0 +1,8 @@
+{{define "content"}}
+<div class="page-head"><div class="title-line"><h1>Code reviews</h1><span class="muted small">pull requests you read with iwork, others' or your own</span></div></div>
+<section class="panel"><div class="head"><h2>Open <span class="count">{{len .Open}}</span></h2></div>
+{{if .Open}}{{template "crrows" .Open}}{{else}}<p class="quiet-line">None. Start one with Review on the <a href="/prs">Pull requests</a> page, or tick several there to review them together.</p>{{end}}</section>
+{{if .Past}}<section class="panel"><div class="head"><h2>Done <span class="count">{{len .Past}}</span></h2></div>{{template "crrows" .Past}}</section>{{end}}
+<p class="muted small">Reviewing PRs you are asked to review by itself is {{if .Set.Auto}}on{{else}}off{{end}}. <a href="/settings">Change it in Settings</a>; the agents that read are on the <a href="/agents">Agents</a> page.</p>
+{{end}}
+{{define "crrows"}}<ul class="cr-rows">{{range .}}<li><a href="/review/{{.ID}}">{{.Title}}</a><span class="cr-state s-{{.State}}">{{.StateLabel}}</span><span class="muted">{{range $i, $p := .PRs}}{{if $i}}, {{end}}{{$p.Short}}{{end}}</span><time title="{{.UpdatedAt}}">{{ago .UpdatedAt}}</time></li>{{end}}</ul>{{end}}

@@ -3,6 +3,7 @@
   <div class="title-line"><h1>Pull requests</h1><span class="muted small">{{.Open}} open · {{if .All}}every one opened, whenever{{else}}listed: opened or active in {{.Window}}{{end}}{{with .Sync}}{{if .On}}{{with .LastSuccess}} · synced {{ago .}}{{end}}{{else}} · sync off{{with .Reason}}: {{.}}{{end}}{{end}}{{end}}</span>{{if .All}}<a class="minibtn" href="{{.WindowURL}}">only {{.Window}}</a>{{else if .Older}}<a class="minibtn" href="{{.AllURL}}">show {{.Older}} older needing you</a>{{end}}<a class="minibtn" href="/settings" title="Change the window">window</a></div>
 </div>
 
+{{with .CodeReviews}}{{if .Groups}}<div class="cr-offers">{{range .Groups}}<form method="post" action="/review" hx-post="/review" hx-swap="none"><input type="hidden" name="pr" value="{{.Refs}}"><span class="cr-chip t-area">looks like one feature</span><span>{{range $i, $p := .PRs}}{{if $i}}, {{end}}{{repoShort $p.Repo}}#{{$p.Number}}{{end}} <span class="muted">({{.Why}}, by {{(index .PRs 0).Author}})</span></span><button class="mini">Review these {{len .PRs}} together</button></form>{{end}}</div>{{end}}{{end}}
 <div class="prtop"><div class="main-col">
 <section class="prsec" id="reviews">
   <div class="head"><h2>Waiting for your review <span class="count">{{len .Reviews.Rows}}</span></h2><span class="muted small">{{if .Account}}open, not drafts, asking {{.Account}}; latest activity first{{else}}the PR sync has not learned your GitHub account yet{{end}}</span></div>

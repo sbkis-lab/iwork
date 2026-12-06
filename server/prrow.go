@@ -66,6 +66,11 @@ type prRow struct {
 	Open     string
 	baseKey  string
 	pairKeys []string
+	// CanReview is whether the row offers a code review; ReviewID is the open
+	// one the PR is in.
+	CanReview                bool
+	ReviewID                 int64
+	ReviewState, ReviewLabel string
 }
 
 func (r prRow) key() string { return strings.ToLower(r.Ref().String()) }
@@ -108,12 +113,14 @@ type prRowCtx struct {
 	// account is this machine's gh login: "you" in the rows, and the PRs it
 	// wrote are the ones the panel acts on.
 	account string
+	// reviews are the open code reviews each PR is in.
+	reviews map[string]CodeReview
 }
 
 func (s *Server) newRowCtx(ctx context.Context, open []PullRequest) *prRowCtx {
 	tasks := s.store.prTasks(ctx)
 	return &prRowCtx{rels: prRelations(open, tasks), tasks: tasks, repos: s.store.PRRepos(ctx), bots: s.store.PRSettings(ctx).botSet(),
-		account: s.store.GHAccount(ctx)}
+		account: s.store.GHAccount(ctx), reviews: s.reviewsOnPRs(ctx).In}
 }
 
 func (c *prRowCtx) row(p PullRequest, view string) prRow {
@@ -132,6 +139,12 @@ func (c *prRowCtx) row(p PullRequest, view string) prRow {
 		for _, q := range rel.Pairs {
 			r.Pairs = append(r.Pairs, prRel{Label: repoName(q.Repo) + "#" + strconv.Itoa(q.Number), URL: prURL(q)})
 			r.pairKeys = append(r.pairKeys, strings.ToLower(q.Ref().String()))
+		}
+	}
+	if p.State == "open" && (view == "page" || view == "open" || view == "opengrp" || view == "review" || view == "attn" || view == "task") {
+		r.CanReview = true
+		if c, ok := c.reviews[key]; ok {
+			r.ReviewID, r.ReviewState, r.ReviewLabel = c.ID, c.State, c.StateLabel()
 		}
 	}
 	if p.State == "open" {

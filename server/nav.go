@@ -224,12 +224,13 @@ type board struct {
 	NoMaster []masterless
 	// Reviews wait for the review of Account, the GitHub login this
 	// machine's gh runs as.
-	Reviews   []prAttention
-	Account   string
-	Queue     []Todo
-	OpenTodos int
-	AgentDocs int
-	Triages   int
+	Reviews      []prAttention
+	Account      string
+	Queue        []Todo
+	OpenTodos    int
+	AgentDocs    int
+	Triages      int
+	ReviewsReady int
 }
 
 func (s *Server) board(ctx context.Context) (*board, error) {
@@ -268,6 +269,7 @@ func (s *Server) board(ctx context.Context) (*board, error) {
 	b.OpenTodos = st.OpenTodoCount(ctx)
 	b.AgentDocs = st.AgentDocCount(ctx)
 	b.Triages = st.ActiveReviews(ctx)
+	b.ReviewsReady = st.readyReviews(ctx)
 
 	needs := map[string]int{}
 	for _, ts := range [][]Todo{b.Decide, b.Ready} {
@@ -472,8 +474,10 @@ type navView struct {
 	Todos     int
 	AgentDocs int
 	Triages   int
-	Spawn     bool
-	Memories  bool
+	// ReviewsReady are the code reviews waiting for the operator.
+	ReviewsReady int
+	Spawn        bool
+	Memories     bool
 	// The query the sidebar refreshes itself with.
 	Refresh string
 }
@@ -496,7 +500,7 @@ func shown(us []unit, n int) int {
 // nav is the sidebar for a page: projectID and taskID are the page's, marked
 // current and opened.
 func (b *board) nav(path, projectID, taskID string) navView {
-	v := navView{Path: path, NowCount: b.NeedsYou(), Queue: len(b.Queue), PRs: b.PRCount(), PRTip: b.prCountTip(), Todos: b.OpenTodos, AgentDocs: b.AgentDocs, Triages: b.Triages}
+	v := navView{Path: path, NowCount: b.NeedsYou(), Queue: len(b.Queue), PRs: b.PRCount(), PRTip: b.prCountTip(), Todos: b.OpenTodos, AgentDocs: b.AgentDocs, Triages: b.Triages, ReviewsReady: b.ReviewsReady}
 	for _, p := range b.Projects {
 		p.Current = p.ID == projectID
 		p.Here = p.Current && taskID == ""
@@ -978,12 +982,22 @@ func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 		reviews.Older = attentionRows(b.ReviewsOlder)
 	}
 	merged := s.recentlyMerged(ctx, rc, b.Set, all)
+	lately, _ := windowSplit(newestFirst(mine, opened), b.Set.WindowDays, lastMoved)
 	s.render(w, r, "prs", pageData{"Title": "Pull requests", "Reviews": reviews, "Yours": s.yourOpenPRs(ctx, b, mine, grouped, all),
 		"Reviewed": reviewedList, "Account": b.Account, "Merged": merged.List, "MergedOlder": merged.Older,
 		"Mine": merged.Mine, "Approved": prList{Key: "approved", Rows: s.attended(b, newestFirst(approved, lastMoved))},
 		"Queued": prList{Key: "queued", Rows: s.attended(b, newestFirst(queued, lastMoved))}, "Open": len(b.Open), "All": all, "Older": b.PROlder(), "Window": b.Set.WindowLabel(), "Sync": s.store.PRSyncStatus(),
-		"GroupExplicit": explicit, "Grouped": grouped, "NoneURL": prsPageURL(all, false), "ProjectURL": prsPageURL(all, true),
+		"CodeReviews": s.reviewsOnPRs(ctx, waitingPRs(b), lately), "GroupExplicit": explicit, "Grouped": grouped, "NoneURL": prsPageURL(all, false), "ProjectURL": prsPageURL(all, true),
 		"AllURL": prsPageURL(true, grouped), "WindowURL": prsPageURL(false, grouped), "board": b})
+}
+
+// waitingPRs are the PRs waiting for the operator's review.
+func waitingPRs(b *board) []PullRequest {
+	var out []PullRequest
+	for _, a := range b.Reviews {
+		out = append(out, a.PullRequest)
+	}
+	return out
 }
 
 // attentionRows are the rows of PRs waiting for a review, the one that moved

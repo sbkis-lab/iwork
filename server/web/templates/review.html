@@ -1,0 +1,101 @@
+{{define "content"}}{{$c := .Review}}{{$id := $c.ID}}
+<div class="cr" id="cr" data-id="{{$id}}">
+<div class="cr-main">
+<header class="cr-top">
+  <p class="crumbs"><a href="/prs">Pull requests</a> / <a href="/review">Code reviews</a></p>
+  <div class="cr-title"><h1>{{.Title}}</h1><span class="cr-state s-{{$c.State}}">{{$c.StateLabel}}</span>
+    <span class="grow"></span>
+    {{if $c.Busy}}<form method="post" action="/review/{{$id}}/stop" hx-post="/review/{{$id}}/stop" hx-swap="none"><button class="mini quiet">Stop</button></form>{{end}}
+    {{if eq $c.State "failed"}}<form method="post" action="/review/{{$id}}/retry" hx-post="/review/{{$id}}/retry" hx-swap="none"><button class="mini">Continue</button></form>{{end}}
+    {{if eq $c.State "closed"}}<form method="post" action="/review/{{$id}}/reopen" hx-post="/review/{{$id}}/reopen" hx-swap="none"><button class="mini quiet">Open again</button></form>{{else}}<form method="post" action="/review/{{$id}}/close" hx-post="/review/{{$id}}/close" hx-swap="none"><button class="mini quiet" title="Ends it here; its findings stay readable">Close review</button></form>{{end}}</div>
+  <ul class="cr-prs">{{range .PRs}}<li><a href="{{.URL}}" target="_blank" rel="noopener noreferrer" title="{{.ReviewPR.Title}}">{{.Short}}</a>{{if or .Adds .Dels}} <span class="add">+{{.Adds}}</span> <span class="del">−{{.Dels}}</span>{{end}}{{if .Own}} <span class="cr-chip t-plain">yours</span>{{else}}{{with .Author}} <span class="muted">{{.}}</span>{{end}}{{end}}{{if eq .Checks "failure"}} <span class="cr-chip t-bad">checks fail</span>{{end}}{{if eq .State "merged"}} <span class="cr-chip t-plain">merged</span>{{end}}</li>{{end}}</ul>
+  {{if .Moved}}{{if or (eq $c.State "ready") (eq $c.State "submitted")}}<div class="cr-note"><span>New commits since this was read: {{range $i, $p := .PRs}}{{if $p.Moved}}{{$p.Short}} ({{short7 $p.HeadOID}} to {{short7 $p.Now}}) {{end}}{{end}}</span><form method="post" action="/review/{{$id}}/update" hx-post="/review/{{$id}}/update" hx-swap="none"><button class="mini">Update the review</button></form></div>{{end}}{{end}}
+  {{with $c.Note}}<div class="cr-note{{if eq $c.State "failed"}} bad{{end}}"><span>{{.}}</span></div>{{end}}
+</header>
+
+{{with .O}}{{if .Summary}}<section class="cr-sec"><p class="cr-sum">{{rt .Summary}}</p>
+<div class="cr-answers">{{template "cranswer" (list2 "New or changed?" .New)}}{{template "cranswer" (list2 "Is the foundation right?" .Foundation)}}{{template "cranswer" (list2 "Behind a flag?" .Flag)}}{{template "cranswer" (list2 "Does it do what it says?" .Intent)}}</div></section>
+{{else if $c.Busy}}<section class="cr-sec"><p class="cr-wait">The overview appears here once the master has read the change. Findings show up as they are found.</p></section>{{end}}{{end}}
+
+{{if .Sizing}}<p class="cr-wait">Sorting the changed files…</p>{{end}}
+{{if .Bar}}<section class="cr-size" aria-label="What the change is made of"><div class="cr-bar">{{range .Bar}}<i class="b-{{.Class}}" style="flex-grow:{{.Lines}}"></i>{{end}}</div><ul>{{range .Bar}}<li><i class="b-{{.Class}}"></i>{{.Lines}} {{.Label}}</li>{{end}}</ul></section>{{end}}
+
+{{if or .Claims .O.Unsaid}}<section class="cr-sec"><h2>What the PRs say, and what the code does</h2><div class="cr-panel">
+{{if .Claims}}<table class="cr-t"><thead><tr><th class="w40">The PR says</th><th>Holds?</th><th>What the code does</th></tr></thead><tbody>
+{{range .Claims}}<tr><td>{{if .Inferred}}{{rt .Text}}<small>inferred from the code in {{.PR}}</small>{{else}}“{{qt .Text}}”<small>{{.PR}}</small>{{end}}</td><td>{{if eq .Holds "yes"}}<span class="cr-chip t-good">yes</span>{{else if eq .Holds "some"}}<span class="cr-chip t-warn">in some cases</span>{{else}}<span class="cr-chip t-bad">no</span>{{end}}</td><td>{{rt .Actual}} {{template "crrefs" .Findings}}{{with .View}}<details class="cr-show"><summary>Show the code</summary>{{template "crcode" .}}</details>{{end}}</td></tr>{{end}}</tbody></table>{{end}}
+{{with .O.Unsaid}}<div class="cr-unsaid"><h3>Done, but not mentioned in any PR</h3><ul>{{range .}}<li>{{rt .Text}} {{template "crrefs" .Findings}}</li>{{end}}</ul></div>{{end}}
+</div></section>{{end}}
+
+{{if .Diagram}}<section class="cr-sec"><h2>Data model</h2><div class="cr-panel">{{with .Diagram}}<div class="cr-scroll"><svg class="cr-er" viewBox="0 0 {{.W}} {{.H}}" width="{{.W}}" height="{{.H}}" role="img" aria-label="The tables this change touches and how they relate">
+{{range .Lines}}<path class="l-{{.Class}}" d="{{.Path}}"/>{{end}}
+{{range $b := .Boxes}}<rect class="b-{{.Status}}" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}" rx="5"/><text class="nm" x="{{.X}}" y="{{.Y}}" dx="12" dy="22">{{.Name}}</text>{{range .Rows}}<text class="c-{{.Class}}{{if eq $b.Status "new"}} c-new{{end}}" x="{{$b.X}}" y="{{.Y}}" dx="12">{{.Text}}</text>{{end}}{{end}}</svg></div>
+<ul class="cr-legend"><li><i class="k-new"></i>new</li><li><i class="k-chg"></i>changed</li><li><i class="k-del"></i>removed</li><li><i class="k-old"></i>already exists</li>{{with .Overlap}}<li><i class="k-dash"></i>{{.}}</li>{{end}}</ul>{{end}}</div>
+{{range .Changed}}<div class="cr-panel"><h3>{{if eq .Status "removed"}}Removed table: {{else}}Changes to an existing table: {{end}}{{.Name}}</h3><div class="cr-scroll"><table class="cr-t"><thead><tr><th>Column</th><th>Change</th><th>Rows that already exist</th><th>Found in</th></tr></thead><tbody>
+{{range .Columns}}{{if ne .Change "same"}}<tr><td><code class="k-{{.Change}}">{{if eq .Change "added"}}+ {{else if eq .Change "removed"}}− {{else}}~ {{end}}{{.Name}}</code></td><td>{{title .Change}}{{with .Detail}}. {{rt .}}{{end}}</td><td>{{rt .Existing}}</td><td>{{rt .UsedBy}} {{template "crrefs" .Findings}}</td></tr>{{end}}{{end}}</tbody></table></div>{{with .View}}{{template "crcode" .}}{{end}}</div>{{end}}</section>{{end}}
+
+{{if .O.Flow}}<section class="cr-sec"><h2>How it works</h2><ol class="cr-flow">{{range .O.Flow}}<li>{{template "crstep" .}}</li>{{end}}</ol>
+{{with .O.AlsoRuns}}<h3>Also runs</h3><ul class="cr-flow also">{{range .}}<li>{{template "crstep" .}}</li>{{end}}</ul>{{end}}</section>{{end}}
+
+{{if .Behaviour}}<section class="cr-sec"><h2>Behaviour</h2><div class="cr-panel"><table class="cr-t"><thead><tr><th>Today</th><th>After this change</th><th>Does a PR say so?</th></tr></thead><tbody>
+{{range .Behaviour}}<tr><td class="muted">{{rt .Before}}</td><td>{{rt .After}}{{with .View}}<details class="cr-show"><summary>Show the code</summary>{{template "crcode" .}}</details>{{end}}</td><td><span class="cr-chip {{if eq .Said "yes"}}t-good{{else}}t-warn{{end}}">{{.Said}}</span> {{with .Note}}<span class="muted">{{rt .}}</span> {{end}}{{template "crrefs" .Findings}}</td></tr>{{end}}</tbody></table></div></section>{{end}}
+
+<section class="cr-sec" id="findings"><h2>Findings <span class="count">{{len .Findings}}</span></h2>
+{{if .Findings}}<p class="muted">Foundation first. Tick what you want to raise. To add a comment of your own, click a line number in any changed code.</p>{{else if not $c.Busy}}<p class="muted">{{if eq $c.State "failed"}}None yet.{{else}}The agents found nothing to raise.{{end}}</p>{{end}}
+{{range .Findings}}{{template "crfinding" .}}{{end}}</section>
+
+{{if or .Rest .Folded}}<section class="cr-sec"><h2>All the code</h2><div class="cr-panel cr-files">
+{{range .Rest}}{{template "crfilerow" (file $id .)}}{{end}}
+{{with .Folded}}<details class="cr-folded" id="cr-folded"><summary>{{len .}} more: tests, docs, generated and moved files</summary>{{range .}}{{template "crfilerow" (file $id .)}}{{end}}</details>{{end}}</div></section>{{end}}
+
+{{if or (eq $c.State "ready") (eq $c.State "submitted")}}<section class="cr-sec" id="submit"><h2>Your review</h2><div class="cr-panel">
+{{range .PRs}}{{$p := .}}<div class="cr-out" id="out-{{.Number}}-{{.Name}}"><h3>{{.Short}} <span class="cr-chip {{if eq .Verdict "approve"}}t-good{{else if eq .Verdict "changes"}}t-bad{{else}}t-plain{{end}}">{{.VerdictLabel}}</span>{{if eq .PostState "posted"}} <span class="cr-chip t-good">sent</span>{{with .PostURL}} <a href="{{.}}" target="_blank" rel="noopener noreferrer">see it on GitHub</a>{{end}}{{end}}</h3>
+  {{with .PostNote}}<div class="cr-note bad"><span>{{.}}</span></div>{{end}}
+  {{if eq .PostState "posted"}}{{with .Summary}}<p>{{.}}</p>{{end}}{{else if ne .Verdict "skip"}}<textarea class="cr-draft" id="sum-{{.Number}}-{{.Name}}" name="s{{.Ref}}" rows="2" aria-label="Summary for {{.Short}}" placeholder="Opening words for {{.Short}} (optional)" data-save="/review/{{$id}}/summary" data-pr="{{.Ref}}">{{.Summary}}</textarea>
+  <ul>{{range .Picks}}<li><a class="cr-ref" href="#{{.Ref}}" data-go="{{.Ref}}">{{.Ref}}</a>{{if eq .Source "operator"}} <span class="cr-chip t-good">yours</span>{{end}} {{.Title}} <span class="where">{{if .Path}}{{.Path}}:{{.Line}}{{else}}in the summary{{end}}</span></li>{{else}}<li class="muted">No comments ticked.</li>{{end}}</ul>{{end}}</div>{{end}}
+{{if eq $c.State "ready"}}<details class="cr-general" id="cr-general"><summary>Add a comment that isn't about a line</summary><form method="post" action="/review/{{$id}}/comment" hx-post="/review/{{$id}}/comment" hx-swap="none" data-reset><select name="pr" id="cr-genpr" data-keep aria-label="Pull request">{{range .PRs}}{{if ne .PostState "posted"}}<option value="{{.Ref}}">{{.Short}}</option>{{end}}{{end}}</select><textarea name="text" id="cr-gentext" data-keep rows="2" required aria-label="Your comment"></textarea><button class="mini">Add</button></form></details>
+<form method="post" action="/review/{{$id}}/submit" hx-post="/review/{{$id}}/submit" hx-swap="none" hx-include=".cr-draft" class="cr-send"><button{{if not .ReadyPRs}} disabled{{end}}>{{if eq .ReadyPRs 1}}Submit 1 review{{else}}Submit {{.ReadyPRs}} reviews{{end}}</button><span class="muted">{{if .ReadyPRs}}Others' PRs get one GitHub review each, from your account.{{else}}Choose a verdict first.{{end}}</span></form>{{end}}</div></section>{{end}}
+</div>
+
+<aside class="cr-side" aria-label="Findings, verdict and the review master">
+<section class="cr-box cr-list"><div class="head"><h2>Findings</h2><span class="muted small">{{.Picked}} ticked</span></div>
+{{range .Findings}}<div class="cr-item{{if eq .State "dismissed"}} no{{end}}"><input type="checkbox" id="pick2-{{.ID}}" name="pick" value="1" aria-label="Raise {{.Ref}}"{{if .Picked}} checked{{end}}{{if not .Editable}} disabled{{end}} hx-post="/review/{{$id}}/finding/{{.ID}}/pick" hx-swap="none" hx-trigger="change"><div><a href="#{{.Ref}}" data-go="{{.Ref}}"><b>{{.Ref}}</b> {{.Title}}</a><div class="cr-tags">{{template "crtags" .}}</div></div></div>{{else}}<p class="quiet-line">None yet.</p>{{end}}</section>
+{{if or (eq $c.State "ready") (eq $c.State "submitted")}}<section class="cr-box cr-verdicts"><div class="head"><h2>Verdict</h2>{{if eq $c.State "ready"}}<form method="post" action="/review/{{$id}}/approve" hx-post="/review/{{$id}}/approve" hx-swap="none"><button class="cr-link" title="Sets every verdict to Approve; nothing is sent until you submit">Approve all</button></form>{{end}}</div>
+{{range .PRs}}{{$p := .}}<div class="cr-v"><span title="{{.Short}}">{{.Short}}</span>{{if eq .PostState "posted"}}<span class="cr-chip t-good">sent: {{.VerdictLabel}}</span>{{else}}<form class="cr-seg" method="post" action="/review/{{$id}}/verdict" hx-post="/review/{{$id}}/verdict" hx-swap="none"><input type="hidden" name="pr" value="{{.Ref}}">{{range .Verdicts}}<button name="verdict" value="{{.Key}}" class="v-{{.Key}}" aria-pressed="{{.On}}">{{.Label}}</button>{{end}}</form>{{end}}</div>{{end}}
+{{if eq $c.State "ready"}}<button type="button" class="cr-wide" data-go="submit">Review and submit</button>{{end}}</section>{{end}}
+<section class="cr-box cr-master"><div class="head"><h2>Review master</h2>{{if $c.Cost}}<span class="muted small" title="All agent turns of this review, at API list prices">{{printf "$%.2f" $c.Cost}}</span>{{end}}</div>
+<div id="cr-chat" class="cr-chat" role="log" hx-get="/review/{{$id}}/live" hx-trigger="iwork:reviewlive from:body throttle:1s" hx-swap="morph:innerHTML" hx-target="this" hx-select="unset">{{template "crchat" .Chat}}</div>
+{{if ne $c.State "closed"}}<form class="cr-ask" method="post" action="/review/{{$id}}/ask" hx-post="/review/{{$id}}/ask" hx-target="#cr-chat" hx-swap="morph:innerHTML" hx-select="unset" data-reset><textarea name="text" id="cr-askbox" data-keep rows="2" required aria-label="Message the review master" placeholder="{{if $c.Busy}}Ask now; answered after the first read{{else}}Ask about this change{{end}}"></textarea><button class="mini">Send</button></form>{{end}}</section>
+</aside></div>
+{{end}}
+
+{{define "cranswer"}}{{with .B}}<div><span>{{$.A}}</span><b class="t-{{.Tone}}">{{.Label}}</b><p>{{rt .Text}}</p></div>{{end}}{{end}}
+
+{{define "crrefs"}}{{range .}}<a class="cr-ref" href="#{{.}}" data-go="{{.}}">{{.}}</a> {{end}}{{end}}
+
+{{define "crstep"}}<span class="rp">{{.PR}}</span><b>{{.Title}}</b>{{with .Detail}}<span class="dt">{{rt .}}</span>{{end}}<span class="cr-tags"><span class="cr-chip t-{{if eq .Status "removed"}}bad{{else if eq .Status "existing"}}plain{{else if eq .Status "new"}}good{{else}}warn{{end}}">{{.Status}}</span>{{if eq .Gate "flag"}}<span class="cr-chip t-good">behind a flag</span>{{else if eq .Gate "none"}}{{if ne .Status "existing"}}<span class="cr-chip t-bad">no flag</span>{{end}}{{else if eq .Gate "upstream"}}<span class="cr-chip t-plain">runs when called</span>{{end}}{{template "crrefs" .Findings}}</span>{{end}}
+
+{{define "crtags"}}{{if eq .Source "operator"}}<span class="cr-chip t-good">yours</span>{{else}}<span class="cr-chip {{if eq .Severity "blocking"}}t-bad{{else if eq .Severity "should_fix"}}t-warn{{else}}t-plain{{end}}">{{.SeverityLabel}}</span><span class="cr-chip t-area">{{.Area}}</span>{{range .Tags}}<span class="cr-chip t-plain">{{.}}</span>{{end}}{{end}}{{end}}
+
+{{define "crfinding"}}<article class="cr-f{{if .Picked}} on{{end}}{{if eq .State "dismissed"}} no{{end}}" id="{{.Ref}}">
+<header><span class="rf">{{.Ref}}</span><h3>{{.Title}}</h3>{{if .Sent}}<span class="cr-chip t-good">sent</span>{{else if eq .State "dismissed"}}<button type="button" class="mini quiet" hx-post="/review/{{.ReviewID}}/finding/{{.ID}}/reopen" hx-swap="none">Bring back</button>{{else}}<label class="cr-pick"><input type="checkbox" id="pick-{{.ID}}" name="pick" value="1"{{if .Picked}} checked{{end}}{{if not .Editable}} disabled{{end}} hx-post="/review/{{.ReviewID}}/finding/{{.ID}}/pick" hx-swap="none" hx-trigger="change">{{if .Own}}Send to the agent{{else}}Add to review{{end}}</label>{{end}}</header>
+{{if ne .State "dismissed"}}<div class="cr-tags">{{template "crtags" .}}<span class="where">{{.Where}}</span></div>
+{{with .Stale}}<div class="cr-note"><span>{{.}}</span></div>{{end}}
+{{if .Why}}<div class="cr-why"><p>{{rt .Why}}</p>{{with .IfMerged}}<p><b>If merged:</b> {{rt .}}</p>{{end}}</div>{{end}}
+{{with .Relation}}<p class="cr-rel">{{rt .}}</p>{{end}}
+{{range .Show}}{{if .Pair}}<div class="cr-pair">{{template "crevidence" .}}{{template "crevidence" .Pair}}</div>{{else}}{{template "crevidence" .}}{{end}}{{end}}
+<div class="cr-say"><label for="c{{.ID}}">Your comment on {{.Where}}</label>{{if .Editable}}<textarea class="cr-draft" id="c{{.ID}}" name="c{{.ID}}" rows="3" data-save="/review/{{.ReviewID}}/finding/{{.ID}}/comment">{{.Comment}}</textarea>
+<div class="cr-acts"><button type="button" class="mini quiet" data-askabout="{{.Ref}}">Ask the master</button>{{if eq .Source "operator"}}<button type="button" class="mini quiet" hx-post="/review/{{.ReviewID}}/finding/{{.ID}}/remove" hx-swap="none">Remove</button>{{else}}<button type="button" class="mini quiet" hx-post="/review/{{.ReviewID}}/finding/{{.ID}}/dismiss" hx-swap="none">Not relevant</button>{{end}}</div>{{else}}<p class="cr-sent">{{.Comment}}</p>{{end}}</div>{{end}}
+</article>{{end}}
+
+{{define "crevidence"}}{{if .View}}{{template "crcode" .View}}{{else if .Options}}<div class="cr-opts">{{range .Options}}<div{{if .Better}} class="better"{{end}}><h4>{{.Title}}</h4><ul>{{range .Points}}<li>{{rt .}}</li>{{end}}</ul></div>{{end}}</div>{{else if eq .Kind "output"}}<div class="cr-quote out"><span class="src">{{.Label}}{{with .Source}} · {{.}}{{end}}</span><pre>{{.Text}}</pre></div>{{else}}<blockquote class="cr-quote"><span class="src">{{with .Label}}{{.}} · {{end}}{{.Source}}{{if not .Checked}} · iwork could not check this quote{{end}}</span>{{qt .Text}}</blockquote>{{end}}{{end}}
+
+{{define "crcode"}}<figure class="cr-code"{{if .Commentable}} data-pr="{{.PR}}" data-path="{{.Path}}" data-head="{{.Head}}"{{with .OldPath}} data-oldpath="{{.}}"{{end}}{{end}}><figcaption><span class="fp">{{.Repo}} · {{.Path}}</span>{{with .Chip}} <span class="cr-chip t-{{if eq . "new file"}}good{{else if eq . "deleted"}}bad{{else}}plain{{end}}">{{.}}</span>{{end}}{{with .Label}} <span class="lb">{{.}}</span>{{end}}</figcaption>{{if .Err}}<p class="quiet-line">{{.Err}}</p>{{else}}{{template "crlines" .}}{{end}}</figure>{{end}}
+
+{{define "crlines"}}{{$v := .}}<div class="cr-lines">{{range .Lines}}<div class="ln{{with .Kind}} {{.}}{{end}}{{if .Key}} key{{end}}">{{if and $v.Commentable .Kind}}<button type="button" class="no" data-line="{{.Num}}"{{if eq .Kind "del"}} data-old="1"{{end}} aria-label="Comment on {{if eq .Kind "del"}}removed{{else}}added{{end}} line {{.Num}}">{{.Num}}</button>{{else}}<span class="no">{{.Num}}</span>{{end}}<span class="sg">{{.Sign}}</span><span class="tx">{{.HTML}}</span></div>{{end}}</div>{{end}}
+
+{{define "crfilerow"}}<details class="cr-file" id="{{.DomID}}" data-src="{{.URL}}"><summary><span class="fp">{{.F.PR}} · {{.F.Path}}</span>{{with .F.Note}}<span class="muted">{{.}}</span>{{end}}{{with .F.Finding}}<a class="cr-ref" href="#{{.}}" data-go="{{.}}">{{.}}</a>{{end}}<span class="n">{{.F.Lines}} lines</span></summary><div class="cr-hunks" id="{{.DomID}}-h"><p class="quiet-line">Loading…</p></div></details>{{end}}
+
+{{define "crfile"}}{{with .Err}}<p class="quiet-line">{{.}}</p>{{end}}{{range .Hunks}}<figure class="cr-code"{{if .Commentable}} data-pr="{{.PR}}" data-path="{{.Path}}" data-head="{{.Head}}"{{with .OldPath}} data-oldpath="{{.}}"{{end}}{{end}}>{{template "crlines" .}}</figure>{{end}}{{if .More}}<p class="quiet-line">{{.More}} more parts of this file are too long to show here. <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">See it on GitHub</a></p>{{end}}{{end}}
+
+{{define "crchat"}}<div class="cr-msgs">{{range .Notes}}<div class="cr-m m-{{.Role}}">{{if eq .Role "master"}}{{rmd .Text}}{{else}}{{.Text}}{{end}}{{if eq .State "waiting"}}<small>waiting for the master</small>{{end}}</div>{{else}}{{if not .Working}}<p class="quiet-line">Ask anything about the change. The master can look things up, change findings, and submit when you tell it to.</p>{{end}}{{end}}</div>
+{{if .Steps}}<ul class="cr-doing">{{range .Steps}}<li class="{{.State}}"><b>{{.Who}}</b> <span>{{.Doing}}</span></li>{{end}}</ul>{{end}}{{end}}

@@ -43,7 +43,7 @@ chain down as you build it: 'iwork decided "B stacks on A; its PR targets A"'.
 iwork tells each task's agent what happens to its PRs: review comments (triaged
 first), failing checks, conflicts and drops from the merge queue, as a message
 after its turn. Do not brief agents to monitor their PRs or run watchers, and
-run none yourself; the panel's PR reviews page shows every hand-off, and one
+run none yourself; the panel's PR feedback page shows every hand-off, and one
 held because a task has no live session waits there.
 
 {{end}}Reaching a task's agent is your own tooling, not iwork's: pair ListAgents

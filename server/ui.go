@@ -32,7 +32,7 @@ var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 var pages = map[string]*template.Template{}
 
 func init() {
-	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs", "settings", "search_log", "agents", "agent_type", "task_template", "reviews", "archived", "cleanup"} {
+	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs", "settings", "search_log", "agents", "agent_type", "task_template", "reviews", "archived", "cleanup", "review", "code_reviews"} {
 		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/nav.html", "web/templates/assistant.html", "web/templates/"+page+".html"))
 	}
 }
@@ -47,15 +47,28 @@ var severalMachines atomic.Bool
 var assetVersion = cmp.Or(buildID, strconv.FormatInt(time.Now().Unix(), 36))
 
 var templateFuncs = template.FuncMap{
-	"asset":      func() string { return assetVersion },
-	"ago":        ago,
-	"dur":        dur,
-	"multi":      severalMachines.Load,
-	"repos":      func(rs []TaskRepo) string { return strings.Join(repoNames(rs), ", ") },
-	"branch":     shownBranch,
-	"md":         renderMarkdown,
-	"foldCalls":  foldCalls,
-	"short7":     shortOID,
+	"asset":     func() string { return assetVersion },
+	"ago":       ago,
+	"dur":       dur,
+	"multi":     severalMachines.Load,
+	"repos":     func(rs []TaskRepo) string { return strings.Join(repoNames(rs), ", ") },
+	"branch":    shownBranch,
+	"md":        renderMarkdown,
+	"foldCalls": foldCalls,
+	"short7":    shortOID,
+	"rt":        reviewText,
+	"qt":        quoteText,
+	"list2": func(a string, b *Answer) struct {
+		A string
+		B *Answer
+	} {
+		return struct {
+			A string
+			B *Answer
+		}{a, b}
+	},
+	"file":       func(id int64, f restFile) fileRow { return fileRow{id, f} },
+	"rmd":        reviewMD,
 	"modelLabel": modelLabel,
 	"openCalls":  openCalls,
 	"short":      shortID,
@@ -616,6 +629,7 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("GET /api/switch", s.apiSwitch)
 	m.HandleFunc("GET /search/log", s.uiSearchLog)
 	s.reviewRoutes(m)
+	s.codeReviewRoutes(m)
 	s.masterRoutes(m)
 	s.archiveRoutes(m)
 	m.HandleFunc("POST /assistant", s.uiAssistantSend)

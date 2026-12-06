@@ -22,7 +22,7 @@ func (s *Server) uiReviews(w http.ResponseWriter, r *http.Request) {
 	}
 	watched, _ := s.store.watchedPRs(r.Context())
 	set := s.store.ReviewSettings(r.Context())
-	s.render(w, r, "reviews", pageData{"Title": "PR reviews", "Reviews": rs, "Groups": groupReviews(rs), "Watched": len(watched), "Set": set,
+	s.render(w, r, "reviews", pageData{"Title": "PR feedback", "Reviews": rs, "Groups": groupReviews(rs), "Watched": len(watched), "Set": set,
 		"Sync": s.store.PRSyncStatus(), "Type": s.triageType(r.Context(), set.AgentType), "Live": true, "Poll": "15s"})
 }
 

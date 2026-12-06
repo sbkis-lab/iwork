@@ -165,6 +165,7 @@ func (s *Server) mcpMessage(r *http.Request, raw json.RawMessage) *rpcResponse {
 		return &rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: v}
 	}
 	info := map[string]any{"name": "iwork", "version": version}
+	tools, instructions := s.mcpToolset(r)
 	switch req.Method {
 	case "initialize":
 		agreed := mcpLegacy[0]
@@ -172,24 +173,24 @@ func (s *Server) mcpMessage(r *http.Request, raw json.RawMessage) *rpcResponse {
 			agreed = params.Protocol
 		}
 		return result(map[string]any{"protocolVersion": agreed, "capabilities": map[string]any{"tools": map[string]any{"listChanged": false}},
-			"serverInfo": info, "instructions": mcpInstructions})
+			"serverInfo": info, "instructions": instructions})
 	case "server/discover":
 		return result(map[string]any{"supportedVersions": mcpVersions, "capabilities": map[string]any{"tools": map[string]any{}},
-			"_meta": map[string]any{mcpServerInfo: info}, "instructions": mcpInstructions})
+			"_meta": map[string]any{mcpServerInfo: info}, "instructions": instructions})
 	case "ping":
 		return result(map[string]any{})
 	case "tools/list":
-		list := make([]map[string]any, 0, len(mcpTools))
-		for _, t := range mcpTools {
+		list := make([]map[string]any, 0, len(tools))
+		for _, t := range tools {
 			list = append(list, map[string]any{"name": t.Name, "description": t.Description, "inputSchema": t.InputSchema})
 		}
 		return result(map[string]any{"tools": list})
 	case "tools/call":
-		i := slices.IndexFunc(mcpTools, func(t mcpTool) bool { return t.Name == params.Name })
+		i := slices.IndexFunc(tools, func(t mcpTool) bool { return t.Name == params.Name })
 		if i < 0 {
 			return rpcFail(req.ID, rpcInvalidParams, "unknown tool "+params.Name, nil)
 		}
-		text, err := mcpTools[i].call(s, r, params.Arguments)
+		text, err := tools[i].call(s, r, params.Arguments)
 		isError := err != nil
 		if isError {
 			_, text = failText(err, "the task or project you named")

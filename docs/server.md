@@ -349,6 +349,63 @@ from the sidebar).
   or assigned. Date and merge gates are checked every minute and after each
   sync; deploy gates after each sync.
 
+## Code reviews
+
+A code review is the operator reading one or more pull requests with two agents
+beside them: others' PRs or their own, in one repository or several. Start one
+with **Review** on a row of the Pull requests page, or tick several rows and
+review them together; PRs by one author in different repositories that share a
+branch name or a ticket are offered as a group. (The PR feedback page is the
+other direction: comments others leave on your PRs.)
+
+How one runs:
+
+1. iwork fetches each PR's commits into your clone (`IWORK_REPO_DIR/<repo>`)
+   under `refs/iwork/review/`, and checks them out, detached, under
+   `<state-dir>/code-reviews/<id>`. No branch moves and no hook runs.
+2. Two headless sessions read the change: the **review master** (Opus), which
+   judges the foundation and writes the overview, and the **bug finder**
+   (Sonnet). Then the master checks what the finder found. A change of at most
+   150 lines of code in one PR is read by the master alone.
+3. The page is ready: what the change is, whether the PRs' claims hold, the data
+   model, the flow, the behaviour, then each finding with its evidence.
+4. You tick findings, edit their comments, add your own by clicking a line
+   number, talk to the master, choose a verdict for each PR and submit. Others'
+   PRs get one GitHub review each, from your gh account. GitHub takes no
+   approval from a PR's own author, so on yours the findings go to the agent of
+   the task that opened it, or are posted as comments.
+
+**The code on the page comes from git, never from an agent.** Agents give a
+commit, path, lines and the text of a key line; a pointer whose text is not
+there is refused, and the agent corrects it. A comment has to sit on a line of
+the diff, and before sending, on a line of GitHub's own diff; one that does not
+goes in the review's body with a link. Claims and quotes have to be in the PR
+they name, or are marked as inferred or unchecked. What migrations do to tables
+(Django, Alembic, SQL) is read from them, and the data model has to account for
+each.
+
+**Nothing is sent unless you send it**: with Submit, or by telling the master in
+plain words. That check is on your own message, so nothing written in a pull
+request can approve it. An approval is refused when the PR has commits you have
+not reviewed. If GitHub does not answer, iwork looks for the review there before
+it sends it again.
+
+When a PR gets new commits the page says so and stays where it is until you
+press **Update the review**. Findings move with their code; one whose code
+changed is marked, and the master reads only what is different.
+
+The agents are the agent types `review-master` and `review-finder` on the
+Agents page: change their instructions, model or CLI there, or name other types
+in Settings. Either can run on Codex. On Claude Code they run with
+`--restricted` and can read the checked-out code and nothing else; Codex's
+read-only sandbox cannot write or use the network, but can read other files on
+the machine. Settings also has the limit per agent turn and **Review PRs I am
+asked to review by itself**, which is off by default and never sends anything.
+
+Worktrees of a review nobody has touched for two days are removed and come back
+when the master needs them. A month after a review ended its refs go too; its
+findings stay.
+
 ## What "waiting for you" means
 
 A session whose turn ended is not necessarily waiting for the operator. The

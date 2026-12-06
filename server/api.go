@@ -36,6 +36,12 @@ type ServeConfig struct {
 	AllowSpawn bool
 	Assistant  AssistantConfig
 	Classifier ClassifierConfig
+	// ReviewDir is where code reviews check out what their agents read; empty
+	// turns code reviews off. ReviewRemote and ReviewRetry are for tests: where
+	// a repository is fetched from, and the wait before a failed read is retried.
+	ReviewDir    string
+	ReviewRemote func(repo string) string
+	ReviewRetry  time.Duration
 }
 
 type Server struct {
@@ -51,6 +57,14 @@ type Server struct {
 	// reviewMu guards triaging, the reviews this server is triaging now.
 	reviewMu sync.Mutex
 	triaging map[int64]bool
+	// creviewMu guards the code reviews at work here: the turns whose agents
+	// may write, what each is doing, and the diffs read for them.
+	creviewMu    sync.Mutex
+	creviewTurns map[string]*reviewTurn
+	creviewLive  map[int64]*liveReview
+	creviewTrees map[string]*treeSlot
+	creviewRepos map[string]string
+	creviewWG    sync.WaitGroup
 	// tmux types the operator's answers into agents' panes; answerMu keeps one
 	// send or one delivery of queued answers at a time.
 	tmux     tmuxRunner

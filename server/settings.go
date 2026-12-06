@@ -31,16 +31,20 @@ type SettingDef struct {
 }
 
 const (
-	settingPRWindow      = "pr_window_days"
-	settingPRStaleReview = "pr_stale_review_days"
-	settingBotLogins     = "bot_logins"
-	settingClassifyTurns = "classify_turns"
-	settingClassifyModel = "classify_model"
-	settingReviewWatch   = "pr_review_watch"
-	settingReviewType    = "pr_review_type"
-	settingReviewIgnore  = "pr_review_ignore"
-	settingCleanupPRDays = "cleanup_pr_days"
-	settingCleanupDays   = "cleanup_days"
+	settingPRWindow         = "pr_window_days"
+	settingPRStaleReview    = "pr_stale_review_days"
+	settingBotLogins        = "bot_logins"
+	settingClassifyTurns    = "classify_turns"
+	settingClassifyModel    = "classify_model"
+	settingReviewWatch      = "pr_review_watch"
+	settingReviewType       = "pr_review_type"
+	settingReviewIgnore     = "pr_review_ignore"
+	settingCleanupPRDays    = "cleanup_pr_days"
+	settingCodeReviewAuto   = "code_review_auto"
+	settingCodeReviewMaster = "code_review_master"
+	settingCodeReviewFinder = "code_review_finder"
+	settingCodeReviewCap    = "code_review_cap"
+	settingCleanupDays      = "cleanup_days"
 
 	defaultClassifierModel = "claude-haiku-5-5"
 )
@@ -59,9 +63,17 @@ var settingDefs = []SettingDef{
 	{Key: settingClassifyModel, Label: "Model that classifies them", Kind: "text", Default: defaultClassifierModel,
 		Help: "The Claude model id the classification runs on."},
 	{Key: settingReviewWatch, Label: "Triage new PR comments for the task's agent", Kind: "bool", Default: "on",
-		Help: "This machine watches the open pull requests of its active tasks: every minute while one has news, every five otherwise. New comments are collected until they stop for 90 seconds, then an agent triages them in the task's worktree (fix, decline, or a question for you) and its findings are handed to the task's agent after its current turn. The PR reviews page shows each one as it goes."},
+		Help: "This machine watches the open pull requests of its active tasks: every minute while one has news, every five otherwise. New comments are collected until they stop for 90 seconds, then an agent triages them in the task's worktree (fix, decline, or a question for you) and its findings are handed to the task's agent after its current turn. The PR feedback page shows each one as it goes."},
 	{Key: settingReviewType, Label: "Agent type that triages them", Kind: "text", Default: "pr-comment-analyzer",
 		Help: "The slug of an agent type on the Agents page: its instructions guide the triage, with its model and effort (Sonnet 5.5 at high effort when it sets none). It always runs on Claude Code, read-only."},
+	{Key: settingCodeReviewAuto, Label: "Review PRs I am asked to review by itself", Kind: "bool", Default: "off",
+		Help: "When someone asks you to review a pull request, iwork starts a review of it, together with the others that look like the same feature, and has it ready when you open it. It never posts anything. Only requests made after you turn this on count."},
+	{Key: settingCodeReviewMaster, Label: "Agent type that leads a review", Kind: "text", Default: reviewMasterSlug,
+		Help: "The slug of an agent type on the Agents page. It reads the change, writes the overview and is the one you talk to. A review keeps the type it started with."},
+	{Key: settingCodeReviewFinder, Label: "Agent type that looks for bugs beside it", Kind: "text", Default: reviewFinderSlug,
+		Help: "The slug of an agent type on the Agents page. A small change in one repository is read by the leading agent alone."},
+	{Key: settingCodeReviewCap, Label: "Stop a review's agent after", Unit: "dollars", Default: "10", Min: 0, Max: 500, ZeroMeans: "no limit",
+		Help: "At API list prices, for each agent turn. It is a brake for a run that goes wrong, not a target: a review usually costs a few dollars."},
 	{Key: settingCleanupPRDays, Label: "Offer to archive a task whose PRs are all merged or closed after", Unit: "days", Default: "3", Min: 1, Max: 365,
 		Help: "The Clean up page lists such a task once nothing has happened in it for this long, no agent is working or waiting on you, and it has no open question."},
 	{Key: settingCleanupDays, Label: "Offer to archive a task with no PR after", Unit: "days", Default: "2", Min: 1, Max: 365,
