@@ -975,6 +975,8 @@ b.t-good { color: var(--work); } b.t-warn { color: var(--wait); } b.t-bad { colo
 .cr-t td { vertical-align: top; padding: 8px 12px 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .cr-t td:last-child, .cr-t th:last-child { padding-right: 0; }
 .cr-t .w40 { width: 38%; }
+.cr-t code[class^="k-"] { white-space: nowrap; }
+.cr-t .ty { overflow-wrap: normal; min-width: 110px; }
 .cr-t small { display: block; }
 .cr-scroll { overflow-x: auto; }
 .cr-show summary { font-size: 12.5px; color: var(--accent); cursor: pointer; margin-top: 4px; }
