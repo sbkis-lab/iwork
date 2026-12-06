@@ -157,6 +157,9 @@ func (s *Store) StartSession(ctx context.Context, n NewSession) error {
 // starts a new session in it) is the same master carrying on; a claude the
 // master runs in its pane is another process, and is refused like any other.
 func (s *Store) RegisterSession(ctx context.Context, n NewSession) (role, note string, err error) {
+	if n.Role == "master" || n.Role == "project" {
+		n.Role = s.keptRole(ctx, n)
+	}
 	// A master made from the panel never had IWORK_MASTER_OF, so after a /clear
 	// its process starts a session that claims nothing: it is the same master
 	// carrying on all the same.
@@ -180,6 +183,40 @@ func (s *Store) RegisterSession(ctx context.Context, n NewSession) (role, note s
 		}
 	}
 	return n.Role, note, s.StartSession(ctx, n)
+}
+
+// keptRole is the role a session in a project's workspace registers for. Its
+// environment says how its process was started, which is not always what it is
+// now: the panel makes and retires masters, and some run from before
+// IWORK_MASTER_OF. Claude Code registers a session again each time it compacts,
+// so one still running keeps its role, and the last session to be the master
+// is the master again when its conversation is resumed.
+func (s *Store) keptRole(ctx context.Context, n NewSession) string {
+	var x Session
+	var pid sql.NullInt64
+	var pane, ended sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT role, server_id, pid, pane, ended_at FROM sessions
+		WHERE id = ? AND project_id = ? AND task_id IS NULL`, n.ID, n.ProjectID).Scan(&x.Role, &x.ServerID, &pid, &pane, &ended)
+	if err != nil {
+		return n.Role
+	}
+	x.PID, x.Pane = int(pid.Int64), pane.String
+	if !ended.Valid && sameAgent(x, n, s.Self) {
+		return x.Role
+	}
+	if x.Role != "master" {
+		return n.Role
+	}
+	if !ended.Valid {
+		return "master"
+	}
+	var later int
+	err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE project_id = ? AND role = 'master' AND task_id IS NULL AND id <> ?
+		AND (ended_at IS NULL OR ended_at > ?)`, n.ProjectID, n.ID, ended.String).Scan(&later)
+	if err != nil || later > 0 {
+		return n.Role
+	}
+	return "master"
 }
 
 // sameAgent is whether a registration comes from the process the session x

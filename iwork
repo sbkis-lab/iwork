@@ -7964,10 +7964,16 @@ hook_session_start() {
       return 0
     fi
     # The server answers with the role it registered: a project that already
-    # has a live master turns a second one into a plain project session.
-    if [[ "$HOOK_ROLE" == "master" && "$(field "$SERVER_BODY" 2)" == "project" ]]; then
-      HOOK_ROLE="project"
-      note="$(field "$SERVER_BODY" 3)"
+    # has a live master turns a second one into a plain project session, and a
+    # master made in the panel has no IWORK_MASTER_OF to claim the role with.
+    if [[ "$HOOK_ROLE" == "master" || "$HOOK_ROLE" == "project" ]]; then
+      case "$(field "$SERVER_BODY" 2)" in
+        master) HOOK_ROLE="master" ;;
+        project)
+          HOOK_ROLE="project"
+          note="$(field "$SERVER_BODY" 3)"
+          ;;
+      esac
     fi
   fi
   # iworkd hands the assistant its instructions with every turn.

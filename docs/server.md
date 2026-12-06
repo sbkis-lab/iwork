@@ -166,7 +166,10 @@ from the sidebar).
   while another live master of the project exists registers a plain session
   instead, and the hook tells it so, unless it comes from the master's own
   process (a `/clear`; the same pane where no pid is known), which carries on as
-  the master. A claude the master runs in its own pane is another process. `iwork master` focuses
+  the master. A claude the master runs in its own pane is another process. Claude
+  Code registers a session again whenever it compacts: one still running keeps
+  the role it has, whatever it was started as, and the last session to be the
+  master is the master again when its conversation is resumed. `iwork master` focuses
   the live master, or says where it runs, instead of starting a second;
   `iwork master --take-over` retires it (`POST
   /api/projects/<ref>/master/retire`: it keeps running as a plain session) and

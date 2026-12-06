@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestASessionMadeMasterFromThePanelIsToldAndKeepsTheRole(t *testing.T) {
@@ -45,6 +46,22 @@ func TestASessionMadeMasterFromThePanelIsToldAndKeepsTheRole(t *testing.T) {
 		t.Fatalf("it is told, with the master's brief: %+v", ms)
 	}
 
+	// Compacting registers the same session again, which claims nothing.
+	register := func(id, role string, pid int) string {
+		t.Helper()
+		got, _, err := r.store.RegisterSession(ctx, NewSession{ID: id, Agent: "claude", Role: role, ProjectID: p.ID, PID: pid})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := register("plain", "project", os.Getppid()); got != "master" {
+		t.Fatalf("a master that compacts is still the master: %q", got)
+	}
+	if got := register("old", "master", os.Getpid()); got != "project" {
+		t.Fatalf("the one it replaced is not: %q", got)
+	}
+
 	// A /clear starts a new session in the same process, which claims nothing.
 	if err := r.store.EndSession(ctx, "plain", "clear"); err != nil {
 		t.Fatal(err)
@@ -63,5 +80,52 @@ func TestASessionMadeMasterFromThePanelIsToldAndKeepsTheRole(t *testing.T) {
 	}
 	if _, ok := r.store.LiveMaster(ctx, p.ID, ""); ok {
 		t.Fatal("retired, the project has no master")
+	}
+	if got := register("old", "master", os.Getpid()); got != "project" {
+		t.Fatalf("a retired master that compacts stays retired, whatever it was started as: %q", got)
+	}
+}
+
+func TestAResumedMasterIsTheMasterAgainUnlessAnotherFollowedIt(t *testing.T) {
+	r := newAnswerRig(t)
+	ctx := context.Background()
+	p, err := r.store.CreateProject(ctx, "billing", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	r.store.now = func() time.Time { return now }
+	register := func(id, role string, pid int) string {
+		t.Helper()
+		got, _, err := r.store.RegisterSession(ctx, NewSession{ID: id, Agent: "claude", Role: role, ProjectID: p.ID, PID: pid})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	end := func(id string) {
+		t.Helper()
+		if err := r.store.EndSession(ctx, id, "other"); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Hour)
+	}
+	register("first", "master", os.Getpid())
+	end("first")
+	if got := register("first", "project", os.Getppid()); got != "master" {
+		t.Fatalf("resumed by hand, in a new process: %q", got)
+	}
+	end("first")
+	register("second", "master", os.Getpid())
+	if got := register("first", "project", os.Getppid()); got != "project" {
+		t.Fatalf("resumed while another is the master: %q", got)
+	}
+	end("first")
+	end("second")
+	if got := register("first", "project", os.Getppid()); got != "project" {
+		t.Fatalf("resumed after another was the master: %q", got)
+	}
+	if got := register("second", "project", os.Getpid()); got != "master" {
+		t.Fatalf("the last one to be the master: %q", got)
 	}
 }

@@ -3220,6 +3220,19 @@ test_hook_registers_a_master_only_with_the_marker() {
   assert_contains "and a task is told it by session too" "session master-1" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
 }
 
+# Claude Code fires SessionStart again after a compaction, and a master made in
+# the panel, or running from before the marker, has none in its environment.
+test_a_master_without_the_marker_stays_the_master_when_it_compacts() {
+  iw project new myproj >/dev/null 2>&1
+  local out
+
+  WANT_SESSION_ID=master-1 WANT_PANE=%11 WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}' >/dev/null
+  out="$(WANT_SESSION_ID=master-1 WANT_PANE=%11 hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart","source":"compact"}')"
+  assert_contains "it is given the master's brief again" "you are the master session for project 'myproj'" "$out"
+  assert_no_grep_str "and not told it is not the master" "is not the project's master" "$out"
+  assert_contains "and is listed as the master" "(master)" "$(iw project agents myproj 2>&1)"
+}
+
 test_a_second_master_is_refused() {
   iw project new myproj >/dev/null 2>&1
   local out
