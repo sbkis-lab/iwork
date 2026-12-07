@@ -686,7 +686,8 @@ a.nextw:hover { text-decoration: none; filter: brightness(1.05); }
 @keyframes as-pulse { 50% { opacity: .25; } }
 @keyframes turn { to { transform: rotate(1turn); } }
 button[aria-busy=true] { cursor: progress; opacity: .75; }
-.doing-band { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; border-color: var(--accent); }
+.doing-band progress { flex: 1; min-width: 80px; max-width: 260px; accent-color: var(--accent); }
+.doing-band { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; border-color: var(--accent); }
 .spin { width: .8em; height: .8em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: turn .8s linear infinite; }
 button[aria-busy=true]::before { content: ""; display: inline-block; width: .7em; height: .7em; margin-right: .5em; vertical-align: -.05em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: turn .8s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .as-doing::before { animation: none; } }

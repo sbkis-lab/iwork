@@ -74,6 +74,7 @@ type Server struct {
 	draft  repoDraft
 	looks  repoLocks
 	jobs   jobs
+	sweep  sweep
 	// tmux types the operator's answers into agents' panes; answerMu keeps one
 	// send or one delivery of queued answers at a time.
 	tmux     tmuxRunner

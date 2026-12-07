@@ -117,9 +117,16 @@ func (s *Server) StartMaster(ctx context.Context, project string) (string, error
 // runIwork runs the CLI detached, so a new window never moves anyone's tmux
 // client, and records the call among the server's tools.
 func (s *Server) runIwork(ctx context.Context, op string, args []string) (string, error) {
+	return s.runIworkFor(ctx, iworkLimit, op, args)
+}
+
+// iworkLimit is how long iwork gets for one task.
+const iworkLimit = 3 * time.Minute
+
+func (s *Server) runIworkFor(ctx context.Context, limit time.Duration, op string, args []string) (string, error) {
 	// Not the request's context: closing the tab must not kill iwork halfway
 	// through creating worktrees.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.config.IworkBin, args...)
 	cmd.Env = append(os.Environ(), "IWORK_ASSUME_YES=1")

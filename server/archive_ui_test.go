@@ -14,7 +14,7 @@ func TestCleanUpOffersWhatLooksFinishedAndArchivesTheTicked(t *testing.T) {
 	dir := t.TempDir()
 	record := filepath.Join(dir, "args")
 	stub := filepath.Join(dir, "iwork")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" >> "+record+"\necho done\n"), 0o755); err != nil {
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" >> "+record+"\nwhile [ ! -f "+dir+"/go ]; do sleep 0.05; done\necho Warning: could not remove it\necho done\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	s, c := newTestServer(t, ServeConfig{AllowSpawn: true, IworkBin: stub})
@@ -51,14 +51,38 @@ func TestCleanUpOffersWhatLooksFinishedAndArchivesTheTicked(t *testing.T) {
 	if code, _ := c.do("POST", "/cleanup", url.Values{"task": {merged.ID, noPR.ID}}, nil); code != 200 && code != 303 {
 		t.Fatalf("archive ticked: %d", code)
 	}
-	args, _ := os.ReadFile(record)
-	if got := strings.TrimSpace(string(args)); got != "archive\nmerged-one\nno-pr" {
-		t.Fatalf("one iwork archive for the ticked: %q", got)
+	has := func(want string) {
+		t.Helper()
+		for range 400 {
+			if _, page = c.do("GET", "/cleanup", nil, nil); strings.Contains(page, want) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("the page never said %q", want)
 	}
-
+	has("Archiving 1 of 2: <strong>merged-one</strong>")
+	if strings.Contains(page, "Archive ticked") {
+		t.Error("nothing more is ticked meanwhile")
+	}
+	if code, body := c.do("POST", "/cleanup", url.Values{"task": {noPR.ID}}, map[string]string{"X-Iwork-Fetch": "1"}); code != 409 {
+		t.Errorf("a second press: %d %s", code, body)
+	}
 	if err := s.ArchiveTask(ctx, merged.ID, "", "", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	has("Archived 1 of 2 tasks")
+	if !strings.Contains(page, "no-pr: could not remove it") || !strings.Contains(page, "<strong>no-pr</strong>") {
+		t.Error("one that is still there is named, and offered again")
+	}
+	args, _ := os.ReadFile(record)
+	if got := strings.TrimSpace(string(args)); got != "archive\nmerged-one\narchive\nno-pr" {
+		t.Fatalf("each gets its own iwork archive, so its own time: %q", got)
+	}
+
 	_, page = c.do("GET", "/archived", nil, nil)
 	if !strings.Contains(page, "<strong>merged-one</strong>") || !strings.Contains(page, "Restore") {
 		t.Fatal("the Archived page lists it, with Restore")

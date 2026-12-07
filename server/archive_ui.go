@@ -3,10 +3,13 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -173,7 +176,9 @@ func (s *Server) uiArchiveProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer end()
-	out, err := s.runIwork(r.Context(), "archive project "+p.Name, []string{"archive", "-p", p.Name})
+	// One command archives them all, so it gets the time each would.
+	tasks, _ := s.store.Tasks(r.Context(), TaskFilter{ProjectID: p.ID, Status: "active"})
+	out, err := s.runIworkFor(r.Context(), time.Duration(len(tasks)+1)*iworkLimit, "archive project "+p.Name, []string{"archive", "-p", p.Name})
 	if err != nil {
 		refuse(w, r, http.StatusBadGateway, "Archiving failed: "+lastLine(out), "/p/"+p.ID)
 		return
@@ -308,37 +313,114 @@ func (s *Server) uiCleanup(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, "clean up")
 		return
 	}
-	s.render(w, r, "cleanup", pageData{"Title": "Clean up", "Rows": rows, "Set": s.store.CleanupSettings(r.Context()), "Off": !s.spawnOn(), "Live": false})
+	sweep := s.sweeping()
+	s.render(w, r, "cleanup", pageData{"Title": "Clean up", "Rows": rows, "Set": s.store.CleanupSettings(r.Context()), "Off": !s.spawnOn(), "Sweep": sweep, "Live": sweep.Running, "Here": "/cleanup"})
 }
 
-// uiCleanupArchive archives the ticked tasks, one 'iwork archive' for all.
+// sweep is the Clean up page's archiving: the ticked tasks one after another, in
+// the background, since many take minutes. One that fails does not stop the rest.
+type sweep struct {
+	mu sync.Mutex
+	sweepState
+}
+
+type sweepState struct {
+	Running           bool
+	Total, Done, Kept int
+	Now, EndedAt      string
+	Failed            []string
+}
+
+func (st sweepState) At() int       { return min(st.Done+1, st.Total) }
+func (st sweepState) Archived() int { return st.Done - len(st.Failed) }
+
+func (s *Server) sweeping() sweepState {
+	s.sweep.mu.Lock()
+	defer s.sweep.mu.Unlock()
+	st := s.sweep.sweepState
+	st.Failed = slices.Clone(st.Failed)
+	return st
+}
+
 func (s *Server) uiCleanupArchive(w http.ResponseWriter, r *http.Request) {
 	if !s.operatorOnly(w, r) {
 		return
 	}
 	_ = r.ParseForm()
-	var names []string
+	var tasks []Task
 	for _, ref := range r.Form["task"] {
 		t, err := s.store.ResolveTask(r.Context(), ref)
 		if err != nil || t.Status != "active" || s.archivableHere(t) != "" {
 			continue
 		}
-		names = append(names, t.Name)
+		tasks = append(tasks, t)
 	}
-	if len(names) == 0 {
+	if len(tasks) == 0 {
 		refuse(w, r, http.StatusBadRequest, "Tick the tasks to archive first.", "/cleanup")
 		return
 	}
-	out, err := s.runIwork(r.Context(), fmt.Sprintf("archive %d tasks", len(names)), append([]string{"archive"}, names...))
-	if err != nil {
-		refuse(w, r, http.StatusBadGateway, "Archiving stopped: "+lastLine(out), "/cleanup")
+	s.sweep.mu.Lock()
+	if s.sweep.Running {
+		s.sweep.mu.Unlock()
+		refuse(w, r, http.StatusConflict, "Tasks are being archived already; wait until that is done.", "/cleanup")
 		return
 	}
-	kept := strings.Count(out, "kept on disk")
-	msg := fmt.Sprintf("Archived %s.", plural(len(names), "task"))
-	if kept > 0 {
-		msg += fmt.Sprintf(" %s kept worktrees with uncommitted work; the Archived page says which.", plural(kept, "task"))
+	s.sweep.sweepState = sweepState{Running: true, Total: len(tasks), Now: tasks[0].Name}
+	s.sweep.mu.Unlock()
+	go s.archiveEach(tasks)
+	// The page does not refresh itself while it is a form, so it is opened anew.
+	if background(r) {
+		trigger(w, map[string]any{"iwork:go": map[string]string{"url": "/cleanup"}})
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
-	flash(w, r, msg)
-	back(w, r, "/cleanup")
+	http.Redirect(w, r, "/cleanup", http.StatusSeeOther)
+}
+
+func (s *Server) archiveEach(tasks []Task) {
+	for _, t := range tasks {
+		// A server that stops leaves the rest for the next press.
+		if s.streams.Err() != nil {
+			break
+		}
+		s.sweep.mu.Lock()
+		s.sweep.Now = t.Name
+		s.sweep.mu.Unlock()
+		kept, err := s.archiveOne(context.WithoutCancel(s.streams), t)
+		s.sweep.mu.Lock()
+		s.sweep.Done++
+		if err != nil {
+			s.sweep.Failed = append(s.sweep.Failed, t.Name+": "+err.Error())
+		} else if kept {
+			s.sweep.Kept++
+		}
+		s.sweep.mu.Unlock()
+	}
+	s.sweep.mu.Lock()
+	s.sweep.Running, s.sweep.Now, s.sweep.EndedAt = false, "", s.store.at()
+	s.sweep.mu.Unlock()
+	s.store.events.Publish(Event{Kind: "job", At: s.store.at()})
+}
+
+func (s *Server) archiveOne(ctx context.Context, t Task) (kept bool, err error) {
+	end, err := s.doing(t.ID, "Archiving: stopping its agents and removing its worktrees", t.ProjectID, t.ID)
+	if err != nil {
+		return false, errors.New(storeMessage(err))
+	}
+	defer end()
+	out, err := s.runIwork(ctx, "archive "+t.Name, []string{"archive", t.Name})
+	if err != nil {
+		return false, fmt.Errorf("%w: %s", err, lastLine(out))
+	}
+	// The CLI goes on past what it could not do, so what counts is the task.
+	if now, err := s.store.ResolveTask(ctx, t.ID); err == nil && now.Status == "active" {
+		why := "it is still active"
+		for _, l := range strings.Split(out, "\n") {
+			if w, ok := strings.CutPrefix(strings.TrimSpace(l), "Warning: "); ok {
+				why = w
+			}
+		}
+		return false, errors.New(why)
+	}
+	return strings.Contains(out, "kept on disk"), nil
 }
