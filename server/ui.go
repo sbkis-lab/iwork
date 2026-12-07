@@ -1177,6 +1177,7 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 	}
 	master, tasks, grid := s.projectSessions(w, r, sum, b)
 	s.render(w, r, "project", pageData{
+		"Doing":  s.doingNow(p.ID),
 		"Master": master, "TaskRows": tasks, "Grid": grid, "HasMaster": hasMaster(master),
 		"TemplateOpts": templateOpts(templates, s.store.ProjectTemplate(ctx, p.ID), "the default ("+global+")"),
 		"Title":        p.Name, "Project": p.ID, "P": p, "Here": "/p/" + p.ID, "board": b, "Next": nextFrom(b, "/p/"+p.ID), "Summary": sum, "Log": entries, "Older": older, "Filter": f, "TaskFilter": q.Get("task"),
@@ -1708,6 +1709,7 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.render(w, r, "task", pageData{
+		"Doing":        s.doingNow(t.ID),
 		"TemplateName": tmplName, "RoleName": roleName,
 		"Title": t.Name, "Project": t.ProjectID, "T": t, "Here": "/t/" + t.ID, "board": b, "Next": nextFrom(b, "/t/"+t.ID),
 		"CanAddRepos": s.config.AllowSpawn && s.config.IworkBin != "" && s.store.TaskHere(ctx, t.ID),

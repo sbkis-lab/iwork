@@ -384,6 +384,12 @@ func (s *Server) uiStartMaster(w http.ResponseWriter, r *http.Request) {
 		s.uiStoreError(w, r, err)
 		return
 	}
+	end, err := s.doing(p.ID, "Starting the master", p.ID, "")
+	if err != nil {
+		refuse(w, r, http.StatusConflict, storeMessage(err), "/p/"+p.ID)
+		return
+	}
+	defer end()
 	out, err := s.StartMaster(ctx, p.Name)
 	if err != nil {
 		refuse(w, r, http.StatusConflict, err.Error(), "/p/"+p.ID)

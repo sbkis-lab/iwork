@@ -466,7 +466,6 @@ type navView struct {
 	QuietOpen bool
 	Loose     []unit
 	Older     []unit
-	OlderOpen bool
 	NowCount  int
 	Queue     int
 	PRs       int
@@ -522,10 +521,16 @@ func (b *board) nav(path, projectID, taskID string) navView {
 	for i := range loose {
 		loose[i].Current = loose[i].ID == taskID
 	}
+	// The page's own task is listed even when it is an older one, so the fold
+	// need not open to show where the reader is.
 	n := shown(loose, navLooseShown)
-	v.Loose, v.Older = loose[:n], loose[n:]
-	for _, t := range v.Older {
-		v.OlderOpen = v.OlderOpen || t.Current
+	v.Loose = loose[:n:n]
+	for _, t := range loose[n:] {
+		if t.Current {
+			v.Loose = append(v.Loose, t)
+		} else {
+			v.Older = append(v.Older, t)
+		}
 	}
 	q := []string{"path=" + url.QueryEscape(path)}
 	if projectID != "" {
@@ -692,7 +697,7 @@ func (s *Server) apiSwitch(w http.ResponseWriter, r *http.Request) {
 	if q != "" {
 		var pages []switchItem
 		for _, p := range [][2]string{{"Now", "/"}, {"Work queue", "/#queue"}, {"Pull requests", "/prs"}, {"Todos", "/todos"},
-			{"Search", "/search"}, {"Memories", "/memories"}, {"Documents", "/docs"}, {"Templates", "/templates"}, {"Repositories", "/repos"}, {"Tools", "/tools"}, {"Settings", "/settings"}} {
+			{"Search", "/search"}, {"Memories", "/memories"}, {"Documents", "/docs"}, {"Templates", "/templates"}, {"Repositories", "/repos"}, {"Clean up", "/cleanup"}, {"Archived", "/archived"}, {"Tools", "/tools"}, {"Settings", "/settings"}} {
 			if has(p[0]) {
 				pages = append(pages, switchItem{Kind: "page", Label: p[0], URL: p[1]})
 			}

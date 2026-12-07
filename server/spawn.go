@@ -334,6 +334,12 @@ func (s *Server) uiAddRepos(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, http.StatusBadRequest, "Tick or type a repository first.", "/t/"+t.ID)
 		return
 	}
+	end, err := s.doing(t.ID, "Adding repositories: making their worktrees", t.ProjectID, t.ID)
+	if err != nil {
+		refuse(w, r, http.StatusConflict, storeMessage(err), "/t/"+t.ID)
+		return
+	}
+	defer end()
 	out, err := s.AddRepos(ctx, t, repos)
 	if err != nil {
 		msg := err.Error()

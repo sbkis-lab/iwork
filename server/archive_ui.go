@@ -88,6 +88,12 @@ func (s *Server) uiArchiveTask(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, http.StatusConflict, "Not archived: "+why+".", "/t/"+t.ID)
 		return
 	}
+	end, err := s.doing(t.ID, "Archiving: stopping its agents and removing its worktrees", t.ProjectID, t.ID)
+	if err != nil {
+		refuse(w, r, http.StatusConflict, storeMessage(err), "/t/"+t.ID)
+		return
+	}
+	defer end()
 	out, err := s.runIwork(r.Context(), "archive "+t.Name, []string{"archive", t.Name})
 	if err != nil {
 		refuse(w, r, http.StatusBadGateway, "Archiving failed: "+lastLine(out), "/t/"+t.ID)
@@ -114,6 +120,12 @@ func (s *Server) uiRestoreTask(w http.ResponseWriter, r *http.Request) {
 		s.uiStoreError(w, r, err)
 		return
 	}
+	end, err := s.doing(t.ID, "Restoring: making its worktrees again", t.ProjectID, t.ID)
+	if err != nil {
+		refuse(w, r, http.StatusConflict, storeMessage(err), "/t/"+t.ID)
+		return
+	}
+	defer end()
 	out, err := s.runIwork(r.Context(), "restore "+t.Name, []string{"restore", t.ID})
 	if err != nil {
 		refuse(w, r, http.StatusBadGateway, "Restoring failed: "+lastLine(out), "/t/"+t.ID)
@@ -155,6 +167,12 @@ func (s *Server) uiArchiveProject(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, http.StatusConflict, "Archiving from the panel is off on this server.", "/p/"+p.ID)
 		return
 	}
+	end, err := s.doing(p.ID, "Archiving: stopping its agents and removing the worktrees of its tasks", p.ID, "")
+	if err != nil {
+		refuse(w, r, http.StatusConflict, storeMessage(err), "/p/"+p.ID)
+		return
+	}
+	defer end()
 	out, err := s.runIwork(r.Context(), "archive project "+p.Name, []string{"archive", "-p", p.Name})
 	if err != nil {
 		refuse(w, r, http.StatusBadGateway, "Archiving failed: "+lastLine(out), "/p/"+p.ID)

@@ -4,13 +4,13 @@
 {{with .Projects}}<section class="panel">
   <div class="head"><h2>Projects <span class="count">{{len .}}</span></h2></div>
   <ul class="rows">{{range .}}<li class="arow"><a href="/p/{{.ID}}"><strong>{{.Name}}</strong></a> <span class="muted small" title="{{.ArchivedAt}}">archived {{ago .ArchivedAt}}</span>
-    <form method="post" action="/p/{{.ID}}/restore" hx-post="/p/{{.ID}}/restore" hx-swap="none" class="inline"><button class="mini">Restore</button></form></li>{{end}}</ul>
+    <form method="post" action="/p/{{.ID}}/restore" hx-post="/p/{{.ID}}/restore" hx-swap="none" class="inline"><button class="mini" data-doing="Restoring…">Restore</button></form></li>{{end}}</ul>
 </section>{{end}}
 <section class="panel">
   <div class="head"><h2>Tasks <span class="count">{{len .Tasks}}</span></h2></div>
   {{if .Tasks}}<ul class="rows">{{range .Tasks}}<li class="arow"><a href="/t/{{.ID}}"><strong>{{.Name}}</strong></a> <span class="muted small">{{with .ProjectName}}{{.}} · {{end}}<span title="{{.ClosedAt}}">archived {{ago .ClosedAt}}</span>{{with .ClosedBy}} by {{.}}{{end}}</span>
     {{with .CloseNote}}<div class="small warn-text">{{.}}</div>{{end}}
-    <form method="post" action="/t/{{.ID}}/restore" hx-post="/t/{{.ID}}/restore" hx-swap="none" class="inline"><button class="mini">Restore</button></form></li>{{end}}</ul>
+    <form method="post" action="/t/{{.ID}}/restore" hx-post="/t/{{.ID}}/restore" hx-swap="none" class="inline"><button class="mini" data-doing="Restoring…">Restore</button></form></li>{{end}}</ul>
   {{else}}<p class="quiet-line">Nothing archived yet.</p>{{end}}
 </section>
 {{end}}

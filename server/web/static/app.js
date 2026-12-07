@@ -93,7 +93,10 @@
     // A file's diff once fetched, and a comment being written on a line, are
     // not in the page the server sends.
     Idiomorph.defaults.callbacks.beforeNodeMorphed = function (el) {
-      return !(el.classList && el.classList.contains("cr-hunks") && el.dataset.loaded);
+      if (!el.classList) return true;
+      if (el.classList.contains("cr-hunks") && el.dataset.loaded) return false;
+      // Nor is what an open menu fetched.
+      return !(el.matches(".pop-body[hx-get]") && el.parentNode.open);
     };
     Idiomorph.defaults.callbacks.beforeNodeRemoved = function (el) {
       return !(el.classList && el.classList.contains("cr-inline"));
@@ -1034,14 +1037,24 @@
     return { row: row, undo: function () { undo(); row.classList.remove("pending"); } };
   }
 
+  function shut(pop) {
+    pop.open = false;
+    folded[pop.id] = false;
+  }
+  // A menu fetches what it shows when it opens, not when it closes.
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var elt = e.detail.elt;
+    if (elt.matches && elt.matches(".pop-body[hx-get]") && !elt.parentNode.open) e.preventDefault();
+  });
   // A request's changes, kept on its element until it is answered.
   function begin(elt) {
     var rec = { items: [], close: null };
     var pop = elt.closest("details.pop, details.kp, details.np, details.up") || (elt.matches("form[data-reset]") && elt.closest("details[id]"));
     if (pop && pop.open) {
-      pop.open = false;
-      folded[pop.id] = false;
       rec.close = pop;
+      // A slow one stays open, its button at work, until the server answers.
+      rec.slow = !!elt.querySelector("button[data-doing]");
+      if (!rec.slow) shut(pop);
     }
     var kind = elt.dataset.opt;
     if (kind && elt.dataset.bulk) {
@@ -1178,6 +1191,7 @@
     var elt = d.elt;
     if (!d.requestConfig || d.requestConfig.verb !== "post" || !elt.matches || !elt._rec) return;
     if (d.successful) {
+      if (elt._rec.slow) shut(elt._rec.close);
       if (elt.matches("form[data-reset]")) elt.reset();
       return;
     }
@@ -1536,7 +1550,7 @@
       if (c) c.setAttribute("aria-expanded", open ? "true" : "false");
     });
     root.querySelectorAll("details.fold[id]").forEach(function (d) {
-      var k = "d:" + d.id;
+      var k = "f:" + d.id;
       if (!(d.id in folded) && k in navState && !d.querySelector(".on")) d.open = navState[k];
     });
   }
@@ -1551,13 +1565,13 @@
     applyNav(item.parentNode);
   });
 
-  document.addEventListener("toggle", function (e) {
-    var d = e.target;
-    if (d.tagName === "DETAILS" && d.id && d.classList.contains("fold")) {
-      navState["d:" + d.id] = d.open;
-      navSave();
-    }
-  }, true);
+  // Only the reader's own click is remembered: a fold also opens by itself.
+  document.addEventListener("click", function (e) {
+    var sum = e.target.closest && e.target.closest("details.fold[id] > summary");
+    if (!sum) return;
+    navState["f:" + sum.parentNode.id] = !sum.parentNode.open;
+    navSave();
+  });
 
   var menu = document.getElementById("menu");
   function setMenu(open) {

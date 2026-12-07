@@ -73,6 +73,7 @@ type Server struct {
 	looked map[string]lookSeen
 	draft  repoDraft
 	looks  repoLocks
+	jobs   jobs
 	// tmux types the operator's answers into agents' panes; answerMu keeps one
 	// send or one delivery of queued answers at a time.
 	tmux     tmuxRunner

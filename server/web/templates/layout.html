@@ -248,11 +248,14 @@
 </table>{{else}}<p class="quiet-line">No reviews yet. One starts when a new comment lands on an open pull request of an active task.</p>{{end}}{{end}}
 
 {{/* Making a project session the master: (list projectID sessionID currentMaster). */}}
-{{define "makemaster"}}<form method="post" action="/p/{{index . 0}}/master/make" hx-post="/p/{{index . 0}}/master/make" hx-swap="none" class="inline"{{if index . 2}} hx-confirm="Make this session the master? The current master keeps running as a plain project session."{{end}}><input type="hidden" name="session" value="{{index . 1}}"><button class="mini" title="Give it the master's role and brief">Make master</button></form>{{end}}
+{{define "makemaster"}}<form method="post" action="/p/{{index . 0}}/master/make" hx-post="/p/{{index . 0}}/master/make" hx-swap="none" class="inline"{{if index . 2}} hx-confirm="Make this session the master? The current master keeps running as a plain project session."{{end}}><input type="hidden" name="session" value="{{index . 1}}"><button class="mini" data-doing="Making it the master…" title="Give it the master's role and brief">Make master</button></form>{{end}}
 
 {{/* What archiving would do, from 'iwork archive -n', with the button that does it. */}}
 {{define "archivepreview"}}{{if .Why}}<p class="small warn-text">Cannot archive from here: {{.Why}}.</p>{{else}}<pre class="arch-plan">{{.Plan}}</pre>
-<form method="post" action="{{.Action}}" hx-post="{{.Action}}" hx-swap="none" class="inline"><button class="mini">Archive {{.What}}</button></form>{{end}}{{end}}
+<form method="post" action="{{.Action}}" hx-post="{{.Action}}" hx-swap="none" class="inline"><button class="mini" data-doing="Archiving…">Archive {{.What}}</button></form>{{end}}{{end}}
+
+{{/* What the server is doing to the page's task or project right now. */}}
+{{define "doing"}}{{with .}}<div class="panel doing-band" id="doing" role="status"><span class="spin" aria-hidden="true"></span>{{.}}…</div>{{end}}{{end}}
 
 {{define "earlier"}}{{if .Before}}<div class="earlier"><button class="mini" hx-get="/s/{{.ID}}?before={{.Before}}" hx-target="closest .earlier" hx-swap="outerHTML">Load earlier</button></div>{{end}}{{end}}
 

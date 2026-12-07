@@ -51,7 +51,7 @@
   {{end}}
   <label>Brief (optional) <textarea name="brief" rows="{{if .Todos}}12{{else}}4{{end}}" placeholder="Stored as the task's BRIEF.md">{{with .Req}}{{.Brief}}{{end}}</textarea></label>
   <label>First prompt (optional) <textarea name="message" rows="6" placeholder="What the agent should do first">{{with .Req}}{{.Message}}{{end}}</textarea></label>
-  <button>Start task</button>
+  <button data-doing="Starting…">Start task</button>
 </form>
 </div>
 {{end}}

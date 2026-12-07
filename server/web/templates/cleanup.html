@@ -6,6 +6,6 @@
   <ul class="rows">{{range .Rows}}<li class="crow"><label><input type="checkbox" name="task" value="{{.ID}}"{{if or .Here $.Off}} disabled{{else}} checked{{end}}>
     <a href="/t/{{.ID}}"><strong>{{.Name}}</strong></a></label>
     <span class="muted small">{{with .ProjectName}}{{.}} · {{end}}{{.PRs}} · <span title="{{.LastAt}}">{{.Why}}</span>{{with .Here}} · <span class="warn-text">{{.}}</span>{{end}}</span></li>{{end}}</ul>
-  <div class="queue-go"><button class="mini" hx-confirm="Archive the ticked tasks? Their agents stop and their worktrees go where git keeps everything.">Archive ticked</button></div>
+  <div class="queue-go"><button class="mini" data-doing="Archiving…" hx-confirm="Archive the ticked tasks? Their agents stop and their worktrees go where git keeps everything.">Archive ticked</button></div>
 </form>{{else}}<p class="quiet-line">Nothing looks finished. Tasks show here once their PRs are done and they have been quiet a while.</p>{{end}}
 {{end}}

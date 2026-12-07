@@ -4,18 +4,19 @@
   <div class="title-line">
     <h1>{{$p.Name}}</h1>
     <span class="muted id">{{short $p.ID}}</span>
-    {{with .Summary.Master}}<span class="badge master">master</span> {{template "sstate" .}} <span class="muted small" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span><form method="post" action="/p/{{$p.ID}}/master/retire" hx-post="/p/{{$p.ID}}/master/retire" hx-swap="none" hx-confirm="Retire the master? It keeps running as a plain project session." class="inline"><button class="mini quiet" title="Take the role from it; it keeps running as a plain project session">retire</button></form>{{else}}<span class="badge">master not running</span>{{if .Spawn}}<form method="post" action="/p/{{$p.ID}}/master" hx-post="/p/{{$p.ID}}/master" hx-swap="none" class="inline"><button class="mini quiet" title="Start it on this machine, as 'iwork master {{$p.Name}}' would">Start</button></form>{{end}}{{end}}
+    {{with .Summary.Master}}<span class="badge master">master</span> {{template "sstate" .}} <span class="muted small" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span><form method="post" action="/p/{{$p.ID}}/master/retire" hx-post="/p/{{$p.ID}}/master/retire" hx-swap="none" hx-confirm="Retire the master? It keeps running as a plain project session." class="inline"><button class="mini quiet" title="Take the role from it; it keeps running as a plain project session">retire</button></form>{{else}}<span class="badge">master not running</span>{{if .Spawn}}<form method="post" action="/p/{{$p.ID}}/master" hx-post="/p/{{$p.ID}}/master" hx-swap="none" class="inline"><button class="mini quiet" data-doing="Starting…" title="Start it on this machine, as 'iwork master {{$p.Name}}' would">Start</button></form>{{end}}{{end}}
     {{with .Summary.Goal}}<span class="goal" title="{{.}}">{{.}}</span>{{end}}
   </div>
   <div class="head-meta">
     <a href="/doc?project={{$p.ID}}&path=PROJECT.md">PROJECT.md</a>
     <form method="post" action="/p/{{$p.ID}}/template" hx-post="/p/{{$p.ID}}/template" hx-swap="none" hx-trigger="change, submit" class="inline tmpl-pick" title="The template new tasks in this project start with"><label class="small">new tasks: <select name="template" aria-label="Template for new tasks">{{range .TemplateOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label><noscript><button class="mini quiet">Set</button></noscript></form>
     {{if .Spawn}}<a class="button mini" href="/new?project={{query $p.Name}}">New task</a>{{end}}
-    {{if not $p.ArchivedAt}}<details class="pop arch"><summary class="minibtn" title="Archive the project and its tasks on this machine">Archive</summary><div class="pop-body" hx-get="/p/{{$p.ID}}/archive" hx-trigger="toggle once from:closest details" hx-swap="innerHTML"><p class="quiet-line">Working out what archiving would do…</p></div></details>{{else}}<form method="post" action="/p/{{$p.ID}}/restore" hx-post="/p/{{$p.ID}}/restore" hx-swap="none" class="inline"><button class="mini">Restore project</button></form>{{end}}
+    {{if not $p.ArchivedAt}}<details class="pop arch"><summary class="minibtn" title="Archive the project and its tasks on this machine">Archive</summary><div class="pop-body" hx-get="/p/{{$p.ID}}/archive" hx-trigger="toggle from:closest details" hx-swap="innerHTML"><p class="quiet-line">Working out what archiving would do…</p></div></details>{{else}}<form method="post" action="/p/{{$p.ID}}/restore" hx-post="/p/{{$p.ID}}/restore" hx-swap="none" class="inline"><button class="mini" data-doing="Restoring…">Restore project</button></form>{{end}}
     {{template "nextbtn" .Next}}
   </div>
 </div>
 
+{{template "doing" .Doing}}
 <div class="mission">
 <div class="mission-main">
   {{with .Master}}<div class="master-pane">{{template "tile" .}}</div>{{else}}<p class="quiet-line master-none">The master is not running.{{if $.Spawn}} Start it with the button by the project's name.{{end}}</p>{{end}}

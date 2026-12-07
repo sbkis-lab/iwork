@@ -186,6 +186,7 @@ func main() {
 }
 
 func cmdServe(args []string) error {
+	forgetCaller()
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	db := fs.String("db", "", "SQLite database file")
 	addr := fs.String("addr", "127.0.0.1:7420", "listen address")
