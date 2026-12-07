@@ -5327,6 +5327,20 @@ test_archive_takes_a_project_with_its_tasks_and_restore_brings_it_back() {
   assert_contains "into the list" "myproj" "$(iw project list 2>&1)"
 }
 
+test_archive_takes_a_task_whose_folder_is_gone() {
+  local out=""
+
+  mk_repo backend
+  iw feat/one -r backend >/dev/null 2>&1
+  rm -rf "$SB_TASKS/feat-one"
+  assert_contains "the dry run says so" "its folder is gone already" "$(iw archive -n feat-one 2>&1)"
+  assert_contains "and changes nothing" '"status": "active"' "$(sbcurl -s -H 'Accept: application/json' "$SB_SERVER_URL/api/tasks/feat-one")"
+  out="$(iw archive feat-one 2>&1)"
+  assert_contains "it is archived" "archived in iwork" "$out"
+  assert_contains "in the server too" '"close_reason": "archived"' "$(sbcurl -s -H 'Accept: application/json' "$SB_SERVER_URL/api/tasks/feat-one")"
+  assert_contains "a name iwork does not know is still refused" "no such task folder: feat-none" "$(iw archive feat-none 2>&1)"
+}
+
 test_archive_dry_run_changes_nothing() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1

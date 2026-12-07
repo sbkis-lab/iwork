@@ -3897,6 +3897,30 @@ task_cull_blockers() {
 # changes, stray files, orphaned directories) stays on disk, named; the
 # server, which resurrect asks, is what keeps it down.
 
+# A task whose folder is gone has nothing to stop or remove, only a record to
+# archive. Fails when the server puts it on another machine, or has no such task.
+archive_record() {
+  local folder="$1"
+  local dry="$2"
+  local id=""
+  local path=""
+
+  server_request GET "/api/tasks/$(urlencode "$folder")" || return 1
+  [[ "$(field "$SERVER_BODY" 3)" == "active" ]] || return 1
+  id="$(field "$SERVER_BODY" 2)"
+  path="$(field "$SERVER_BODY" 8)"
+  if [[ -n "$path" ]]; then
+    server_request GET "/api/tasks?status=active&server=self" || return 1
+    printf '%s\n' "$SERVER_BODY" | cut -f2 | grep -qxF "$id" || return 1
+  fi
+  if [[ -n "$dry" ]]; then
+    echo "$folder: its folder is gone already; would archive its record"
+    return 0
+  fi
+  server_post "/api/tasks/$id/close" "reason=archived" "note=" "by=operator" || { warn "could not archive task '$folder' in iwork: $SERVER_BODY"; return 0; }
+  echo "$folder: its folder was gone already; archived in iwork"
+}
+
 archive_one_task() {
   local folder="$1"
   local dry="$2"
@@ -3905,7 +3929,10 @@ archive_one_task() {
   local id=""
   local note=""
 
-  [[ -d "$TASKS_DIR/$folder" ]] || { warn "no such task folder: $folder"; return 1; }
+  if [[ ! -d "$TASKS_DIR/$folder" ]]; then
+    archive_record "$folder" "$dry" || { warn "no such task folder: $folder"; return 1; }
+    return 0
+  fi
   if [[ -n "$dry" ]]; then
     blockers="$(task_cull_blockers "$folder" | grep -v '^an agent is working' || true)"
     if [[ -z "$blockers" ]]; then
