@@ -75,6 +75,13 @@ IWORK_NO_TMUX="${IWORK_NO_TMUX:-}"
 IWORK_NO_CONTEXT="${IWORK_NO_CONTEXT:-}"
 IWORK_DETACH="${IWORK_DETACH:-}"
 IWORK_BIG="${IWORK_BIG:-}"
+# These are on when set at all, so 'config set no-tmux off' must leave them empty.
+for _switch in IWORK_NO_TMUX IWORK_NO_CONTEXT IWORK_DETACH IWORK_BIG; do
+  case "${!_switch}" in
+    [Oo][Ff][Ff]|0|[Nn][Oo]|[Ff][Aa][Ll][Ss][Ee]) printf -v "$_switch" '%s' "" ;;
+  esac
+done
+unset _switch
 IWORK_EDITOR="${IWORK_EDITOR:-nvim}"
 # Per-invocation only (--from): the task or branch new branches start from.
 BASE_SPEC=""
@@ -1568,6 +1575,18 @@ kill_task_tmux() {
   refresh_session_marker "${session#[*!]}"
 }
 
+# remove_worktrees in a shell of its own, for the callers that go through many
+# tasks: one that cannot be removed ends there and the others still go. Its
+# status is in REMOVAL_RC rather than returned, because calling it in an 'if'
+# would switch errexit off inside it; under a caller's '||' it is off anyway.
+REMOVAL_RC=0
+run_removal() {
+  set +e
+  ( set -e; remove_worktrees "$@" )
+  REMOVAL_RC=$?
+  set -e
+}
+
 remove_worktrees() {
   local folder="$1"
   local force="$2"
@@ -1648,7 +1667,7 @@ remove_worktrees() {
   fi
 
   for wt in "${targets[@]+${targets[@]}}"; do
-    if [[ -n "$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null || true)" ]]; then
+    if [[ -n "$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null || true)" ]] || commits_on_no_branch "$wt"; then
       dirty+=("${wt##*/}")
     fi
   done
@@ -1676,7 +1695,7 @@ remove_worktrees() {
 
   if (( ${#dirty[@]} > 0 )); then
     echo ""
-    echo "Uncommitted changes in: ${dirty[*]}"
+    echo "Uncommitted changes, or commits on no branch, in: ${dirty[*]}"
     [[ -n "$force" ]] || die "refusing to remove worktrees with uncommitted changes; re-run with -f"
   fi
 
@@ -3380,6 +3399,9 @@ locate_task_window() {
     case "${live#[*!]}" in
       "$TASKS_SESSION"-*) [[ "${live#[*!]}" == "$own" ]] || continue ;;
     esac
+    # Nor the session of a project with this name: its window of that name is
+    # the master, and removing the task must not close it.
+    [[ "${live#[*!]}" != "$(project_session_name "$folder")" ]] || continue
 
     line="$(find_window_in_session "$live" "$folder")" || continue
     printf '%s %s\n' "$live" "$line"
@@ -3578,6 +3600,28 @@ assert_project_name_free() {
   if [[ -n "$TASKS_DIR" && -d "$TASKS_DIR/$project" ]]; then
     die "'$project' is already a task folder; a project cannot share a name with a task (rename one of them)"
   fi
+  local other=""
+  other="$(project_sharing_session "$project")" &&
+    die "project '$project' would share the tmux session '$(project_session_name "$project")' with project '$other'; pick another name"
+  return 0
+}
+
+# Another project whose session has the same name: '.' and ':' become '-', so
+# api.v2 and api-v2 would be one session, and removing either would end both.
+project_sharing_session() {
+  local project="$1"
+  local other=""
+  local mine=""
+
+  mine="$(project_session_name "$project")"
+  while IFS= read -r other; do
+    [[ -n "$other" && "$other" != "$project" ]] || continue
+    if [[ "$(project_session_name "$other")" == "$mine" ]]; then
+      printf '%s\n' "$other"
+      return 0
+    fi
+  done < <(list_projects 2>/dev/null || true)
+  return 1
 }
 
 confirm_new_project() {
@@ -3786,11 +3830,29 @@ kill_project_tmux() {
   local project="$1"
   local session=""
   local current_session=""
+  local others=""
+  local master=""
 
   [[ -z "$IWORK_NO_TMUX" ]] || return 0
   command -v tmux >/dev/null 2>&1 || return 0
 
   session="$(resolve_session_name "$(project_session_name "$project")")" || return 0
+
+  # Windows that are not the master belong to someone else by now (a task
+  # detached from the project, the operator's own, or the master of a project
+  # whose name maps to the same session), so only the master goes.
+  others="$(tmux list-windows -t "=$session" -F '#{window_name}' 2>/dev/null | while IFS= read -r w; do [[ "${w#[*!]}" == "$project" ]] || printf '%s\n' "$w"; done || true)"
+  if [[ -n "$others" ]]; then
+    master="$(find_master_window "$project" || true)"
+    [[ -n "$master" ]] || return 0
+    if in_tmux && [[ "$(tmux display-message -p '#{window_id}' 2>/dev/null || true)" == "$master" ]]; then
+      DEFERRED_KILL_KIND="window"
+      DEFERRED_KILL_TARGET="$master"
+      return 0
+    fi
+    tmux kill-window -t "$master" 2>/dev/null || warn "could not close the master's tmux window"
+    return 0
+  fi
 
   current_session=""
   in_tmux && current_session="$(tmux display-message -p '#{session_name}' 2>/dev/null || true)"
@@ -3839,6 +3901,15 @@ task_has_uncommitted() {
 # risk that does not exist.
 
 # Why this task cannot be culled, one reason per line. Silence means it can.
+# A worktree left on a detached HEAD with commits no branch, tag or remote has:
+# removing it leaves them only in the reflog.
+commits_on_no_branch() {
+  local wt="$1"
+
+  git -C "$wt" symbolic-ref -q HEAD >/dev/null 2>&1 && return 1
+  [[ -n "$(git -C "$wt" rev-list -1 HEAD --not --branches --tags --remotes 2>/dev/null || true)" ]]
+}
+
 task_cull_blockers() {
   local folder="$1"
   local folder_path="$TASKS_DIR/$folder"
@@ -3854,6 +3925,9 @@ task_cull_blockers() {
 
     if [[ -n "$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null || true)" ]]; then
       printf 'uncommitted changes in %s\n' "$name"
+    fi
+    if commits_on_no_branch "$wt"; then
+      printf 'commits on no branch in %s\n' "$name"
     fi
   done < <(list_task_worktrees "$folder_path")
 
@@ -3949,8 +4023,12 @@ archive_one_task() {
   blockers="$(task_cull_blockers "$folder" | grep -v '^an agent is working' || true)"
   if [[ -z "$blockers" ]]; then
     CLOSE_REASON="archived"
-    remove_worktrees "$folder" 1
+    run_removal "$folder" 1
     CLOSE_REASON="removed"
+    if (( REMOVAL_RC != 0 )); then
+      warn "$folder: some of it could not be removed; it stays as it is"
+      return 1
+    fi
     return 0
   fi
 
@@ -3971,6 +4049,7 @@ cmd_archive() {
   local folder=""
   local folders=""
   local wanted=""
+  local left=0
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -4002,7 +4081,7 @@ cmd_archive() {
   [[ -z "$dry" ]] || echo "Dry run — nothing is changed."
   while IFS= read -r folder; do
     [[ -n "$folder" ]] || continue
-    archive_one_task "$folder" "$dry" || true
+    archive_one_task "$folder" "$dry" || left=$((left + 1))
   done <<< "$folders"
 
   # A project goes with its tasks: its master is stopped and retired, and it
@@ -4012,13 +4091,18 @@ cmd_archive() {
       echo "project '$project': would stop its master and archive it"
       return 0
     fi
+    if (( left > 0 )); then
+      die "project '$project' is not archived: $left of its tasks could not be"
+    fi
     kill_project_tmux "$project"
     if server_post "/api/projects/$PROJECT_ID/archive" "archived=1"; then
       echo "Archived project '$project'. 'iwork restore -p $project' brings it back."
     else
       warn "could not archive project '$project' in iwork: $SERVER_BODY"
     fi
+    run_deferred_kill
   fi
+  (( left == 0 )) || die "$left task(s) could not be archived"
 }
 
 # Restore brings an archived task back among the active ones: its worktrees
@@ -4141,9 +4225,13 @@ cmd_cull() {
     # a stronger check than the prompt could, and an agent cannot answer a
     # prompt honestly anyway.
     CLOSE_REASON="culled"
-    remove_worktrees "$folder" 1
+    run_removal "$folder" 1
+    if (( REMOVAL_RC == 0 )); then
+      removed=$((removed + 1))
+    else
+      kept=$((kept + 1))
+    fi
     CLOSE_REASON="removed"
-    removed=$((removed + 1))
   done <<< "$folders"
 
   echo ""
@@ -4167,9 +4255,8 @@ config_key_known() {
   local key="$1"
   local known=""
 
-  case "$key" in
-    IWORK_REPO_GROUP_?*) return 0 ;;
-  esac
+  # The file is sourced, so a key must be a plain shell name.
+  [[ "$key" =~ ^IWORK_REPO_GROUP_[A-Z0-9_]+$ ]] && return 0
 
   for known in "${IWORK_CONFIG_VARS[@]}"; do
     [[ "$known" != "$key" ]] || return 0
@@ -4252,7 +4339,20 @@ config_file_write() {
   # below gives it the temp file's mode.
   ( umask 077 && rm -f "$tmp" && : > "$tmp" ) || die "could not write $tmp"
 
+  # The last assignment is the one that counts when the file is sourced, so a
+  # real one is replaced, any later ones dropped, and a commented example only
+  # stands in when there is none.
+  local live=""
+  grep -qE "^[[:space:]]*$key=" "$IWORK_CONFIG_FILE" 2>/dev/null && live=1
+
   while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ -n "$live" && -n "$done" ]] && [[ "$line" =~ ^[[:space:]]*$key= ]]; then
+      continue
+    fi
+    if [[ -n "$live" ]] && [[ ! "$line" =~ ^[[:space:]]*$key= ]]; then
+      printf '%s\n' "$line"
+      continue
+    fi
     if [[ -z "$done" ]] && [[ "$line" =~ ^[[:space:]]*#?[[:space:]]*$key= ]]; then
       # A commented example usually carries the sentence that says what the
       # setting is for. Replacing the line should not cost you that.
@@ -4339,7 +4439,7 @@ validate_config_value() {
       [[ "$value" =~ ^[A-Za-z0-9._~+/=-]+$ ]] ||
         die "$key may hold letters, digits and . _ ~ + / = - only (e.g. from 'openssl rand -hex 32')"
       ;;
-    IWORK_SESSION_MARKERS|IWORK_MASTER_REMOTE_CONTROL|IWORK_PR_SYNC)
+    IWORK_SESSION_MARKERS|IWORK_MASTER_REMOTE_CONTROL|IWORK_PR_SYNC|IWORK_NO_TMUX|IWORK_NO_CONTEXT|IWORK_DETACH|IWORK_BIG)
       case "$value" in
         on|off|1|0|yes|no|true|false) ;;
         *) die "$key is on or off, got '$value'" ;;
@@ -11580,11 +11680,16 @@ new_project_name=""
 if [[ -n "$PROJECT_FLAG" ]]; then
   require_projects_dir
   validate_project_name "$PROJECT_FLAG"
-
-  if project_exists "$folder_name"; then
-    die "'$folder_name' is already a project; a task cannot share a name with a project"
-  fi
 fi
+# Also without -p: a task named like a project would be looked for in that
+# project's session, where its name is the master's window.
+saved_project_id="$PROJECT_ID"
+saved_project_name="$PROJECT_NAME"
+if project_exists "$folder_name"; then
+  die "'$folder_name' is already a project; a task cannot share a name with a project"
+fi
+PROJECT_ID="$saved_project_id"
+PROJECT_NAME="$saved_project_name"
 assert_task_name_free_on_server "$folder_name"
 if [[ -n "$BRIEF_FROM" ]]; then
   server_supports briefs || die_server_predates "--brief-from"

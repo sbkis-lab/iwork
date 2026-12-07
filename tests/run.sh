@@ -574,6 +574,19 @@ test_project_new_refuses_an_existing_project() {
   assert_grep "existing PROJECT.md untouched" "hand-written goal" "$SB_PROJECTS/alpha/PROJECT.md"
 }
 
+test_project_new_refuses_a_name_that_shares_a_tmux_session() {
+  iw project new api.v2 >/dev/null 2>&1
+  assert_fails "api-v2 would be the same session as api.v2" iw project new api-v2
+  assert_contains "and it says why" "share the tmux session" "$(iw project new api-v2 2>&1)"
+}
+
+test_a_task_cannot_take_a_project_name_without_p_either() {
+  mk_repo backend
+  iw project new feat-clash >/dev/null 2>&1
+  assert_fails "a task named like a project is refused" iw feat/clash -r backend
+  assert_contains "and it says why" "already a project" "$(iw feat/clash -r backend 2>&1)"
+}
+
 test_project_new_refuses_bad_names_and_tasks() {
   mk_repo backend
   iw feat/clash -r backend >/dev/null 2>&1
@@ -3949,6 +3962,20 @@ test_resurrect_big_refuses_a_task_that_is_not_there() {
     "$(WANT_TMUX=1 iw resurrect --big feat-nope 2>&1)"
 }
 
+test_project_delete_closes_only_its_master_when_other_windows_are_there() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  iw project new myproj >/dev/null 2>&1
+  WANT_TMUX=1 iw master myproj >/dev/null 2>&1
+  # A task detached from the project whose window was not moved out, say.
+  tmux_t new-window -d -t '=projects-myproj' -n feat-left >/dev/null 2>&1
+
+  WANT_TMUX=1 iw project delete -f myproj >/dev/null 2>&1
+  local windows
+  windows="$(tmux_t list-windows -t '=projects-myproj' -F '#{window_name}' 2>/dev/null | tr '\n' ' ')"
+  assert_contains "the other window survives" "feat-left" "$windows"
+  assert_no_grep_str "the master is closed" "myproj" "$windows"
+}
+
 test_resurrect_keeps_a_master_window() {
   command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
   mk_repo backend
@@ -4372,6 +4399,28 @@ test_config_set_replaces_a_commented_example_in_place() {
   assert_grep "and kept the sentence beside it" 'how many entries' "$SB/config"
   assert_eq "it is not written twice" "1" \
     "$(grep -c 'IWORK_SHOW_LOG_LINES' "$SB/config" | tr -d ' ')"
+}
+
+test_config_set_off_turns_a_switch_off() {
+  iw config set big off >/dev/null 2>&1
+  assert_grep "it is written as given" '^IWORK_BIG="off"' "$SB/config"
+  assert_eq "and iwork takes it as off" "" "$(iw config get big 2>/dev/null)"
+  assert_fails "a switch is on or off" iw config set big sometimes
+}
+
+test_config_refuses_a_group_name_the_file_cannot_hold() {
+  assert_fails "a space in a group name is refused" iw config set 'repo-group-a b' x
+  assert_ok "and every later command still works" iw config get agent
+}
+
+test_config_set_replaces_the_assignment_that_counts() {
+  printf '# IWORK_SHOW_LOG_LINES=12   # how many\nIWORK_SHOW_LOG_LINES="5"\nIWORK_SHOW_LOG_LINES="7"\n' >> "$SB/config"
+
+  iw config set show-log-lines 20 >/dev/null 2>&1
+
+  assert_eq "the set is what the file says" "20" "$(iw config get show-log-lines)"
+  assert_eq "one real assignment is left" "1" "$(grep -c '^IWORK_SHOW_LOG_LINES=' "$SB/config" | tr -d ' ')"
+  assert_grep "and the commented example stays" '^# IWORK_SHOW_LOG_LINES=12' "$SB/config"
 }
 
 test_config_set_checks_the_value() {
@@ -5390,6 +5439,44 @@ test_cull_takes_commits_that_never_reached_a_remote() {
     git -C "$SB_REPOS/backend" rev-parse --verify feat/one
   assert_contains "which is where the work went" "work" \
     "$(git -C "$SB_REPOS/backend" show --name-only --format= feat/one 2>&1)"
+}
+
+test_cull_keeps_commits_on_no_branch() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  git -C "$SB_TASKS/feat-one/backend" checkout -q --detach
+  commit_in_task feat-one backend ""
+
+  local out
+  out="$(iw cull --all -p myproj 2>&1)"
+  assert_contains "the reason is named" "commits on no branch in backend" "$out"
+  assert_dir "and the task stays" "$SB_TASKS/feat-one"
+}
+
+test_rm_counts_commits_on_no_branch_as_unsaved() {
+  mk_repo backend
+  iw feat/one -r backend >/dev/null 2>&1
+  git -C "$SB_TASKS/feat-one/backend" checkout -q --detach
+  commit_in_task feat-one backend ""
+
+  assert_contains "rm names them" "commits on no branch" "$(ASSUME_YES= iw rm feat-one </dev/null 2>&1)"
+  assert_dir "and keeps the task without -f" "$SB_TASKS/feat-one"
+}
+
+test_cull_goes_on_past_a_task_it_cannot_remove() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  iw feat/two -r backend -p myproj >/dev/null 2>&1
+  commit_in_task feat-one backend push
+  commit_in_task feat-two backend push
+  # A locked worktree is one git will not remove even with --force.
+  git -C "$SB_REPOS/backend" worktree lock "$SB_TASKS/feat-one/backend"
+
+  local out
+  out="$(iw cull --all -p myproj 2>&1)" || true
+  assert_contains "the count is still printed" "Culled 1, kept 1" "$out"
+  assert_dir "the one it could not remove stays" "$SB_TASKS/feat-one"
+  assert_no_file "and the other is gone" "$SB_TASKS/feat-two"
 }
 
 test_cull_keeps_a_task_with_files_that_were_never_committed() {
