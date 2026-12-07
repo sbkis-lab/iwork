@@ -68,7 +68,7 @@ func TestSettingsPageSavesInTheBackground(t *testing.T) {
 	ctx := context.Background()
 	s, c := newTestServer(t, ServeConfig{})
 	code, page := c.do("GET", "/settings", nil, nil)
-	if code != 200 || !strings.Contains(page, "PR window") || !strings.Contains(page, `name="pr_window_days"`) || !strings.Contains(page, "Treat these logins as bots") ||
+	if code != 200 || !strings.Contains(page, ">Pull requests</h2>") || !strings.Contains(page, `name="pr_window_days"`) || !strings.Contains(page, `<option value="iwork"`) ||
 		!strings.Contains(page, `hx-post="/settings"`) {
 		t.Fatalf("the page: %d %s", code, page)
 	}

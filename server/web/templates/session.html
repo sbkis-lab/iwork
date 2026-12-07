@@ -19,6 +19,7 @@
     <form class="held-acts" method="post" action="/s/{{$.ID}}/permission" hx-post="/s/{{$.ID}}/permission" hx-swap="none">
       <input type="hidden" name="req" value="{{.ID}}">
       <button name="allow" value="1">Allow</button>
+      {{if .CanAlways}}<button name="allow" value="always" class="quiet" title="Also take Claude's suggestion, such as accepting edits, for the rest of this session">Allow for this session</button>{{end}}
       <input name="note" placeholder="Why not, for the agent (optional)" aria-label="Why not">
       <button name="allow" value="0" class="quiet">Deny</button>
     </form>

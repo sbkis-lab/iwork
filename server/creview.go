@@ -32,6 +32,9 @@ type CodeReview struct {
 	Runs        []ReviewRun
 	// Repos are read beside the pull requests; they are not part of the change.
 	Repos []ReviewRepo
+	// Ended is "merged" or "closed" once none of its pull requests is open:
+	// nothing is left to send, so it waits for nobody.
+	Ended string
 }
 
 // ReviewRepo is a repository a review's agents opened, at one commit of its
@@ -418,7 +421,21 @@ func (c CodeReview) Cost() float64 {
 	return sum
 }
 
+// StateClass is the state the badge is coloured by.
+func (c CodeReview) StateClass() string {
+	if c.Ended != "" && (c.State == "ready" || c.State == "failed") {
+		return "ended"
+	}
+	return c.State
+}
+
 func (c CodeReview) StateLabel() string {
+	if c.Ended != "" && (c.State == "ready" || c.State == "failed") {
+		if len(c.PRs) > 1 {
+			return "PRs " + c.Ended
+		}
+		return "PR " + c.Ended
+	}
 	return map[string]string{"queued": "waiting to start", "preparing": "fetching the code", "reading": "agents are reading", "checking": "checking the findings",
 		"ready": "ready for you", "failed": "stopped", "submitted": "submitted", "closed": "closed"}[c.State]
 }
@@ -528,6 +545,7 @@ func (s *Store) CodeReview(ctx context.Context, id int64) (CodeReview, error) {
 	if c.Runs, err = s.reviewRuns(ctx, id); err != nil {
 		return c, err
 	}
+	c.Ended = s.reviewEnded(ctx, id)
 	c.Repos, err = s.reviewRepos(ctx, id)
 	return c, err
 }
@@ -682,8 +700,29 @@ func (s *Store) CodeReviews(ctx context.Context, where string, args ...any) ([]C
 		if out[i].PRs, err = s.reviewPRs(ctx, out[i].ID); err != nil {
 			return nil, err
 		}
+		out[i].Ended = s.reviewEnded(ctx, out[i].ID)
 	}
 	return out, nil
+}
+
+// reviewEndedSQL is true for a review none of whose pull requests is open, as
+// the PR sync last saw them.
+const reviewEndedSQL = `(EXISTS (SELECT 1 FROM code_review_prs q WHERE q.review_id = code_reviews.id) AND NOT EXISTS (SELECT 1 FROM code_review_prs p LEFT JOIN pull_requests r ON r.repo = p.repo AND r.number = p.number
+	WHERE p.review_id = code_reviews.id AND coalesce(r.state, 'open') = 'open'))`
+
+// reviewEnded is "merged" when no PR of the review is open and one merged,
+// "closed" when all were closed without, and empty while one is open.
+func (s *Store) reviewEnded(ctx context.Context, id int64) string {
+	var open, merged int
+	err := s.db.QueryRowContext(ctx, `SELECT coalesce(sum(coalesce(r.state, 'open') = 'open'), 1), coalesce(sum(r.state = 'merged'), 0)
+		FROM code_review_prs p LEFT JOIN pull_requests r ON r.repo = p.repo AND r.number = p.number WHERE p.review_id = ?`, id).Scan(&open, &merged)
+	switch {
+	case err != nil || open > 0:
+		return ""
+	case merged > 0:
+		return "merged"
+	}
+	return "closed"
 }
 
 // reviewWrite runs one or more writes to a review as one change.
@@ -1122,7 +1161,7 @@ func (s *Store) CodeReviewSettings(ctx context.Context) CodeReviewSettings {
 // readyReviews counts this machine's reviews that wait for the operator.
 func (s *Store) readyReviews(ctx context.Context) int {
 	var n int
-	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM code_reviews WHERE server_id = ? AND state IN ('ready', 'failed')`, s.Self).Scan(&n)
+	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM code_reviews WHERE server_id = ? AND state IN ('ready', 'failed') AND NOT `+reviewEndedSQL, s.Self).Scan(&n)
 	return n
 }
 

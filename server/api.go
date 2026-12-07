@@ -233,6 +233,11 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/tasks", s.listTasks)
 	m.HandleFunc("POST /api/tasks", s.createTask)
 	m.HandleFunc("POST /api/held", s.apiHeld)
+	m.HandleFunc("GET /api/settings/{key}", s.apiSetting)
+	m.HandleFunc("POST /api/held/stop", s.apiHeldStop)
+	m.HandleFunc("GET /api/held", s.apiHeldList)
+	m.HandleFunc("POST /api/held/resume", s.apiHeldResume)
+	m.HandleFunc("POST /api/held/restart", s.apiHeldRestart)
 	m.HandleFunc("GET /api/tasks/{ref}", s.getTask)
 	m.HandleFunc("POST /api/tasks/{ref}/{action}", s.taskAction)
 
@@ -1416,6 +1421,11 @@ func (s *Server) sessionAction(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch r.PathValue("action") {
 	case "end":
+		// Claude ending under a holder that runs on is a pause: the next
+		// message starts it again on the same conversation.
+		if ts, _ := s.store.deliveryTargets(r.Context(), id); ts[id].Pane == heldPane && s.heldAlive(id) {
+			break
+		}
 		err = s.store.EndSession(r.Context(), id, r.FormValue("reason"))
 	case "state":
 		state := r.FormValue("state")

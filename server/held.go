@@ -70,6 +70,9 @@ func (s *Server) heldSocket(id string) string {
 type heldStart struct {
 	Dir, Prompt, Resume string
 	Args, Env           []string
+	// Agent is claude or codex; Task and Project say whose agent it is, for a
+	// Codex session, which iwork learns of only after its first turn.
+	Agent, Task, Project string
 }
 
 // startHeld starts a holder for a new or existing session and returns the
@@ -101,8 +104,16 @@ func (s *Server) startHeld(ctx context.Context, st heldStart) (string, error) {
 		}
 		return id, nil
 	}
-	claude := cmp.Or(s.config.Assistant.Claude, "claude")
-	args := []string{"hold", "--session", id, "--dir", st.Dir, "--socket", s.heldSocket(id), "--claude", claude}
+	st.Agent = cmp.Or(st.Agent, "claude")
+	bin := "codex"
+	switch st.Agent {
+	case "claude":
+		bin = cmp.Or(s.config.Assistant.Claude, "claude")
+	case "codex":
+	default:
+		return "", invalidf("iwork runs claude or codex, not %s", st.Agent)
+	}
+	args := []string{"hold", "--session", id, "--dir", st.Dir, "--socket", s.heldSocket(id), "--agent", st.Agent, "--bin", bin}
 	if st.Resume != "" {
 		args = append(args, "--resume")
 	}
@@ -120,6 +131,9 @@ func (s *Server) startHeld(ctx context.Context, st heldStart) (string, error) {
 		args = append(args, "--prompt-file", f)
 	}
 	args = append(append(args, "--"), st.Args...)
+	// What it takes to start it again on the same conversation: after a
+	// reboot, or once Claude Code itself has been updated.
+	s.writeHeldRecord(id, heldStart{Dir: st.Dir, Args: st.Args, Env: st.Env, Agent: st.Agent, Task: st.Task, Project: st.Project})
 	if s.config.RunHolder != nil {
 		s.config.RunHolder(args, st.Env)
 	} else {
@@ -254,6 +268,11 @@ func (s *Server) watchHeld(id string) {
 
 func (s *Server) heldEvent(id string, o holdOut) {
 	s.held.mu.Lock()
+	if o.Thread != "" && o.Thread != id {
+		s.held.mu.Unlock()
+		s.knowCodexThread(id, o.Thread)
+		s.held.mu.Lock()
+	}
 	switch o.Type {
 	case "hello":
 		s.held.pending[id] = o.Pending
@@ -316,6 +335,11 @@ func (p holdPermission) Show() string {
 	return string(p.Input)
 }
 
+// CanAlways is whether Claude offered a standing permission with the request.
+func (p holdPermission) CanAlways() bool {
+	return len(p.Suggestions) > 0 && string(p.Suggestions) != "null" && string(p.Suggestions) != "[]"
+}
+
 // HeldPermissions is what a session's holder waits on the operator for.
 func (s *Server) HeldPermissions(id string) []holdPermission {
 	s.held.mu.Lock()
@@ -323,15 +347,48 @@ func (s *Server) HeldPermissions(id string) []holdPermission {
 	return append([]holdPermission(nil), s.held.pending[id]...)
 }
 
-// followHeld picks up the holders that ran on while this server was down.
+// heldLogKeep is how long the log of a holder that is gone stays, for looking
+// into why an agent died.
+const heldLogKeep = 7 * 24 * time.Hour
+
+// followHeld picks up the holders that ran on while this server was down, and
+// removes the logs of those long gone. Startup is the place for the tidying:
+// it already lists this folder and a log only goes stale after a week, so the
+// periodic loop, which has no view of holders, has nothing to add.
 func (s *Server) followHeld() {
 	if s.config.HeldDir == "" {
 		return
 	}
+	s.removeStaleHeldLogs(time.Now())
 	socks, _ := filepath.Glob(filepath.Join(s.config.HeldDir, "*.sock"))
 	for _, f := range socks {
+		// A Codex thread's link leads to a holder followed by its own socket.
+		if fi, err := os.Lstat(f); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
 		if id := strings.TrimSuffix(filepath.Base(f), ".sock"); s.heldAlive(id) {
 			s.watchHeld(id)
+		}
+	}
+}
+
+func (s *Server) removeStaleHeldLogs(now time.Time) {
+	links, _ := filepath.Glob(filepath.Join(s.config.HeldDir, "*.sock"))
+	for _, f := range links {
+		if fi, err := os.Lstat(f); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			if _, err := os.Stat(f); err != nil {
+				_ = os.Remove(f)
+			}
+		}
+	}
+	logs, _ := filepath.Glob(filepath.Join(s.config.HeldDir, "*.log"))
+	for _, f := range logs {
+		id := strings.TrimSuffix(filepath.Base(f), ".log")
+		if !heldIDRe.MatchString(id) || s.heldAlive(id) {
+			continue
+		}
+		if fi, err := os.Lstat(f); err == nil && fi.Mode().IsRegular() && now.Sub(fi.ModTime()) > heldLogKeep {
+			_ = os.Remove(f)
 		}
 	}
 }
@@ -356,7 +413,15 @@ func (s *Server) apiHeld(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	st := heldStart{Dir: r.FormValue("dir"), Prompt: r.FormValue("prompt"), Resume: r.FormValue("resume"), Args: r.Form["arg"], Env: heldEnv(r.Form["env"])}
+	st := heldStart{Dir: r.FormValue("dir"), Prompt: r.FormValue("prompt"), Resume: r.FormValue("resume"), Args: r.Form["arg"], Env: heldEnv(r.Form["env"]),
+		Agent: cmp.Or(r.FormValue("agent"), "claude"), Task: r.FormValue("task")}
+	for _, e := range st.Env {
+		if name, ok := strings.CutPrefix(e, "IWORK_MASTER_OF="); ok {
+			if p, err := s.store.ResolveProject(r.Context(), name); err == nil {
+				st.Project = p.ID
+			}
+		}
+	}
 	if task := r.FormValue("task"); task != "" {
 		live, _ := s.store.LiveSessions(r.Context(), SessionFilter{TaskID: task})
 		for _, x := range live {
@@ -371,7 +436,56 @@ func (s *Server) apiHeld(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, "start the agent")
 		return
 	}
+	// Known before its first hook: the task's agent can be found, messaged and
+	// stopped from the start. The hooks register the same id again. A Codex
+	// session gets its id from Codex, after its first turn (knowCodexThread).
+	if st.Agent == "claude" {
+		s.registerHeld(r.Context(), id, st, "")
+	}
 	fmt.Fprintln(w, id)
+}
+
+// apiHeldStop stops the agents iwork runs for a task (task=<id>) or a
+// project's master (project=<id>): the task is being removed, archived or
+// culled, or the project deleted.
+func (s *Server) apiHeldStop(w http.ResponseWriter, r *http.Request) {
+	f := SessionFilter{TaskID: r.FormValue("task"), ProjectID: r.FormValue("project")}
+	if f.TaskID == "" && f.ProjectID == "" {
+		writeText(w, http.StatusBadRequest, "task or project is needed")
+		return
+	}
+	n := s.stopHeld(r.Context(), f)
+	fmt.Fprintln(w, n)
+}
+
+// stopHeld stops every live held agent the filter takes in and says how many.
+func (s *Server) stopHeld(ctx context.Context, f SessionFilter) int {
+	ids, _ := s.store.heldSessions(ctx, f)
+	// And by the record iwork keeps of what it started: a Codex agent is in
+	// the sessions only once its first turn has given it an id.
+	recs, _ := filepath.Glob(filepath.Join(s.config.HeldDir, "*.json"))
+	for _, rec := range recs {
+		id := strings.TrimSuffix(filepath.Base(rec), ".json")
+		if st, err := s.readHeldRecord(id); err == nil && heldIDRe.MatchString(id) &&
+			(f.TaskID != "" && st.Task == f.TaskID || f.TaskID == "" && st.Task == "" && st.Project == f.ProjectID) {
+			ids = append(ids, id)
+		}
+	}
+	n := 0
+	seen := map[string]bool{}
+	for _, id := range ids {
+		// A Codex holder is reachable by its own id and by its thread's.
+		if real, err := filepath.EvalSymlinks(s.heldSocket(id)); err == nil {
+			if seen[real] {
+				continue
+			}
+			seen[real] = true
+		}
+		if s.heldAlive(id) && s.holdCall(ctx, id, holdIn{Type: "stop"}) == nil {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *Server) uiHeldPermission(w http.ResponseWriter, r *http.Request) {
@@ -384,7 +498,8 @@ func (s *Server) uiHeldPermission(w http.ResponseWriter, r *http.Request) {
 	if !allow && note == "" {
 		note = "The operator said no."
 	}
-	if err := s.holdCall(r.Context(), r.PathValue("id"), holdIn{Type: "permission", ID: r.FormValue("req"), Allow: allow, Message: note}); err != nil {
+	always := r.FormValue("allow") == "always"
+	if err := s.holdCall(r.Context(), r.PathValue("id"), holdIn{Type: "permission", ID: r.FormValue("req"), Allow: allow || always, Always: always, Message: note}); err != nil {
 		var ref *refusal
 		if errors.As(err, &ref) {
 			refuse(w, r, ref.Status, ref.Msg, "/s/"+r.PathValue("id"))
@@ -412,4 +527,199 @@ func (s *Server) uiHeldInterrupt(w http.ResponseWriter, r *http.Request) {
 	}
 	flash(w, r, "Stopped its turn.")
 	back(w, r, "/s/"+r.PathValue("id"))
+}
+
+// heldSessions are this machine's held sessions of a task, or of a project
+// outside its tasks, ended or not: a holder outlives the Claude it ran.
+func (s *Store) heldSessions(ctx context.Context, f SessionFilter) ([]string, error) {
+	q, arg := `SELECT id FROM sessions WHERE pane = 'held' AND server_id = ? AND task_id = ?`, f.TaskID
+	if f.TaskID == "" {
+		q, arg = `SELECT id FROM sessions WHERE pane = 'held' AND server_id = ? AND task_id IS NULL AND project_id = ?`, f.ProjectID
+	}
+	rows, err := s.db.QueryContext(ctx, q, s.Self, arg)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// currentHeld are the held agents this machine should have running: the
+// newest held session of each active task, and of each project's master.
+func (s *Store) currentHeld(ctx context.Context) ([]Session, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT x.id, coalesce(t.name, ''), coalesce(p.name, ''), x.role, x.agent, x.state FROM sessions x
+		LEFT JOIN tasks t ON t.id = x.task_id LEFT JOIN projects p ON p.id = x.project_id
+		WHERE x.pane = 'held' AND x.server_id = ? AND x.role IN ('task', 'master')
+		AND (x.task_id IS NULL OR t.status = 'active') AND (x.task_id IS NOT NULL OR p.archived_at IS NULL)
+		AND x.started_at = (SELECT max(y.started_at) FROM sessions y WHERE y.pane = 'held' AND y.server_id = x.server_id AND y.role = x.role
+			AND coalesce(y.task_id, '') = coalesce(x.task_id, '') AND coalesce(y.project_id, '') = coalesce(x.project_id, ''))
+		ORDER BY t.name, p.name`, s.Self)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Session
+	for rows.Next() {
+		var x Session
+		if err := rows.Scan(&x.ID, &x.TaskName, &x.ProjectName, &x.Role, &x.Agent, &x.State); err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+func heldName(x Session) string {
+	if x.Role == "master" {
+		return "master of " + x.ProjectName
+	}
+	return x.TaskName
+}
+
+// resumeHeld starts a stopped held agent again on its conversation.
+func (s *Server) resumeHeld(ctx context.Context, id string) error {
+	st, err := s.readHeldRecord(id)
+	if err != nil {
+		return err
+	}
+	st.Resume, st.Prompt = id, ""
+	_, err = s.startHeld(ctx, st)
+	return err
+}
+
+// apiHeldList is this machine's held agents for the CLI: name, session,
+// agent, state, and running or stopped.
+func (s *Server) apiHeldList(w http.ResponseWriter, r *http.Request) {
+	all, err := s.store.currentHeld(r.Context())
+	if err != nil {
+		fail(w, err, "held agents")
+		return
+	}
+	var b strings.Builder
+	for _, x := range all {
+		run := "stopped"
+		if s.heldAlive(x.ID) {
+			run = "running"
+		}
+		fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\n", heldName(x), x.ID, x.Agent, x.State, run)
+	}
+	writeText(w, http.StatusOK, b.String())
+}
+
+// apiHeldResume starts again every held agent that should run here and does
+// not, as after a reboot ('iwork resurrect'). With dry=1 it only says which.
+func (s *Server) apiHeldResume(w http.ResponseWriter, r *http.Request) {
+	s.heldEach(w, r, func(ctx context.Context, x Session, alive bool) string {
+		if alive {
+			return ""
+		}
+		if r.FormValue("dry") == "1" {
+			return "would start it again"
+		}
+		if err := s.resumeHeld(ctx, x.ID); err != nil {
+			return "could not start it again: " + err.Error()
+		}
+		return "started again"
+	})
+}
+
+// apiHeldRestart restarts the running held agents on their conversations, so
+// they run on an updated Claude Code ('iwork update-agents'). One at work is
+// left alone unless busy=1.
+func (s *Server) apiHeldRestart(w http.ResponseWriter, r *http.Request) {
+	s.heldEach(w, r, func(ctx context.Context, x Session, alive bool) string {
+		switch {
+		case !alive:
+			return ""
+		case x.State == "working" && r.FormValue("busy") != "1":
+			return "working right now, left alone"
+		case r.FormValue("dry") == "1":
+			return "would restart"
+		}
+		if err := s.holdCall(ctx, x.ID, holdIn{Type: "stop"}); err != nil {
+			return "could not stop it: " + err.Error()
+		}
+		for i := 0; i < 100 && s.heldAlive(x.ID); i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err := s.resumeHeld(ctx, x.ID); err != nil {
+			return "stopped, but could not start it again: " + err.Error()
+		}
+		return "restarted"
+	})
+}
+
+func (s *Server) heldEach(w http.ResponseWriter, r *http.Request, do func(context.Context, Session, bool) string) {
+	all, err := s.store.currentHeld(r.Context())
+	if err != nil {
+		fail(w, err, "held agents")
+		return
+	}
+	ctx := context.WithoutCancel(r.Context())
+	var b strings.Builder
+	for _, x := range all {
+		if out := do(ctx, x, s.heldAlive(x.ID)); out != "" {
+			fmt.Fprintf(&b, "%s\t%s\n", heldName(x), out)
+		}
+	}
+	writeText(w, http.StatusOK, b.String())
+}
+
+func (s *Server) writeHeldRecord(id string, st heldStart) {
+	if b, err := json.Marshal(st); err == nil {
+		_ = os.WriteFile(filepath.Join(s.config.HeldDir, id+".json"), b, 0o600)
+	}
+}
+
+func (s *Server) readHeldRecord(id string) (heldStart, error) {
+	var st heldStart
+	b, err := os.ReadFile(filepath.Join(s.config.HeldDir, id+".json"))
+	if err != nil {
+		return st, fmt.Errorf("iwork has no record of how it started %s", id)
+	}
+	return st, json.Unmarshal(b, &st)
+}
+
+// registerHeld records a held session against its task or its project's
+// master, unless it is known already.
+func (s *Server) registerHeld(ctx context.Context, id string, st heldStart, transcript string) {
+	reg := NewSession{ID: id, Agent: cmp.Or(st.Agent, "claude"), Pane: heldPane, Transcript: transcript}
+	switch {
+	case st.Task != "":
+		reg.Role, reg.TaskID = "task", st.Task
+	case st.Project != "":
+		reg.Role, reg.ProjectID = "master", st.Project
+	default:
+		return
+	}
+	if !s.store.SessionExists(ctx, id) {
+		_ = s.store.StartSession(ctx, reg)
+	}
+}
+
+// knowCodexThread learns a Codex agent's session id from its holder: the
+// session is registered by it, with its transcript, and resuming goes by it.
+func (s *Server) knowCodexThread(holderID, thread string) {
+	if !heldIDRe.MatchString(thread) {
+		return
+	}
+	st, err := s.readHeldRecord(holderID)
+	if err != nil {
+		return
+	}
+	s.writeHeldRecord(thread, st)
+	transcript := ""
+	if files, _ := filepath.Glob(filepath.Join(s.config.CodexDir, "*", "*", "*", "rollout-*"+thread+".jsonl")); len(files) > 0 {
+		transcript = files[len(files)-1]
+	}
+	s.registerHeld(context.Background(), thread, st, transcript)
+	s.watchHeld(thread)
 }

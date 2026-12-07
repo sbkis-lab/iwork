@@ -643,7 +643,7 @@ func (s *Server) uiRoutes() {
 }
 
 func (s *Server) uiSettings(w http.ResponseWriter, r *http.Request) {
-	s.render(w, r, "settings", pageData{"Title": "Settings", "Settings": s.store.Settings(r.Context()), "Live": false})
+	s.render(w, r, "settings", pageData{"Title": "Settings", "Groups": settingSections(s.store.Settings(r.Context())), "Live": false})
 }
 
 // uiSaveSettings checks every value before saving any; they are shared by

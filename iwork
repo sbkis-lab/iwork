@@ -83,9 +83,9 @@ for _switch in IWORK_NO_TMUX IWORK_NO_CONTEXT IWORK_DETACH IWORK_BIG; do
 done
 unset _switch
 IWORK_EDITOR="${IWORK_EDITOR:-nvim}"
-# Where a new agent runs: in a tmux window, or run by iwork itself with no
-# terminal, reached from the panel.
-IWORK_RUN_AGENTS="${IWORK_RUN_AGENTS:-tmux}"
+# Where a new agent runs: tmux (a window) or iwork (no terminal, reached from
+# the panel). Unset, the panel's Settings decide.
+IWORK_RUN_AGENTS="${IWORK_RUN_AGENTS:-}"
 # Per-invocation only (--from): the task or branch new branches start from.
 BASE_SPEC=""
 # Per-invocation only (--brief, --brief-from): stored as the new task's brief
@@ -1086,6 +1086,31 @@ run_tool_in_worktree() {
   report_task_skills "$folder"
   master_default_detach
 
+  # An agent iwork runs for the task: with iwork running agents, it is where
+  # the work goes on; otherwise this takes its conversation over into a
+  # terminal, one writer at a time.
+  local held_line="" held_id="" held_agent=""
+  if held_supported && server_request GET /api/held; then
+    held_line="$(printf '%s\n' "$SERVER_BODY" | awk -F'\t' -v n="$(basename "$folder_path")" '$1 == n && $5 == "running"' | head -1)"
+  fi
+  if [[ -n "$held_line" ]]; then
+    held_id="$(field "$held_line" 2)"
+    held_agent="$(field "$held_line" 3)"
+    if agents_held; then
+      warn_message_undelivered "its agent is run by iwork; send it from the panel"
+      echo "'$(basename "$folder_path")' is run by iwork: follow and answer it at $IWORK_SERVER_URL/s/$held_id"
+      exit 0
+    fi
+    [[ "$held_agent" == "$tool" ]] ||
+      die "'$(basename "$folder_path")' has a $held_agent agent run by iwork; open it with 'iwork $held_agent $(basename "$folder_path")' to take its conversation over"
+    stop_held_agents task "$(task_id_of "$(basename "$folder_path")" 2>/dev/null || true)"
+    case "$tool" in
+      codex) set -- resume "$held_id" "$@" ;;
+      *) set -- --resume "$held_id" "$@" ;;
+    esac
+    echo "Taking over its conversation ($held_id) from iwork"
+  fi
+
   if tmux_enabled; then
     open_task "$folder" "$tool" "$@"
     exit 0
@@ -1535,6 +1560,8 @@ kill_task_tmux() {
   local window_id=""
   local window_name=""
   local current_id=""
+
+  stop_held_agents task "$(task_id_of "$folder" 2>/dev/null || true)"
 
   # Not tmux_enabled: killing a window or session needs tmux installed, not tmux
   # attached. Gating on in_tmux meant 'iwork rm' run from a plain shell left the
@@ -3836,6 +3863,8 @@ kill_project_tmux() {
   local others=""
   local master=""
 
+  project_lookup "$project" 2>/dev/null && stop_held_agents project "$PROJECT_ID"
+
   [[ -z "$IWORK_NO_TMUX" ]] || return 0
   command -v tmux >/dev/null 2>&1 || return 0
 
@@ -5107,7 +5136,7 @@ open_task_session() {
 }
 
 open_task() {
-  if [[ "$IWORK_RUN_AGENTS" == iwork ]]; then
+  if agents_held; then
     open_task_held "$@"
     return 0
   fi
@@ -5118,6 +5147,53 @@ open_task() {
   else
     open_task_window "$@"
   fi
+}
+
+# Whether the server runs agents itself; quiet, for the commands that only
+# add that to what they do in tmux.
+held_supported() {
+  if [[ -z "${HELD_SUPPORTED:-}" ]]; then
+    HELD_SUPPORTED=no
+    if server_request_once GET /api/health >/dev/null 2>&1; then
+      case ",$SERVER_FEATURES," in *",held,"*) HELD_SUPPORTED=yes ;; esac
+    fi
+  fi
+  [[ "$HELD_SUPPORTED" == yes ]]
+}
+
+# tmux or iwork, into RUN_AGENTS_MODE: this machine's config, else the setting
+# every machine shares, else iwork where there is no tmux. Not called in a
+# subshell, so it asks the server once.
+run_agents_mode() {
+  if [[ -z "${RUN_AGENTS_MODE:-}" ]]; then
+    RUN_AGENTS_MODE="$IWORK_RUN_AGENTS"
+    if [[ -z "$RUN_AGENTS_MODE" ]] && server_request_once GET /api/settings/run_agents >/dev/null 2>&1 && [[ "$SERVER_STATUS" == 2* ]]; then
+      RUN_AGENTS_MODE="$SERVER_BODY"
+    fi
+    # Without tmux there is no window to start one in.
+    if [[ -z "$RUN_AGENTS_MODE" ]] && ! command -v tmux >/dev/null 2>&1; then
+      RUN_AGENTS_MODE=iwork
+    fi
+    [[ "$RUN_AGENTS_MODE" == iwork ]] || RUN_AGENTS_MODE=tmux
+  fi
+}
+
+agents_held() {
+  run_agents_mode
+  [[ "$RUN_AGENTS_MODE" == iwork ]]
+}
+
+# The agents iwork runs for a task or a project's master go with it. Nothing
+# to do, and nothing said, when there are none or the server cannot be asked.
+stop_held_agents() {
+  local kind="$1"
+  local id="$2"
+
+  [[ -n "$id" ]] || return 0
+  server_request_once POST /api/held/stop --data-urlencode "$kind=$id" >/dev/null 2>&1 || return 0
+  [[ "$SERVER_STATUS" == 2* ]] || return 0
+  [[ "${SERVER_BODY:-0}" == 0 ]] || echo "  -> stopped $SERVER_BODY agent(s) iwork ran for it"
+  return 0
 }
 
 # An agent iwork runs itself: the server starts a holder for it, which keeps
@@ -5142,22 +5218,29 @@ start_held() {
   local prompt=""
   local after=""
 
-  if [[ "$tool" != claude ]]; then
-    warn "iwork runs only claude without a terminal so far; set IWORK_RUN_AGENTS=tmux to start $tool"
-    warn_message_undelivered "no agent was started"
-    return 1
-  fi
+  case "$tool" in
+    claude|codex) ;;
+    *)
+      warn "iwork runs claude or codex without a terminal, not $tool; set IWORK_RUN_AGENTS=tmux to start it"
+      warn_message_undelivered "no agent was started"
+      return 1
+      ;;
+  esac
   [[ -d "$dir" ]] || return 1
   server_supports held || die_server_predates "running agents without tmux"
+  # The first prompt is the last argument (after '--' for claude), and goes
+  # to the agent as its first message instead.
+  prompt="$INITIAL_MESSAGE"
+  local n=$#
   for arg in "$@"; do
-    if [[ -n "$after" ]]; then
-      prompt="$arg"
-    elif [[ "$arg" == -- ]]; then
-      after=1
-    else
-      form+=("arg=$arg")
+    if [[ -n "$prompt" ]] && (( n == 1 )) && [[ "$arg" == "$prompt" ]]; then
+      break
     fi
+    n=$((n - 1))
+    [[ "$arg" == -- && -n "$prompt" ]] && (( n == 1 )) && continue
+    form+=("arg=$arg")
   done
+  form+=("agent=$tool")
   [[ -z "$prompt" ]] || form+=("prompt=$prompt")
   [[ -z "$extra" || "$extra" == *= ]] || form+=("$extra")
   server_post /api/held "${form[@]}" || die_server "could not start $tool in $dir"
@@ -5509,19 +5592,23 @@ cmd_update_agents() {
   require_config
   warn_message_undelivered "update-agents restarts every agent, so there is nobody in particular to send it to"
 
-  [[ -z "$IWORK_NO_TMUX" ]] ||
-    die "update-agents restarts agents in tmux; there is nothing for it to do with --no-tmux"
-  command -v tmux >/dev/null 2>&1 || die "update-agents needs tmux"
-
-  agents="$(list_live_agents)"
-  if [[ -z "$agents" ]]; then
+  local held=""
+  if held_supported && server_request GET /api/held; then
+    held="$(printf '%s\n' "$SERVER_BODY" | awk -F'\t' '$5 == "running"')"
+  fi
+  if [[ -n "$IWORK_NO_TMUX" ]] || ! command -v tmux >/dev/null 2>&1; then
+    [[ -n "$held" ]] || die "update-agents restarts agents in tmux or run by iwork, and none are running here"
+  else
+    agents="$(list_live_agents)"
+  fi
+  if [[ -z "$agents$held" ]]; then
     echo "No agents are running."
     return 0
   fi
 
   # Only what is actually in use gets upgraded. A tree of claude tasks has no
   # business running 'codex update'.
-  tools="$(printf '%s\n' "$agents" | cut -f3 | sort -u)"
+  tools="$( { [[ -z "$agents" ]] || printf '%s\n' "$agents" | cut -f3; [[ -z "$held" ]] || printf '%s\n' "$held" | cut -f3; } | sort -u)"
 
   echo "Agents running:"
   while IFS= read -r tool; do
@@ -5553,6 +5640,9 @@ cmd_update_agents() {
       [[ "$project" == "-" ]] || resume="$(master_resume_command "$project" "$tool" "$resume")"
       echo "  $what: would restart with '$resume'"
     done <<< "$agents"
+    if [[ -n "$held" ]]; then
+      server_post /api/held/restart dry=1 ${busy:+busy=1} && printf '%s\n' "$SERVER_BODY" | sed '/^$/d; s/^/  /; s/\t/: /; s/$/ (run by iwork)/'
+    fi
     return 0
   fi
 
@@ -5607,6 +5697,18 @@ cmd_update_agents() {
     [[ "$project" != "-" ]] || project=""
     restart_task_agent "$pane" "$what" "$tool" "$project"
   done <<< "$agents"
+
+  # The agents iwork runs are restarted by the server, on their conversations.
+  [[ -n "$held" ]] || return 0
+  if [[ -z "$anyway" ]]; then
+    local wanted=""
+    while IFS= read -r tool; do
+      case " $moved " in *" $tool "*) wanted=1 ;; esac
+    done < <(printf '%s\n' "$held" | cut -f3 | sort -u)
+    [[ -n "$wanted" ]] || return 0
+  fi
+  server_post /api/held/restart ${busy:+busy=1} || die_server "could not restart the agents iwork runs"
+  printf '%s\n' "$SERVER_BODY" | sed '/^$/d; s/^/  /; s/\t/: /; s/$/ (run by iwork)/'
 }
 
 # --- the repos session --------------------------------------------------------
@@ -6370,9 +6472,24 @@ cmd_resurrect() {
   require_config
   warn_message_undelivered "resurrect restarts every agent, so there is nobody in particular to send it to"
 
-  [[ -z "$IWORK_NO_TMUX" ]] ||
-    die "resurrect repairs tmux; there is nothing for it to do with --no-tmux"
-  command -v tmux >/dev/null 2>&1 || die "resurrect needs tmux"
+  # The agents iwork runs itself need no tmux, so they come back first.
+  local held=""
+  if held_supported; then
+    server_post /api/held/resume ${RESURRECT_DRY:+dry=1} || die_server "could not start the agents iwork runs again"
+    held="$SERVER_BODY"
+    echo "Agents run by iwork:"
+    if [[ -n "$held" ]]; then
+      printf '%s\n' "$held" | sed 's/^/  /; s/\t/: /'
+    else
+      echo "  all running, or none"
+    fi
+  fi
+  if [[ -n "$IWORK_NO_TMUX" ]] || ! command -v tmux >/dev/null 2>&1; then
+    agents_held && return 0
+    [[ -z "$IWORK_NO_TMUX" ]] ||
+      die "resurrect repairs tmux; there is nothing for it to do with --no-tmux"
+    die "resurrect needs tmux"
+  fi
 
   for folder in ${RESURRECT_BIG[@]+"${RESURRECT_BIG[@]}"}; do
     [[ -d "$TASKS_DIR/$folder" ]] || die "no such task: $folder"
@@ -6690,7 +6807,7 @@ start_master() {
     rc_args=(--remote-control "$rc_name")
   fi
 
-  if [[ "$IWORK_RUN_AGENTS" == iwork ]]; then
+  if agents_held; then
     start_held claude "$dir" "env=IWORK_MASTER_OF=$project" ${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"} || return 0
     echo "Started the master of '$project', run by iwork: answer and follow it in the panel"
     return 0
@@ -8256,8 +8373,13 @@ codex_rollout_path() {
 
 # The working/waiting state iwork already shows on tmux windows, reported to the
 # server as well, so the panel shows it on every machine.
+# A held Claude knows its session id up front; a held Codex learns it from
+# Codex, so any Codex session its holder starts is the held one.
 hook_held_pane() {
-  [[ -n "$HOOK_SESSION_ID" && "${IWORK_HELD:-}" == "$HOOK_SESSION_ID" ]] && printf 'held'
+  [[ -n "$HOOK_SESSION_ID" && -n "${IWORK_HELD:-}" ]] || return 0
+  if [[ "$IWORK_HELD" == "$HOOK_SESSION_ID" ]] || [[ "$HOOK_AGENT" == codex && "${IWORK_HELD_AGENT:-}" == codex ]]; then
+    printf 'held'
+  fi
   return 0
 }
 

@@ -225,18 +225,22 @@ func (s *Store) Servers(ctx context.Context) ([]ServerInfo, error) {
 // Reap ends this server's sessions whose process is gone. Only this machine can
 // check its own pids, and once ended here every machine sees it.
 func (s *Store) Reap(ctx context.Context) (int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, pid, state_at FROM sessions WHERE server_id = ? AND ended_at IS NULL AND pid IS NOT NULL`, s.Self)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, pid, state_at, coalesce(pane, '') FROM sessions WHERE server_id = ? AND ended_at IS NULL AND pid IS NOT NULL`, s.Self)
 	if err != nil {
 		return 0, err
 	}
 	type dead struct{ id string }
 	var gone []dead
 	for rows.Next() {
-		var id, at string
+		var id, at, pane string
 		var pid int
-		if err := rows.Scan(&id, &pid, &at); err != nil {
+		if err := rows.Scan(&id, &pid, &at, &pane); err != nil {
 			rows.Close()
 			return 0, err
+		}
+		// A held agent's Claude may come and go; its holder is the agent.
+		if pane == heldPane && s.heldAlive != nil && s.heldAlive(id) {
+			continue
 		}
 		if !sessionAlive(pid, at) {
 			gone = append(gone, dead{id})

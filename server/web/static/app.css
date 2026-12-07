@@ -738,13 +738,19 @@ label .model-other { margin-top: 4px; }
 details.older { margin-top: 2px; }
 details.older > summary { cursor: pointer; list-style: none; }
 .ctr-more { color: var(--muted); font-size: 11px; font-weight: 400; }
-.settings { max-width: 780px; }
-.set-row { padding: 8px 0; border-bottom: 1px solid var(--line); }
-.set-row:last-of-type { border-bottom: 0; }
-.set-row label { font-weight: 600; display: block; margin-bottom: 3px; }
+.settings { max-width: 980px; display: flex; flex-direction: column; gap: 14px; }
+.set-sec { border: 1px solid var(--line); border-radius: 8px; padding: 4px 14px; background: var(--panel); }
+.set-sec h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 0 2px; }
+.set-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 340px); gap: 16px; align-items: start; padding: 9px 0; border-top: 1px solid var(--line); }
+.set-sec h2 + .set-row { border-top: 0; }
+.set-what label { font-weight: 600; display: block; }
+.set-help { margin: 2px 0 0; max-width: 62ch; }
+.set-in { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.set-in input:not([type=number]) { width: 100%; }
 .set-in input[type=number] { width: 6em; }
-.set-help { margin: 3px 0 0; max-width: 60ch; }
-.set-go { padding-top: 8px; }
+.set-def { flex-basis: 100%; }
+.set-go { position: sticky; bottom: 0; padding: 8px 0; background: var(--bg); }
+@media (max-width: 760px) { .set-row { grid-template-columns: 1fr; gap: 6px; } }
 
 /* The row grammar of the inbox and of every PR list: a kind chip, the thing
    itself on one line with its details muted on a second, then time and
@@ -960,6 +966,7 @@ details > summary.minibtn, details > summary.mini { list-style: none; }
 .cr-state { font-size: 12px; padding: 1px 9px; border-radius: 10px; background: var(--idle-soft); color: var(--muted); white-space: nowrap; }
 .cr-state.s-ready { background: var(--wait-soft); color: var(--wait); }
 .cr-state.s-submitted { background: var(--work-soft); color: var(--work); }
+.cr-state.s-ended { background: var(--line); color: var(--muted); }
 .cr-state.s-failed { background: var(--danger-soft); color: var(--danger); }
 .cr-state.s-queued, .cr-state.s-preparing, .cr-state.s-reading, .cr-state.s-checking { background: var(--accent-soft); color: var(--accent); }
 .cr-by { list-style: none; margin: 4px 0 0; padding: 0; display: flex; gap: 4px 18px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); } .cr-by b { font-weight: 500; color: var(--text); }

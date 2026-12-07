@@ -351,3 +351,35 @@ func TestOwnPRIsCheckedWhenItsAgentIsDone(t *testing.T) {
 		t.Error("and the page says so")
 	}
 }
+
+// A review whose pull request was merged has nothing left to send: it leaves
+// the open ones and the count of reviews waiting for the operator.
+func TestAReviewOfAMergedPRWaitsForNobody(t *testing.T) {
+	r := newCrig(t)
+	r.script()
+	r.synced("dana", "")
+	if code, body := r.post("/review", url.Values{"pr": {"acme/api#7"}}); code != 204 {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	r.wait(1, "ready")
+	ctx := context.Background()
+	if n := r.store.readyReviews(ctx); n != 1 {
+		t.Fatalf("ready: %d", n)
+	}
+	pr, _ := r.store.PR(ctx, PRRef{"acme/api", 7})
+	pr.State = "merged"
+	if _, err := r.store.UpsertPRs(ctx, []PullRequest{pr}); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.store.readyReviews(ctx); n != 0 {
+		t.Errorf("a merged PR's review waits for nobody: %d", n)
+	}
+	list := r.page("/review")
+	done := list[strings.Index(list, "Done"):]
+	if !strings.Contains(done, "/review/1") || !strings.Contains(done, "PR merged") {
+		t.Errorf("it is listed with the done ones, as merged")
+	}
+	if page := r.page("/review/1"); !strings.Contains(page, "s-ended") || strings.Contains(page, ">ready for you<") {
+		t.Error("its page says so")
+	}
+}

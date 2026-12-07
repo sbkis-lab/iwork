@@ -657,7 +657,7 @@ func (s *Server) uiCodeReviews(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if c.State == "submitted" || c.State == "closed" {
+		if c.State == "submitted" || c.State == "closed" || c.StateClass() == "ended" {
 			past = append(past, c)
 		} else {
 			open = append(open, c)

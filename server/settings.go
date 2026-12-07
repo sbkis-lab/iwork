@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/http"
 	"regexp"
 	"sort"
 	"strconv"
@@ -15,12 +16,15 @@ import (
 // no row has its default. A new setting is one entry in settingDefs.
 
 type SettingDef struct {
+	// Group is the section of the form it is in; see settingGroups.
+	Group string
 	Key   string
 	Label string
 	// Kind is number (the default), list (comma-separated logins), bool (on or
-	// off) or text.
-	Kind string
-	Help string
+	// off), choice (one of Options) or text.
+	Kind    string
+	Options []string
+	Help    string
 	// Unit follows the number in the form: "days".
 	Unit    string
 	Default string
@@ -45,41 +49,47 @@ const (
 	settingCodeReviewFinder = "code_review_finder"
 	settingCodeReviewCap    = "code_review_cap"
 	settingCleanupDays      = "cleanup_days"
+	settingRunAgents        = "run_agents"
 
 	defaultClassifierModel = "claude-haiku-5-5"
 )
 
+// settingGroups is the order the form shows its sections in.
+var settingGroups = []string{"Agents", "Pull requests", "PR comment triage", "Code reviews", "Clean up", "Search"}
+
 var settingDefs = []SettingDef{
-	{Key: settingPRWindow, Label: "PR window", Unit: "days", Default: "7", Min: 0, Max: 365, ZeroMeans: "no limit",
-		Help: "Pull requests opened longer ago than this are left out of the PR page, the sidebar badge, Now's counter and its inbox, each with a line that shows the older ones. Merged ones are listed for this long, at most 30 days."},
-	{Key: settingPRStaleReview, Label: "Open without review needs attention after", Unit: "days", Default: "2", Min: 1, Max: 365,
-		Help: "An open pull request nobody has been asked to review, or whose reviewers have not answered, is listed as needing attention once it has waited this long."},
-	{Key: settingBotLogins, Label: "Treat these logins as bots", Kind: "list", Default: "",
-		Help: "Comma-separated GitHub logins. Accounts GitHub types as bots, and logins ending in [bot], are always treated so; list GitHub Apps that show up as users here. Bots' reviews are counted apart from people's."},
-	{Key: settingClassifyTurns, Label: "Classify finished turns with Claude (Haiku)", Kind: "bool", Default: "on",
-		Help: "When an agent's turn ends, Claude Code on this machine reads its last message to tell a question for you from a report, a finished job or a wait on something else, and only questions count as waiting for you. Off, every finished turn is waiting for you, except where the agent said otherwise (iwork ask, iwork waiting), your own input was the last thing in the session, or its pull request is waiting on CI or a review."},
-	{Key: settingSearchLogDays, Label: "Keep the search log for", Unit: "days", Default: "90", Min: 0, Max: 3650, ZeroMeans: "off",
-		Help: "Every search an agent, the assistant or you make is logged on the Search log page, to see how search gets used. Entries older than this are deleted. 0 turns the log off: nothing is recorded and what is there is deleted."},
-	{Key: settingClassifyModel, Label: "Model that classifies them", Kind: "text", Default: defaultClassifierModel,
-		Help: "The Claude model id the classification runs on."},
-	{Key: settingReviewWatch, Label: "Triage new PR comments for the task's agent", Kind: "bool", Default: "on",
-		Help: "This machine watches the open pull requests of its active tasks: every minute while one has news, every five otherwise. New comments are collected until they stop for 90 seconds, then an agent triages them in the task's worktree (fix, decline, or a question for you) and its findings are handed to the task's agent after its current turn. The PR feedback page shows each one as it goes."},
-	{Key: settingReviewType, Label: "Agent type that triages them", Kind: "text", Default: "pr-comment-analyzer",
-		Help: "The slug of an agent type on the Agents page: its instructions guide the triage, with its model and effort (Sonnet 5.5 at high effort when it sets none). It always runs on Claude Code, read-only."},
-	{Key: settingCodeReviewAuto, Label: "Review PRs I am asked to review by itself", Kind: "bool", Default: "off",
-		Help: "When someone asks you to review a pull request, iwork starts a review of it, together with the others that look like the same feature, and has it ready when you open it. It never posts anything. Only requests made after you turn this on count."},
-	{Key: settingCodeReviewMaster, Label: "Agent type that leads a review", Kind: "text", Default: reviewMasterSlug,
-		Help: "The slug of an agent type on the Agents page. It reads the change, writes the overview and is the one you talk to. A review keeps the type it started with."},
-	{Key: settingCodeReviewFinder, Label: "Agent type that looks for bugs beside it", Kind: "text", Default: reviewFinderSlug,
-		Help: "The slug of an agent type on the Agents page. A small change in one repository is read by the leading agent alone."},
-	{Key: settingCodeReviewCap, Label: "Stop a review's agent after", Unit: "dollars", Default: "10", Min: 0, Max: 500, ZeroMeans: "no limit",
-		Help: "At API list prices, for each agent turn. It is a brake for a run that goes wrong, not a target: a review usually costs a few dollars."},
-	{Key: settingCleanupPRDays, Label: "Offer to archive a task whose PRs are all merged or closed after", Unit: "days", Default: "3", Min: 1, Max: 365,
-		Help: "The Clean up page lists such a task once nothing has happened in it for this long, no agent is working or waiting on you, and it has no open question."},
-	{Key: settingCleanupDays, Label: "Offer to archive a task with no PR after", Unit: "days", Default: "2", Min: 1, Max: 365,
-		Help: "The same for a task that never opened a pull request, often an investigation; its report stays readable once it is archived."},
-	{Key: settingReviewIgnore, Label: "Do not triage comments from", Kind: "list", Default: "codecov[bot], dependabot[bot], renovate[bot], vercel[bot], netlify[bot], changeset-bot[bot]",
-		Help: "Comma-separated GitHub logins whose comments are status reports rather than review: coverage, deploy previews, dependency bots. github-actions is not listed by default: its API schema-diff comment flags breaking changes."},
+	{Group: "Agents", Key: settingRunAgents, Label: "Run new agents", Kind: "choice", Options: []string{"tmux", "iwork"}, Default: "tmux",
+		Help: "tmux: each agent gets a window to work in. iwork: no terminal; you follow and answer it here. On one machine, IWORK_RUN_AGENTS in its iwork config wins."},
+	{Group: "Agents", Key: settingClassifyTurns, Label: "Tell questions from reports", Kind: "bool", Default: "on",
+		Help: "When a turn ends, Haiku reads its last message, and only a question counts as waiting for you. Off: every finished turn waits for you."},
+	{Group: "Agents", Key: settingClassifyModel, Label: "Model that tells them apart", Kind: "text", Default: defaultClassifierModel,
+		Help: "A Claude model id."},
+	{Group: "Pull requests", Key: settingPRWindow, Label: "Show PRs opened in the last", Unit: "days", Default: "7", Min: 0, Max: 365, ZeroMeans: "no limit",
+		Help: "Older ones are folded away on the PR page, the badges and Now. Merged ones are listed this long, at most 30 days."},
+	{Group: "Pull requests", Key: settingPRStaleReview, Label: "Needs attention when unreviewed for", Unit: "days", Default: "2", Min: 1, Max: 365,
+		Help: "An open PR nobody was asked to review, or whose reviewers have not answered."},
+	{Group: "Pull requests", Key: settingBotLogins, Label: "Also bots", Kind: "list", Default: "",
+		Help: "GitHub logins to count as bots, beside those GitHub marks as bots and those ending in [bot]."},
+	{Group: "PR comment triage", Key: settingReviewWatch, Label: "Triage new comments on your tasks' PRs", Kind: "bool", Default: "on",
+		Help: "Once comments stop coming for 90 seconds, an agent sorts them into fix, decline or a question for you, and hands that to the task's agent after its turn."},
+	{Group: "PR comment triage", Key: settingReviewType, Label: "Agent type that triages", Kind: "text", Default: "pr-comment-analyzer",
+		Help: "A slug from the Agents page. It runs read-only on Claude Code."},
+	{Group: "PR comment triage", Key: settingReviewIgnore, Label: "Ignore comments from", Kind: "list", Default: "codecov[bot], dependabot[bot], renovate[bot], vercel[bot], netlify[bot], changeset-bot[bot]",
+		Help: "Logins whose comments are status reports, not review. github-actions is left out on purpose: its schema-diff comment flags breaking changes."},
+	{Group: "Code reviews", Key: settingCodeReviewAuto, Label: "Start a review when you are asked for one", Kind: "bool", Default: "off",
+		Help: "It is ready when you open it, with the other PRs of the same feature. Nothing is ever posted by itself."},
+	{Group: "Code reviews", Key: settingCodeReviewMaster, Label: "Agent type that leads", Kind: "text", Default: reviewMasterSlug,
+		Help: "Reads the change, writes the overview, and is the one you talk to."},
+	{Group: "Code reviews", Key: settingCodeReviewFinder, Label: "Agent type that hunts bugs", Kind: "text", Default: reviewFinderSlug,
+		Help: "Runs beside the leader, except on a small change in one repository."},
+	{Group: "Code reviews", Key: settingCodeReviewCap, Label: "Stop an agent's turn after", Unit: "dollars", Default: "10", Min: 0, Max: 500, ZeroMeans: "no limit",
+		Help: "At API list prices: a brake for a run gone wrong. A review usually costs a few dollars."},
+	{Group: "Clean up", Key: settingCleanupPRDays, Label: "Offer a task whose PRs are all closed after", Unit: "days", Default: "3", Min: 1, Max: 365,
+		Help: "Counted from its last activity, and only with no agent working or waiting on you and no open question."},
+	{Group: "Clean up", Key: settingCleanupDays, Label: "Offer a task with no PR after", Unit: "days", Default: "2", Min: 1, Max: 365,
+		Help: "Often an investigation; its report stays readable once archived."},
+	{Group: "Search", Key: settingSearchLogDays, Label: "Keep the search log for", Unit: "days", Default: "90", Min: 0, Max: 3650, ZeroMeans: "off",
+		Help: "Every search by an agent, the assistant or you, on the Search log page."},
 }
 
 func settingDef(key string) (SettingDef, bool) {
@@ -105,6 +115,13 @@ func (d SettingDef) normalize(v string) (string, error) {
 			return "off", nil
 		}
 		return "", invalidf("%s must be on or off", d.Label)
+	case "choice":
+		for _, o := range d.Options {
+			if strings.EqualFold(v, o) {
+				return o, nil
+			}
+		}
+		return "", invalidf("%s is one of %s", d.Label, strings.Join(d.Options, ", "))
 	case "text":
 		if !modelIDRe.MatchString(v) {
 			return "", invalidf("%s: '%s' is not a model id", d.Label, v)
@@ -147,6 +164,39 @@ func normalizeLogins(label, v string) (string, error) {
 		return "", invalidf("%s: at most 100 logins", label)
 	}
 	return strings.Join(out, ", "), nil
+}
+
+// apiSetting is one setting's value, for the CLI.
+func (s *Server) apiSetting(w http.ResponseWriter, r *http.Request) {
+	// One never set is not found, so the caller can choose by what it knows of
+	// its own machine, such as whether tmux is there.
+	if v, ok := s.store.settingValues(r.Context())[r.PathValue("key")]; ok {
+		writeText(w, http.StatusOK, v)
+		return
+	}
+	fail(w, ErrNotFound, "setting")
+}
+
+// settingSection is one heading of the form and the settings under it.
+type settingSection struct {
+	Name     string
+	Settings []Setting
+}
+
+func settingSections(all []Setting) []settingSection {
+	var out []settingSection
+	for _, g := range settingGroups {
+		sec := settingSection{Name: g}
+		for _, s := range all {
+			if s.Group == g {
+				sec.Settings = append(sec.Settings, s)
+			}
+		}
+		if len(sec.Settings) > 0 {
+			out = append(out, sec)
+		}
+	}
+	return out
 }
 
 // Setting is a setting as the form shows it.

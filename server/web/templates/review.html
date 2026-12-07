@@ -3,7 +3,7 @@
 <div class="cr-main">
 <header class="cr-top">
   <p class="crumbs"><a href="/prs">Pull requests</a> / <a href="/review">Code reviews</a></p>
-  <div class="cr-title"><h1>{{.Title}}</h1><span class="cr-state s-{{$c.State}}">{{$c.StateLabel}}</span>
+  <div class="cr-title"><h1>{{.Title}}</h1><span class="cr-state s-{{$c.StateClass}}">{{$c.StateLabel}}</span>
     <span class="grow"></span>
     {{if $c.Busy}}<form method="post" action="/review/{{$id}}/stop" hx-post="/review/{{$id}}/stop" hx-swap="none"><button class="mini quiet">Stop</button></form>{{end}}
     {{if eq $c.State "failed"}}<form method="post" action="/review/{{$id}}/retry" hx-post="/review/{{$id}}/retry" hx-swap="none"><button class="mini">Continue</button></form>{{end}}

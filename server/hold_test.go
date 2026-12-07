@@ -31,12 +31,24 @@ while IFS= read -r line; do
     *'"type":"user"'*)
       printf '%s\n' "$line" >> "$d/messages"
       case "$line" in
-        *ask*) : > "$d/asked"; reply '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Write","description":"notes.txt","input":{"file_path":"notes.txt"}}}' ;;
+        *ask*) : > "$d/asked"; reply '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Write","description":"notes.txt","input":{"file_path":"notes.txt"},"permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}]}}' ;;
         *long*) ;;
         *) reply '{"type":"result","subtype":"success"}' ;;
       esac ;;
   esac
 done
+`
+
+// fakeHeldCodex is 'codex exec --json': one turn, then it exits. "slow" holds
+// the turn until it is interrupted or a second has passed.
+const fakeHeldCodex = `#!/bin/sh
+d="$STUB_DIR"
+printf '%s\n' "$*" >> "$d/codex-args"
+text="$(cat)"
+printf '%s\n' "$text" >> "$d/codex-messages"
+printf '{"type":"thread.started","thread_id":"0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee"}\n'
+case "$text" in *slow*) trap 'exit 130' INT; sleep 1 & wait ;; esac
+printf '{"type":"turn.completed"}\n'
 `
 
 type holdClient struct {
@@ -151,7 +163,7 @@ func TestThePanelWorksAnAgentWithoutATerminal(t *testing.T) {
 		t.Errorf("it waits on the operator: %s", st)
 	}
 	_, page := r.c.do("GET", "/s/"+id, nil, nil)
-	if !strings.Contains(page, "It asks to use Write") || !strings.Contains(page, "notes.txt") || !strings.Contains(page, "Stop its turn") {
+	if !strings.Contains(page, "It asks to use Write") || !strings.Contains(page, "notes.txt") || !strings.Contains(page, "Stop its turn") || !strings.Contains(page, "Allow for this session") {
 		t.Error("the session page shows the request and a stop")
 	}
 	if rr := hxDo(t, r.c, "POST", "/s/"+id+"/permission", url.Values{"req": {"perm-1"}, "allow": {"0"}, "note": {"not there"}}, hx); rr.code >= 300 {
@@ -185,11 +197,154 @@ func TestThePanelWorksAnAgentWithoutATerminal(t *testing.T) {
 	if mode, _ := r.store.answerMode(r.target(id)); mode != "" {
 		t.Errorf("a stopped agent is not running: %q", mode)
 	}
+
+	// After a reboot, resurrect starts it again on the same conversation.
+	if _, list := r.c.do("GET", "/api/held", nil, nil); !strings.Contains(list, "fix-bug\t"+id+"\tclaude\t") || !strings.Contains(list, "stopped") {
+		t.Errorf("the list: %q", list)
+	}
+	if _, out := r.c.do("POST", "/api/held/resume", url.Values{"dry": {"1"}}, nil); out != "fix-bug\twould start it again\n" || r.s.heldAlive(id) {
+		t.Errorf("a dry run: %q", out)
+	}
+	if _, out := r.c.do("POST", "/api/held/resume", nil, nil); out != "fix-bug\tstarted again\n" || !r.s.heldAlive(id) {
+		t.Fatalf("resumed: %q", out)
+	}
+	if args := read("args"); !strings.Contains(args, "--resume\n"+id) || strings.Count(args, "--model\nsonnet") != 2 {
+		t.Errorf("on its conversation, with its arguments: %s", args)
+	}
+	// update-agents restarts the running ones, leaving one at work alone.
+	_ = r.store.SetSessionState(context.Background(), id, "working")
+	if _, out := r.c.do("POST", "/api/held/restart", nil, nil); !strings.Contains(out, "left alone") {
+		t.Errorf("at work: %q", out)
+	}
+	if _, out := r.c.do("POST", "/api/held/restart", url.Values{"busy": {"1"}}, nil); out != "fix-bug\trestarted\n" || !r.s.heldAlive(id) {
+		t.Errorf("restarted: %q", out)
+	}
 }
 
 func (r *answerRig) target(id string) deliveryTarget {
 	ts, _ := r.store.deliveryTargets(context.Background(), id)
 	return ts[id]
+}
+
+// A Codex agent is registered by the id Codex gives it, and goes with its task.
+func TestTheServerFollowsACodexAgentByItsThread(t *testing.T) {
+	r := newAnswerRig(t)
+	stub := t.TempDir()
+	t.Setenv("STUB_DIR", stub)
+	writeFiles(t, stub, map[string]string{"bin/codex": fakeHeldCodex})
+	if err := os.Chmod(filepath.Join(stub, "bin", "codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Join(stub, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	held, err := os.MkdirTemp("/tmp", "ih")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(held) })
+	r.s.config.HeldDir, r.s.config.TasksDir = held, filepath.Dir(stub)
+	r.s.config.RunHolder = func(args, env []string) {
+		h, prompt, err := holdFromArgs(args[1:])
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		go func() { _ = h.run(prompt) }()
+	}
+	tk, err := r.store.CreateTask(context.Background(), NewTask{Name: "cx-task", Branch: "cx-task"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := r.c.do("POST", "/api/held", url.Values{"dir": {stub}, "agent": {"codex"}, "task": {tk.ID}, "prompt": {"go"}}, nil); code != 200 {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	const thread = "0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee"
+	for i := 0; i < 300 && !r.store.SessionExists(context.Background(), thread); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if x := r.target(thread); x.Pane != heldPane || x.TaskID != tk.ID || x.Agent != "codex" {
+		t.Fatalf("registered by its thread: %+v", x)
+	}
+	if mode, _ := r.store.answerMode(r.target(thread)); mode != "send" {
+		t.Errorf("the panel sends to it: %q", mode)
+	}
+	if _, out := r.c.do("POST", "/api/held/stop", url.Values{"task": {tk.ID}}, nil); strings.TrimSpace(out) != "1" {
+		t.Errorf("stopped with its task: %q", out)
+	}
+	for i := 0; i < 100 && r.s.heldAlive(thread); i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, out := r.c.do("POST", "/api/held/resume", nil, nil); out != "cx-task\tstarted again\n" {
+		t.Errorf("resumed by its thread: %q", out)
+	}
+	if err := r.s.holdCall(context.Background(), thread, holdIn{Type: "message", Text: "and on"}); err != nil {
+		t.Fatal(err)
+	}
+	args := func() string { b, _ := os.ReadFile(filepath.Join(stub, "codex-args")); return string(b) }
+	for i := 0; i < 200 && strings.Count(args(), "\n") < 2; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(args(), "resume "+thread) {
+		t.Errorf("the next message goes on with the same conversation: %s", args())
+	}
+	_, _ = r.c.do("POST", "/api/held/stop", url.Values{"task": {tk.ID}}, nil)
+}
+
+func TestAHolderRunsCodexATurnAtATime(t *testing.T) {
+	stub := t.TempDir()
+	t.Setenv("STUB_DIR", stub)
+	writeFiles(t, stub, map[string]string{"codex": fakeHeldCodex})
+	if err := os.Chmod(filepath.Join(stub, "codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sockDir, err := os.MkdirTemp("/tmp", "ih")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
+	socket := filepath.Join(sockDir, "h.sock")
+	h := newHolder("holder-1", stub, socket, "codex", filepath.Join(stub, "codex"), []string{"--sandbox", "workspace-write"}, false)
+	go func() { _ = h.run("first") }()
+	c := dialHold(t, socket)
+	c.next("hello")
+	if th := c.next("thread"); th.Thread != "0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee" {
+		t.Fatalf("the thread: %+v", th)
+	}
+	c.next("idle")
+	// Reachable by the id Codex's hooks register the session with.
+	if c2, err := net.Dial("unix", filepath.Join(sockDir, "0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee.sock")); err != nil {
+		t.Errorf("by its thread: %v", err)
+	} else {
+		c2.Close()
+	}
+	read := func(name string) string { b, _ := os.ReadFile(filepath.Join(stub, name)); return string(b) }
+
+	// A message while a turn runs waits for it, then gets its own turn.
+	_ = c.enc.Encode(holdIn{Type: "message", Text: "slow one"})
+	c.next("working")
+	_ = c.enc.Encode(holdIn{Type: "message", Text: "and then this"})
+	c.next("idle")
+	if m := read("codex-messages"); !strings.Contains(m, "first\nslow one\nand then this") {
+		t.Errorf("one turn each, in order: %q", m)
+	}
+	args := strings.Split(strings.TrimSpace(read("codex-args")), "\n")
+	if len(args) != 3 || !strings.HasPrefix(args[0], "exec --json --skip-git-repo-check -c approval_policy=\"never\" --sandbox workspace-write -") ||
+		!strings.HasSuffix(args[2], "resume 0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee -") {
+		t.Errorf("a new conversation, then the same one: %q", args)
+	}
+	// An interrupt stops the turn and drops what waited behind it.
+	_ = c.enc.Encode(holdIn{Type: "message", Text: "slow again"})
+	c.next("working")
+	_ = c.enc.Encode(holdIn{Type: "message", Text: "never sent"})
+	_ = c.enc.Encode(holdIn{Type: "interrupt"})
+	c.next("idle")
+	if strings.Contains(read("codex-messages"), "never sent") {
+		t.Error("the queue goes with an interrupt")
+	}
+	_ = c.enc.Encode(holdIn{Type: "stop"})
+	time.Sleep(100 * time.Millisecond)
+	if _, err := os.Lstat(filepath.Join(sockDir, "0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee.sock")); !os.IsNotExist(err) {
+		t.Error("its link goes with it")
+	}
 }
 
 func TestAHolderRunsAnAgentWithoutATerminal(t *testing.T) {
@@ -206,7 +361,8 @@ func TestAHolderRunsAnAgentWithoutATerminal(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(sockDir) })
 	socket := filepath.Join(sockDir, "s.sock")
-	h := newHolder("sess-1", stub, socket, filepath.Join(stub, "claude"), []string{"--model", "sonnet"}, false)
+	h := newHolder("sess-1", stub, socket, "claude", filepath.Join(stub, "claude"), []string{"--model", "sonnet"}, false)
+	h.idle = time.Minute
 	done := make(chan error, 1)
 	go func() { done <- h.run("Fix the bug") }()
 
@@ -242,10 +398,10 @@ func TestAHolderRunsAnAgentWithoutATerminal(t *testing.T) {
 	if hello := late.next("hello"); len(hello.Pending) != 1 || !hello.Working {
 		t.Errorf("a server that comes later sees it: %+v", hello)
 	}
-	_ = late.enc.Encode(holdIn{Type: "permission", ID: "perm-1", Allow: true})
+	_ = late.enc.Encode(holdIn{Type: "permission", ID: "perm-1", Allow: true, Always: true})
 	c.next("answered")
 	c.next("idle")
-	if a := read("answers"); !strings.Contains(a, `"behavior":"allow"`) || !strings.Contains(a, `"updatedInput":{"file_path":"notes.txt"}`) {
+	if a := read("answers"); !strings.Contains(a, `"behavior":"allow"`) || !strings.Contains(a, `"updatedInput":{"file_path":"notes.txt"}`) || !strings.Contains(a, `"updatedPermissions":[{"type":"setMode"`) {
 		t.Errorf("the answer: %s", a)
 	}
 	_ = c.enc.Encode(holdIn{Type: "permission", ID: "perm-1", Allow: true})
@@ -270,9 +426,18 @@ func TestAHolderRunsAnAgentWithoutATerminal(t *testing.T) {
 		t.Errorf("nothing waits after it: %+v", again.Pending)
 	}
 
-	// Claude ending is not the end of the holder: the next message goes on
-	// with the same conversation.
-	h.stop()
+	// Claude left with nothing to do is ended, which is not the end of the
+	// holder: the next message goes on with the same conversation.
+	_ = c.enc.Encode(holdIn{Type: "message", Text: "long again"})
+	c.next("working")
+	h.idleCheck(time.Now().Add(time.Hour))
+	if hello := dialHold(t, socket).next("hello"); !hello.Running {
+		t.Fatal("one at work is not idle")
+	}
+	_ = c.enc.Encode(holdIn{Type: "interrupt"})
+	c.next("idle")
+	h.idleCheck(time.Now())
+	h.idleCheck(time.Now().Add(time.Hour))
 	c.next("exited")
 	_ = c.enc.Encode(holdIn{Type: "message", Text: "and again"})
 	c.next("idle")
@@ -291,5 +456,57 @@ func TestAHolderRunsAnAgentWithoutATerminal(t *testing.T) {
 	}
 	if _, err := os.Stat(socket); !os.IsNotExist(err) {
 		t.Error("its socket goes with it")
+	}
+}
+
+func TestOldLogsOfHoldersThatAreGoneAreRemoved(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "ih")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	const (
+		oldGone  = "00000000-0000-0000-0000-000000000001"
+		recent   = "00000000-0000-0000-0000-000000000002"
+		oldAlive = "00000000-0000-0000-0000-000000000003"
+	)
+	long := time.Now().Add(-8 * 24 * time.Hour)
+	for id, mod := range map[string]time.Time{oldGone: long, recent: time.Now().Add(-24 * time.Hour), oldAlive: long} {
+		f := filepath.Join(dir, id+".log")
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(f, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := filepath.Join(dir, "notes.log")
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(other, long, long); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{}
+	s.config.HeldDir = dir
+	l, err := net.Listen("unix", s.heldSocket(oldAlive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	s.removeStaleHeldLogs(time.Now())
+
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+	if exists(filepath.Join(dir, oldGone+".log")) {
+		t.Error("the old log of a holder that is gone stays")
+	}
+	for _, keep := range []string{recent, oldAlive} {
+		if !exists(filepath.Join(dir, keep+".log")) {
+			t.Errorf("log %s was removed", keep)
+		}
+	}
+	if !exists(other) {
+		t.Error("a file that is not a session's log was removed")
 	}
 }

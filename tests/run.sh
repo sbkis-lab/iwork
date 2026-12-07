@@ -124,6 +124,8 @@ CONF
 }
 
 teardown_sandbox() {
+  # Agents the sandbox's server ran outlive it by design; none may outlive the test.
+  [[ -z "$SB" ]] || pkill -f -- "hold --session [0-9a-f-]* --dir $SB/" 2>/dev/null || true
   stop_autostarted_iworkd
   stop_iworkd
   [[ -n "${KEEP:-}" ]] && { echo "sandbox kept: $SB"; return 0; }
@@ -174,6 +176,8 @@ iw() {
     IWORK_TASKS_DIR="$SB_TASKS"
     IWORK_PROJECTS_DIR="$SB_PROJECTS"
     IWORK_NO_TMUX="$no_tmux"
+    # A fresh database runs agents without tmux; a test asks for that itself.
+    IWORK_RUN_AGENTS="${WANT_RUN_AGENTS-tmux}"
     IWORK_ASSUME_YES="${ASSUME_YES-1}"
     # Always set, never inherited. A suite run from inside a real Claude session
     # would otherwise register that session into the sandbox's projects, and the
@@ -3326,16 +3330,40 @@ STUB
   chmod +x "$SB/bin/claude"
 
   local out
-  out="$(IWORK_RUN_AGENTS=iwork iw feat/one -r backend -m "Fix the login bug" 2>&1)"
+  out="$(WANT_RUN_AGENTS=iwork iw feat/one -r backend -m "Fix the login bug" 2>&1)"
   local i=0
   while [[ ! -s "$SB/held-first" ]] && (( i < 100 )); do sleep 0.05; i=$((i + 1)); done
-  pkill -f -- "hold --session [0-9a-f-]* --dir $SB_TASKS" 2>/dev/null || true
 
   assert_contains "it says iwork runs it" "run by iwork" "$out"
   assert_grep "Claude asks iwork for permissions" "^stdio$" "$SB/held-argv"
   assert_grep "on a session iwork chose" "^--session-id$" "$SB/held-argv"
   assert_grep "and the brief is its first message" "Fix the login bug" "$SB/held-first"
   assert_fails "the setting is tmux or iwork" iw config set run-agents screen
+
+  # Its agent goes with the task.
+  local holders
+  out="$(iw archive feat-one 2>&1)" || true
+  holders="$(pgrep -f -- "hold --session [0-9a-f-]* --dir $SB_TASKS" || true)"
+  assert_eq "archive stops the agent iwork ran" "" "$holders"
+}
+
+test_run_agents_comes_from_the_panel_setting() {
+  mk_repo backend
+  cat > "$SB/bin/claude" <<STUB
+#!/bin/sh
+printf '%s\n' "\$@" > "$SB/held-argv"
+read -r init
+read -r first
+STUB
+  chmod +x "$SB/bin/claude"
+  sbcurl -s -X POST -H 'X-Iwork-Fetch: 1' --data 'run_agents=iwork' "$SB_SERVER_URL/settings" >/dev/null
+
+  local out
+  out="$(WANT_RUN_AGENTS= iw feat/one -r backend -m "brief" 2>&1)"
+  pkill -f -- "hold --session [0-9a-f-]* --dir $SB_TASKS" 2>/dev/null || true
+  assert_contains "the shared setting starts it without tmux" "run by iwork" "$out"
+  out="$(WANT_RUN_AGENTS=tmux iw feat/two -r backend -m "brief" 2>&1)"
+  assert_no_grep_str "this machine's config wins" "run by iwork" "$out"
 }
 
 test_master_starts_as_the_master_type() {
