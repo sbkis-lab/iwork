@@ -19,7 +19,7 @@
 
 <div class="nowgrid">
 <section class="panel inbox{{if .Inbox}} on{{end}}" id="inbox">
-  <div class="head"><h2>Inbox{{with .Inbox}} <span class="count">{{len .}}</span>{{end}}</h2><span class="muted small">waited longest first</span></div>
+  <div class="head"><h2>Inbox{{with .Inbox}} <span class="count">{{len .}}</span>{{end}}</h2><span class="muted small">newest first</span></div>
   <div class="ib-groups">
   {{range .InboxGroups}}<div class="ib-g" data-g="{{.Key}}">
     <h3 class="ib-gh">{{.Label}} <span class="count">{{.Count}}</span></h3>
@@ -95,7 +95,7 @@
       {{with .Attn}}{{if not $.Answer}}{{with .MoreQuestions}}<details class="qmore" id="qm-{{$.Agent.ID}}"><summary>{{len .}} more question{{if ne (len .) 1}}s{{end}}</summary><ol>{{range .}}<li>{{template "qtext" .}}{{template "qacts" .}}</li>{{end}}</ol></details>{{end}}{{end}}{{with .Actions}}<details class="runf" id="run-{{$.Agent.ID}}"><summary>{{plural (len .) "command"}} to run</summary><div class="cmds">{{range .}}<span class="cmd"><code>{{.}}</code><button type="button" class="minibtn" data-copy="{{.}}" title="Copy the command; nothing is run for you">copy</button></span>{{end}}</div></details>{{end}}{{end}}</div>
     {{with $.Answer}}{{template "qform" .}}{{end}}
   </div>
-  <time title="{{if eq .State "waiting"}}waiting since {{.StateAt}}{{else}}asked, and still open while it works{{end}}">{{dur $.Since}}</time>
+  <time title="{{if eq .State "waiting"}}waiting since {{$.Since}}{{else}}asked, and still open while it works{{end}}">{{dur $.Since}}</time>
   <span class="acts"><a class="minibtn" href="/s/{{.ID}}" title="The whole conversation">open</a>{{with .Attn}}{{if .Questions}}{{template "qacts" .First}}{{end}}{{end}}</span>{{end}}
   {{else if eq .Kind "asked"}}{{with .Asked}}{{$q := index .Questions 0}}<div class="ib-main">
     <div class="l1"><span class="q" title="{{$q.Text}}">{{$q.Text}}</span></div>

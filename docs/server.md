@@ -577,11 +577,11 @@ session as waiting.
   ordinary links.
 - **Jumping.** Cmd-K (Ctrl-K) opens a switcher over projects, tasks, PRs
   (`repo#N` or title) and open todos (handle or text). N goes to the next
-  thing waiting on the operator (agents waiting longest first, then ready
-  follow-ups, then decide todos), G then P to the page's project.
+  thing waiting on the operator (agents, then ready follow-ups, then decide
+  todos, each newest first), G then P to the page's project.
 - **Now.** A prompt box that opens the assistant's drawer (below). Counters that filter one inbox: agents waiting, PRs needing
   attention, ready follow-ups, the assistant's proposals to start, tools that need fixing and one line for the
-  decide todos, the longest wait first, failing tools and failing checks on
+  decide todos, the newest first, failing tools and failing checks on
   top. The inbox is in labelled groups with their counts: Tools, Questions
   (agents waiting and questions of ended sessions), Pull requests, Proposals,
   Follow-ups, Decisions. Every row has the same columns: its kind, the thing on

@@ -95,8 +95,8 @@ func TestSidebarPutsWhatWaitsFirstThenActivity(t *testing.T) {
 	if !strings.Contains(page, `class="sibs"`) || !inOrder(page, `class="sibs"`, "t-waiting", `class="sib on"`) {
 		t.Error("a task's page shows its project's other tasks, itself marked")
 	}
-	if !strings.Contains(page, `id="next-waiting" href="/t/`+tw.ID+`"`) {
-		t.Error("next waiting from a task that waits on nothing is the agent that waited longest")
+	if !strings.Contains(page, `id="next-waiting" href="/t/`+looseWaits.ID+`"`) {
+		t.Error("next waiting from a task that waits on nothing is the agent that began to wait last")
 	}
 	if _, frag := c.do("GET", "/t/t-fresh", nil, map[string]string{"HX-Request": "true", "HX-Target": "main"}); strings.Contains(frag, "np-item") {
 		t.Error("the live refresh of main renders no sidebar")
@@ -127,17 +127,49 @@ func TestNextWaitingWalksEverythingWaiting(t *testing.T) {
 		res.Body.Close()
 		return res.Header.Get("Location")
 	}
-	if got := next("/"); got != "/t/"+a.ID {
+	if got := next("/"); got != "/t/"+b.ID {
 		t.Fatalf("from Now: %s", got)
 	}
-	if got := next("/t/" + a.ID); got != "/t/"+b.ID {
-		t.Fatalf("after the oldest: %s", got)
+	if got := next("/t/" + b.ID); got != "/t/"+a.ID {
+		t.Fatalf("after the newest: %s", got)
 	}
-	if got := next("/t/" + b.ID); got != "/p/"+q.ID {
+	if got := next("/t/" + a.ID); got != "/p/"+q.ID {
 		t.Fatalf("after the agents, the decisions: %s", got)
 	}
-	if got := next("/p/" + q.ID); got != "/t/"+a.ID {
+	if got := next("/p/" + q.ID); got != "/t/"+b.ID {
 		t.Fatalf("it wraps around: %s", got)
+	}
+}
+
+// A question left for days stays below a new one, also when its agent has had
+// turns since that asked nothing new.
+func TestTheInboxPutsTheNewestQuestionFirst(t *testing.T) {
+	ctx := context.Background()
+	r := newAttnRig(t, true)
+	now := time.Now().UTC()
+	ask := func(task, session, text string, ago time.Duration) {
+		t.Helper()
+		clockAt(r.store, now.Add(-ago))
+		if _, _, err := r.store.AddQuestion(ctx, session, text, "", "agent", session+"#1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, x := range []string{"old", "new", "both"} {
+		r.task("t-"+x, "s-"+x, "claude", r.transcript(r.claudeDir, x+".jsonl", cUser("go", tsAt(1)), cAssistant("Asked.", tsAt(2))), "waiting")
+	}
+	ask("t-old", "s-old", "Left for later?", 72*time.Hour)
+	ask("t-both", "s-both", "Also left for later?", 72*time.Hour)
+	ask("t-new", "s-new", "Quick one?", 2*time.Hour)
+	ask("t-both", "s-both", "Asked just now?", time.Hour)
+	clockAt(r.store, now.Add(-time.Minute))
+	if err := r.store.SetSessionState(ctx, "s-old", "waiting"); err != nil {
+		t.Fatal(err)
+	}
+	clockAt(r.store, now)
+	_, page := r.c.do("GET", "/", nil, nil)
+	inbox := page[strings.Index(page, `id="inbox"`):strings.Index(page, `id="active"`)]
+	if !inOrder(inbox, "newest first", ">t-both<", ">t-new<", ">t-old<") {
+		t.Errorf("the inbox:\n%s", inbox)
 	}
 }
 
@@ -358,8 +390,8 @@ func TestReviewsWaitingShowOnNowThePRsPageAndThroughTheAPI(t *testing.T) {
 
 	_, now2 := c.do("GET", "/", nil, nil)
 	inbox := now2[strings.Index(now2, `id="inbox"`):strings.Index(now2, `id="active"`)]
-	if !inOrder(inbox, "checks failing", "api#3", "review requested", "api#1", "review requested", "api#2", "feat-x") {
-		t.Errorf("each PR waiting for the review is an inbox row, the oldest request first, after checks failing, which come first:\n%s", inbox)
+	if !inOrder(inbox, "checks failing", "api#3", "review requested", "api#2", "feat-x", "review requested", "api#1") {
+		t.Errorf("each PR waiting for the review is an inbox row, the newest request first, after checks failing, which come first:\n%s", inbox)
 	}
 	if strings.Count(inbox, "k-pr") != 3 || strings.Contains(inbox, "api#5") {
 		t.Errorf("someone else's PRs are not nagged about:\n%s", inbox)
@@ -426,8 +458,8 @@ func TestProposalsAreInboxRowsThatOpenTheirConversation(t *testing.T) {
 	_, now := c.do("GET", "/", nil, nil)
 	inbox := now[strings.Index(now, `id="inbox"`):strings.Index(now, `id="active"`)]
 	tid, pid := strconv.FormatInt(task.ID, 10), strconv.FormatInt(proj.ID, 10)
-	if !inOrder(inbox, `class="ib-row k-proposal"`, ">proposal<", ">investigate/export<", "Why does the export fail?", `class="ib-row k-proposal"`, ">exports<", "Exports that work") {
-		t.Errorf("a proposal is an inbox row, the oldest first, titled by its branch or project:\n%s", inbox)
+	if !inOrder(inbox, `class="ib-row k-proposal"`, ">proposal<", ">exports<", "Exports that work", `class="ib-row k-proposal"`, ">investigate/export<", "Why does the export fail?") {
+		t.Errorf("a proposal is an inbox row, the newest first, titled by its branch or project:\n%s", inbox)
 	}
 	for _, want := range []string{`data-thread="` + older.ID + `" data-act="` + tid + `"`, `data-thread="` + newer.ID + `" data-act="` + pid + `"`, `href="/?thread=` + older.ID + `&amp;act=` + tid + `"`} {
 		if !strings.Contains(inbox, want) {

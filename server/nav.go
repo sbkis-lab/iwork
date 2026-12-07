@@ -549,8 +549,8 @@ type waitingThing struct {
 }
 
 // waitingList is what waits on the operator in the order "next waiting" walks
-// it: agents waiting longest first, then ready follow-ups, then decide todos,
-// one stop per page.
+// it, each newest first: agents, then ready follow-ups, then decide todos, one
+// stop per page.
 func (b *board) waitingList() []waitingThing {
 	var out []waitingThing
 	seen := map[string]bool{}
@@ -566,16 +566,16 @@ func (b *board) waitingList() []waitingThing {
 			ws = append(ws, x)
 		}
 	}
-	sort.SliceStable(ws, func(i, j int) bool { return ws[i].StateAt < ws[j].StateAt })
+	sort.SliceStable(ws, func(i, j int) bool { return waitsSince(ws[i]) > waitsSince(ws[j]) })
 	for _, x := range ws {
 		if x.TaskID == "" {
-			add(waitingThing{"/p/" + x.ProjectID, sessionWho(x) + " · " + x.ProjectName, "waiting " + dur(x.StateAt)})
+			add(waitingThing{"/p/" + x.ProjectID, sessionWho(x) + " · " + x.ProjectName, "waiting " + dur(waitsSince(x))})
 		} else {
-			add(waitingThing{"/t/" + x.TaskID, x.TaskName, "waiting " + dur(x.StateAt)})
+			add(waitingThing{"/t/" + x.TaskID, x.TaskName, "waiting " + dur(waitsSince(x))})
 		}
 	}
 	ready := append([]Todo(nil), b.Ready...)
-	sort.SliceStable(ready, func(i, j int) bool { return ready[i].Gate.OpenedAt < ready[j].Gate.OpenedAt })
+	sort.SliceStable(ready, func(i, j int) bool { return ready[i].Gate.OpenedAt > ready[j].Gate.OpenedAt })
 	for _, groups := range []struct {
 		ts   []Todo
 		what string

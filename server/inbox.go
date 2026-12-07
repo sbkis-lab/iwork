@@ -14,7 +14,7 @@ type inboxItem struct {
 	Kind string // agent, asked, master, pr, ready, tool, proposal or decide
 	Chip string
 	Tone string // wait, bad, ready or decide
-	// Since is when it started waiting; the inbox puts the longest wait first.
+	// Since is when it started waiting; the inbox puts the newest first.
 	Since   string
 	Summary string
 	Agent   agentRow
@@ -127,8 +127,9 @@ func proposalOf(a AssistantAction) proposalRow {
 	return p
 }
 
-// inbox merges what waits on the operator into one list, the longest wait
-// first, with tools that need fixing and failing checks above everything,
+// inbox merges what waits on the operator into one list, the newest first: what
+// has waited for days was left for a reason, while something new may be quick to
+// answer. Above it all are tools that need fixing and failing checks above everything,
 // since they hold up the rest.
 func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inboxItem {
 	var out []inboxItem
@@ -165,11 +166,7 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 		if sum == "" {
 			sum = a.Last.Text
 		}
-		since := a.StateAt
-		if a.State != "waiting" && a.Attn != nil && len(a.Attn.Questions) > 0 {
-			since = a.Attn.Questions[0].CreatedAt
-		}
-		it := inboxItem{Kind: "agent", Chip: "waiting", Tone: "wait", Since: since, Agent: a, Summary: sum, Answer: forms[a.ID]}
+		it := inboxItem{Kind: "agent", Chip: "waiting", Tone: "wait", Since: waitsSince(a.Session), Agent: a, Summary: sum, Answer: forms[a.ID]}
 		if a.Attn != nil && len(a.Attn.Questions) > 0 {
 			it.Chip, it.Tone, it.question = "question", "decide", true
 		}
@@ -179,7 +176,7 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 		out = append(out, inboxItem{Kind: "master", Chip: "no master", Tone: "wait", Since: m.Since, Master: m, Spawn: s.spawnOn()})
 	}
 	for _, g := range b.askedRows() {
-		out = append(out, inboxItem{Kind: "asked", Chip: "session ended", Tone: "wait", Since: g.Questions[0].CreatedAt, Asked: g, question: true})
+		out = append(out, inboxItem{Kind: "asked", Chip: "session ended", Tone: "wait", Since: newestQuestion(g.Questions), Asked: g, question: true})
 	}
 	for _, t := range b.Ready {
 		since := t.CreatedAt
@@ -211,9 +208,26 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 		if out[i].question != out[j].question {
 			return out[i].question
 		}
-		return out[i].Since < out[j].Since
+		return out[i].Since > out[j].Since
 	})
 	return out
+}
+
+func newestQuestion(qs []QuestionItem) string {
+	at := ""
+	for _, q := range qs {
+		at = max(at, q.CreatedAt)
+	}
+	return at
+}
+
+// waitsSince is when a session last asked the operator something. A turn that
+// ends with the same questions open, after a failing check say, asks nothing new.
+func waitsSince(x Session) string {
+	if x.Attn != nil && len(x.Attn.Questions) > 0 {
+		return newestQuestion(x.Attn.Questions)
+	}
+	return x.StateAt
 }
 
 // inboxGroup is one labelled part of the inbox, its rows in the inbox's order.

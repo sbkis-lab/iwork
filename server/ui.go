@@ -834,7 +834,7 @@ func (s *Server) uiOverview(w http.ResponseWriter, r *http.Request) {
 // decideTodos are the open decide todos, a project's or every one, that are
 // not waiting on a gate: questions only the operator can settle.
 func (s *Server) decideTodos(ctx context.Context, projectID string) []Todo {
-	ts, _ := s.store.Todos(ctx, TodoFilter{ProjectID: projectID, Status: "open", Kind: "decide", Asc: true})
+	ts, _ := s.store.Todos(ctx, TodoFilter{ProjectID: projectID, Status: "open", Kind: "decide"})
 	var out []Todo
 	for _, t := range ts {
 		if !t.Waiting() {
