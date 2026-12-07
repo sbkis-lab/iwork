@@ -1413,6 +1413,44 @@
       box.focus();
     }
   }, true);
+  // The review master's conversation can be widened over the main column; the
+  // choice is kept per browser.
+  var wideKey = "iwork.review.wide";
+  function placeWide() {
+    var cr = document.getElementById("cr");
+    var main = cr && cr.querySelector(".cr-main");
+    if (!main) return;
+    var r = main.getBoundingClientRect();
+    cr.style.setProperty("--chat-left", r.left + "px");
+    cr.style.setProperty("--chat-width", r.width + "px");
+  }
+  function setWide(on) {
+    var cr = document.getElementById("cr");
+    var b = document.getElementById("cr-widen");
+    if (!cr) return;
+    cr.classList.toggle("chat-wide", on);
+    if (b) {
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+      b.textContent = on ? "Narrow" : "Widen";
+    }
+    if (on) placeWide();
+    try { localStorage.setItem(wideKey, on ? "1" : ""); } catch (_) {}
+  }
+  function keepWide() {
+    var on = false;
+    try { on = localStorage.getItem(wideKey) === "1"; } catch (_) {}
+    if (document.getElementById("cr")) setWide(on);
+  }
+  document.addEventListener("click", function (e) {
+    if (e.target.closest && e.target.closest("#cr-widen")) setWide(!document.getElementById("cr").classList.contains("chat-wide"));
+  });
+  document.addEventListener("keydown", function (e) {
+    var cr = document.getElementById("cr");
+    if (e.key === "Escape" && cr && cr.classList.contains("chat-wide")) setWide(false);
+  });
+  window.addEventListener("resize", placeWide);
+  document.addEventListener("htmx:afterSettle", keepWide);
+  keepWide();
   // The conversation follows its newest line unless the reader scrolled up.
   var chatEnd = true;
   document.addEventListener("htmx:beforeSwap", function (e) {

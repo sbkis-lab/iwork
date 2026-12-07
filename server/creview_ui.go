@@ -480,18 +480,19 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 			changed = append(changed, tableView{t, s.codeView(ctx, c, t.Code, "")})
 		}
 	}
-	ready, sending, again, open := 0, false, false, false
+	ready, sending, again, open, sentN := 0, false, false, false, 0
 	due := len(s.toCheck(ctx, c))
 	for _, p := range prs {
 		again = again || len(p.Rounds) > 0
 		open = open || p.PostState != "posted"
+		sentN += b2i(p.PostState == "posted")
 		sending = sending || p.PostState == "posting"
 		if p.Verdict != "" && p.Verdict != "skip" && p.PostState != "posted" {
 			ready++
 		}
 	}
 	for k, v := range map[string]any{"PRs": prs, "Findings": findings, "Picked": picked, "Bar": bar, "Total": total, "Rest": rest, "Folded": folded, "O": o, "Claims": claims, "Behaviour": behaviour, "Others": others,
-		"Changed": changed, "Diagram": tableDiagram(o), "Moved": moved, "Groups": groupFindings(findings), "Due": due, "Again": again, "AllSent": c.allSent(), "Settling": c.State == "ready" && open, "ReadyPRs": ready, "Sending": sending, "Chat": s.reviewChat(ctx, c)} {
+		"Changed": changed, "Diagram": tableDiagram(o), "Moved": moved, "Groups": groupFindings(findings), "Due": due, "Again": again, "AllSent": c.allSent(), "Settling": c.State == "ready" && open, "SentN": sentN, "OpenN": len(c.PRs) - sentN, "ReadyPRs": ready, "Sending": sending, "Chat": s.reviewChat(ctx, c)} {
 		d[k] = v
 	}
 	if c.Overview.Title != "" {

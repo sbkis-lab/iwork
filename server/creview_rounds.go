@@ -118,6 +118,15 @@ func (f Finding) unsettled() bool {
 	return f.Round > 0 && f.Outcome != "fixed" && f.State != "dismissed"
 }
 
+// Last is the latest sending, Earlier those before it.
+func (p ReviewPR) Last() ReviewRound { return p.lastRound() }
+func (p ReviewPR) Earlier() []ReviewRound {
+	if len(p.Rounds) < 2 {
+		return nil
+	}
+	return p.Rounds[:len(p.Rounds)-1]
+}
+
 func (p ReviewPR) lastRound() ReviewRound {
 	if len(p.Rounds) == 0 {
 		return ReviewRound{}
