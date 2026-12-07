@@ -25,6 +25,7 @@ import (
 const stubClaude = `#!/bin/sh
 d="$STUB_DIR"
 { for a in "$@"; do printf '%s\0' "$a"; done; printf -- '--end--\0'; } >> "$d/argv"
+p=""; for a in "$@"; do [ "$p" = --mcp-config ] && { cat "$a"; echo; } >> "$d/mcp"; p="$a"; done
 env | grep '^IWORK_' | sort > "$d/env"
 prompt="$(cat)"
 printf '%s\n' "$prompt" >> "$d/stdin"
@@ -241,8 +242,12 @@ func TestAssistantTurnRunsClaudeHeadlessAndResumes(t *testing.T) {
 			Headers   map[string]string
 		} `json:"mcpServers"`
 	}
-	if err := json.Unmarshal([]byte(flagValue(first, "--mcp-config")), &mcp); err != nil || len(mcp.Servers) != 1 {
-		t.Fatalf("--mcp-config adds the iwork server: %q %v", flagValue(first, "--mcp-config"), err)
+	cfgFile := flagValue(first, "--mcp-config")
+	if err := json.Unmarshal([]byte(strings.SplitN(r.read("mcp"), "\n", 2)[0]), &mcp); err != nil || len(mcp.Servers) != 1 {
+		t.Fatalf("--mcp-config adds the iwork server: %q %v", r.read("mcp"), err)
+	}
+	if _, err := os.Stat(cfgFile); !os.IsNotExist(err) {
+		t.Errorf("the file with the server's address and key goes with its turn: %v", err)
 	}
 	if srv := mcp.Servers["iwork"]; srv.Type != "http" || srv.URL != r.c.base+"/mcp" || srv.Headers[mcpThreadHeader] != id || srv.Headers["Authorization"] != "" {
 		t.Errorf("the iwork server: %+v", srv)
@@ -1117,11 +1122,11 @@ func TestAssistantMCPConfigCarriesTheTokenAndTheConversation(t *testing.T) {
 	if srv.URL != "http://127.0.0.1:7420/mcp" || srv.Headers["Authorization"] != "Bearer s3cret" || srv.Headers[mcpThreadHeader] != "thread-1" {
 		t.Errorf("%+v", srv)
 	}
-	args := cfg.claudeArgs("system", "", "sess", "thread-1")
-	if got := flagValue(args, "--mcp-config"); got != cfg.mcpConfig("thread-1") {
-		t.Errorf("--mcp-config %q", got)
+	args := cfg.claudeArgs("system", "", "sess", "/tmp/mcp.json")
+	if got := flagValue(args, "--mcp-config"); got != "/tmp/mcp.json" || strings.Contains(strings.Join(args, " "), "s3cret") {
+		t.Errorf("the token is in a file, not on the command line: %q", args)
 	}
-	if has((AssistantConfig{}).claudeArgs("system", "", "sess", "t"), "--mcp-config") {
+	if has((AssistantConfig{}).claudeArgs("system", "", "sess", ""), "--mcp-config") {
 		t.Error("with no server URL there is nothing to point Claude Code at")
 	}
 }

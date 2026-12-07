@@ -638,8 +638,13 @@ func (s *Server) writeMCPConfig(key string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// CreateTemp makes it readable by its owner alone.
-	f, err := os.CreateTemp("", "iwork-review-mcp-*.json")
+	return writePrivate("iwork-review-mcp-*.json", b)
+}
+
+// writePrivate writes b to a new temporary file; CreateTemp makes it readable
+// by its owner alone.
+func writePrivate(pattern string, b []byte) (string, error) {
+	f, err := os.CreateTemp("", pattern)
 	if err != nil {
 		return "", err
 	}

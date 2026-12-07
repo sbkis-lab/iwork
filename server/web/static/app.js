@@ -321,6 +321,12 @@
   document.addEventListener("htmx:afterSettle", function (e) {
     var d = e.detail;
     var t = d.elt;
+    if (kept && kept.target === d.target) {
+      var root = e.target && e.target.nodeType === 1 ? e.target : document;
+      var f = findFocus(root, kept.key) || (kept.row && root.querySelector(".acts button, .acts summary"));
+      if (f && (document.activeElement === document.body || !document.contains(document.activeElement))) f.focus({ preventScroll: true });
+      kept = null;
+    }
     if (t.classList && t.classList.contains("tile-body")) {
       pinTiles(t.parentNode);
       return;
@@ -335,12 +341,6 @@
     } else if (keepY !== null && t.id === "main") {
       if (window.scrollY !== keepY) window.scrollTo(0, keepY);
       keepY = null;
-    }
-    if (kept && kept.target === d.target) {
-      var root = e.target && e.target.nodeType === 1 ? e.target : document;
-      var f = findFocus(root, kept.key) || (kept.row && root.querySelector(".acts button, .acts summary"));
-      if (f && (document.activeElement === document.body || !document.contains(document.activeElement))) f.focus({ preventScroll: true });
-      kept = null;
     }
   });
 
@@ -1803,6 +1803,7 @@
   // waiting, G then P the project. Only the drawer's own box lets Cmd-J
   // through while typing.
   var gAt = 0;
+  var typedAt = 0;
   var mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
   document.addEventListener("keydown", function (e) {
     if ((mac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key === "j" || e.key === "J")) {
@@ -1828,9 +1829,18 @@
       }
       return;
     }
-    if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || (sw && !sw.hidden)) return;
     var t = e.target;
-    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) {
+      typedAt = Date.now();
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented || (sw && !sw.hidden)) return;
+    // A refresh can take the focus from a box mid-word: the next letters are
+    // still typing, not shortcuts, and n once sent a message to another session.
+    if (Date.now() - typedAt < 1000) {
+      typedAt = Date.now();
+      return;
+    }
     var k = (e.key || "").toLowerCase();
     if (k === "g") {
       gAt = Date.now();

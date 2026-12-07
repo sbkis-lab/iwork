@@ -215,6 +215,7 @@
 {{define "msgbox"}}{{if ne .State "ended"}}<form class="msgbox" method="post" action="/s/{{.ID}}/message" hx-post="/s/{{.ID}}/message" hx-swap="none">
   <textarea name="text" rows="2" maxlength="20000" placeholder="Message {{if eq .Role "master"}}the master{{with .ProjectName}} of {{.}}{{end}}{{else if .TaskName}}{{.TaskName}}{{else}}this session{{end}}: Enter sends, Shift+Enter is a new line" aria-label="Message to {{if eq .Role "master"}}the master{{else if .TaskName}}{{.TaskName}}{{else}}the session{{end}}"></textarea>
   <div class="msg-side">
+    <span class="msg-to small muted">to {{if eq .Role "master"}}the master{{with .ProjectName}} of {{.}}{{end}}{{else if .TaskName}}{{.TaskName}}{{else}}this session{{end}}</span>
     <button>Send</button>
     <label class="small muted" title="Wait until the agent's current turn ends instead of steering it now"><input type="checkbox" name="after" value="1"> after this turn</label>
   </div>

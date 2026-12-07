@@ -252,8 +252,10 @@ func (c AssistantConfig) mcpConfig(thread string) string {
 
 // claudeArgs is one turn's command line; the prompt goes on stdin, so no
 // prompt can be read as a flag or swallowed by --allowedTools. The operator's
-// own MCP servers stay: iwork's is added to them, not put in their place.
-func (c AssistantConfig) claudeArgs(system, resume, newSession, thread string) []string {
+// own MCP servers stay: iwork's, from mcpFile, is added to them, not put in
+// their place. The file carries the server's token, which on the command line
+// any process of the machine could read.
+func (c AssistantConfig) claudeArgs(system, resume, newSession, mcpFile string) []string {
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--model", c.Model, "--permission-mode", "dontAsk", "--permission-prompts", "none",
 		"--tools", strings.Join(builtinTools(c.allow()), ","), "--append-system-prompt", system}
@@ -264,8 +266,8 @@ func (c AssistantConfig) claudeArgs(system, resume, newSession, thread string) [
 	settings, _ := json.Marshal(map[string]any{"disableAllHooks": false, "hooks": map[string]any{
 		"PreToolUse": []any{map[string]any{"matcher": "*", "hooks": []any{hook}}}}})
 	args = append(args, "--settings", string(settings))
-	if c.ServerURL != "" {
-		args = append(args, "--mcp-config", c.mcpConfig(thread))
+	if mcpFile != "" {
+		args = append(args, "--mcp-config", mcpFile)
 	}
 	if resume != "" {
 		args = append(args, "--resume", resume)
@@ -875,7 +877,19 @@ func (a *assistant) start(reqCtx, runCtx context.Context, th AssistantThread, pr
 	cfg := a.cfg
 	cfg.Model = t.model
 	cfg.Token = a.s.config.Token
-	cmd := exec.CommandContext(runCtx, cfg.Claude, cfg.claudeArgs(system, session, fresh, th.ID)...)
+	mcp := ""
+	if cfg.ServerURL != "" {
+		if mcp, err = writePrivate("iwork-assistant-mcp-*.json", []byte(cfg.mcpConfig(th.ID))); err != nil {
+			return err
+		}
+	}
+	started := false
+	defer func() {
+		if !started && mcp != "" {
+			os.Remove(mcp)
+		}
+	}()
+	cmd := exec.CommandContext(runCtx, cfg.Claude, cfg.claudeArgs(system, session, fresh, mcp)...)
 	cmd.Dir = a.cfg.Dir
 	cmd.Env = a.env(th.ID)
 	cmd.Stdin = strings.NewReader(prompt)
@@ -891,8 +905,14 @@ func (a *assistant) start(reqCtx, runCtx context.Context, th AssistantThread, pr
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	started = true
 	a.wg.Add(1)
-	go a.run(runCtx, th, t, cmd, stdout, stderr)
+	go func() {
+		a.run(runCtx, th, t, cmd, stdout, stderr)
+		if mcp != "" {
+			os.Remove(mcp)
+		}
+	}()
 	return nil
 }
 

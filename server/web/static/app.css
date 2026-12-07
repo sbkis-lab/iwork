@@ -925,6 +925,7 @@ form.stack textarea.mono { font-family: var(--mono); font-size: 13px; }
 .msgbox textarea { flex: 1; min-width: 0; min-height: 54px; max-height: calc(8 * 1.45em + 14px); resize: none; overflow-y: auto; font-size: 13.5px; line-height: 1.45; padding: 6px 8px; }
 .msg-side { flex: none; display: flex; flex-direction: column; gap: 6px; width: 112px; }
 .msg-side button { width: 100%; }
+.msg-side .msg-to { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
 .msg-side label { white-space: nowrap; display: flex; gap: 4px; align-items: center; justify-content: center; }
 .fullbody + .msgbox { border: 1px solid var(--line); border-radius: 6px; margin-top: 10px; }
 .add-repo { position: relative; margin-left: auto; }
