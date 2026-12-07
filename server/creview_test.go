@@ -326,6 +326,9 @@ func TestCodeReviewFromStartToGitHub(t *testing.T) {
 	edits := make(chan int, 1)
 	r.gh.during = func() {
 		r.gh.during = nil
+		if page := r.page("/review/1"); !strings.Contains(page, ">Submitting…</button>") || !strings.Contains(page, "sending: request changes") {
+			t.Error("the page says it is being sent")
+		}
 		go func() {
 			code, _ := r.post(fmt.Sprintf("/review/1/finding/%d/comment", f.ID), url.Values{"text": {"Too late."}})
 			edits <- code

@@ -367,14 +367,15 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 			changed = append(changed, tableView{t, s.codeView(ctx, c, t.Code, "")})
 		}
 	}
-	ready := 0
+	ready, sending := 0, false
 	for _, p := range prs {
+		sending = sending || p.PostState == "posting"
 		if p.Verdict != "" && p.Verdict != "skip" && p.PostState != "posted" {
 			ready++
 		}
 	}
 	for k, v := range map[string]any{"PRs": prs, "Findings": findings, "Picked": picked, "Bar": bar, "Total": total, "Rest": rest, "Folded": folded, "O": o, "Claims": claims, "Behaviour": behaviour, "Others": others,
-		"Changed": changed, "Diagram": tableDiagram(o), "Moved": moved, "ReadyPRs": ready, "Chat": s.reviewChat(ctx, c)} {
+		"Changed": changed, "Diagram": tableDiagram(o), "Moved": moved, "ReadyPRs": ready, "Sending": sending, "Chat": s.reviewChat(ctx, c)} {
 		d[k] = v
 	}
 	if c.Overview.Title != "" {

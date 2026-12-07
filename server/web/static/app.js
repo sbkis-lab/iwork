@@ -1072,6 +1072,56 @@
     }
   }
 
+  // A pressed button shows it is at work until the server answers, and a second
+  // press does nothing. A refresh in between redraws the page, so it is shown again.
+  var busy = [];
+  function pressed(d) {
+    var elt = d.elt;
+    if (elt.matches("button")) return elt;
+    if (!elt.matches("form")) return null;
+    var ev = d.requestConfig && d.requestConfig.triggeringEvent;
+    return (ev && ev.submitter) || elt.querySelector("button:not([type=button])");
+  }
+  function showBusy(b) {
+    b.btn.setAttribute("aria-busy", "true");
+    if (b.btn.dataset.doing && b.btn.textContent !== b.btn.dataset.doing) {
+      b.label = b.btn.textContent;
+      b.btn.textContent = b.btn.dataset.doing;
+    }
+  }
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var d = e.detail;
+    if (e.defaultPrevented || !d.requestConfig || d.requestConfig.verb !== "post" || !d.elt.matches) return;
+    var btn = pressed(d);
+    if (!btn) return;
+    if (btn.getAttribute("aria-busy") === "true" || busy.some(function (b) { return b.btn === btn; })) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    // Later listeners may still turn the request down.
+    var b = { btn: btn, xhr: d.xhr };
+    setTimeout(function () {
+      if (e.defaultPrevented || b.done) return;
+      busy.push(b);
+      showBusy(b);
+    }, 0);
+    d.xhr.addEventListener("loadend", function () {
+      b.done = true;
+      // What was sent is gone from the page after its next refresh; until then
+      // the button must not invite a second press.
+      if (btn.dataset.doing && d.xhr.status >= 200 && d.xhr.status < 300) setTimeout(release, 3000, b);
+      else release(b);
+    });
+  }, true);
+  function release(b) {
+    if (busy.indexOf(b) < 0) return;
+    busy = busy.filter(function (x) { return x !== b; });
+    b.btn.removeAttribute("aria-busy");
+    if (b.label && b.btn.textContent === b.btn.dataset.doing) b.btn.textContent = b.label;
+  }
+  document.addEventListener("htmx:afterSettle", function () { busy.forEach(showBusy); });
+
   // Where a row's refusal is told: beside its text, since the cell its buttons
   // are in is narrow.
   function hostOf(elt) {
