@@ -45,6 +45,8 @@ type codeView struct {
 	// Head is the commit shown, and OldPath the file's name before it, if that
 	// was another: a comment says which code it was written on.
 	Head, OldPath string
+	// At is set when that commit is older than the review's.
+	At string
 }
 
 // codeView draws a pointer. What cannot be read says so in its place: a page
@@ -87,8 +89,11 @@ func (s *Server) codeView(ctx context.Context, c CodeReview, ref *CodeRef, label
 	case ref.Old:
 		v.Chip = "before"
 	}
-	v.Commentable = f != nil && !ref.Old && c.State == "ready" && p.PostState != "posted"
+	v.Commentable = f != nil && !ref.Old && c.State == "ready" && p.PostState != "posted" && !p.Past
 	v.Head = p.HeadOID
+	if p.Past {
+		v.At = shortOID(p.HeadOID)
+	}
 	if f != nil && f.Old != f.New {
 		v.OldPath = f.Old
 	}
@@ -108,6 +113,48 @@ type findingView struct {
 	Own      bool
 	Sent     bool
 	Editable bool
+	// New is a finding made after the review was sent.
+	New bool
+	// Now is what shows its outcome; Said and SaidAt what its author was told.
+	Now          []evidenceView
+	Said, SaidAt string
+}
+
+func (v findingView) OutcomeLabel() string {
+	if v.Own && v.Outcome == "disputed" {
+		return "its agent disagrees"
+	}
+	return v.Finding.OutcomeLabel()
+}
+
+// findingGroup is findings under a heading, which a review that was sent and
+// checked again has.
+type findingGroup struct {
+	Label    string
+	Findings []findingView
+}
+
+func groupFindings(fs []findingView) []findingGroup {
+	checked := slices.ContainsFunc(fs, func(v findingView) bool { return v.Outcome != "" || v.New })
+	if !checked {
+		return []findingGroup{{Findings: fs}}
+	}
+	gs := []findingGroup{{Label: "Not settled"}, {Label: "New since you sent it"}, {Label: "Sent, not checked yet"}, {Label: "Not sent"}, {Label: "Fixed"}}
+	for _, v := range fs {
+		i := 3
+		switch {
+		case v.Outcome == "fixed":
+			i = 4
+		case v.Outcome != "":
+			i = 0
+		case v.Round > 0:
+			i = 2
+		case v.New:
+			i = 1
+		}
+		gs[i].Findings = append(gs[i].Findings, v)
+	}
+	return slices.DeleteFunc(gs, func(g findingGroup) bool { return len(g.Findings) == 0 })
 }
 
 // lineWidth is an excerpt's widest line, counting a tab as four.
@@ -128,9 +175,33 @@ func (s *Server) findingView(ctx context.Context, c CodeReview, f Finding) findi
 	if p != nil {
 		v.Own = p.Own
 		v.Editable = f.PostedAt == "" && p.PostState != "posted" && p.PostState != "posting"
+		v.New = p.isNew(f)
+		if f.Round > 0 && f.Round <= len(p.Rounds) {
+			r := p.Rounds[f.Round-1]
+			v.SaidAt = r.SentAt
+			for _, x := range r.Findings {
+				if x.Ref == f.Ref() {
+					v.Said = x.Comment
+				}
+			}
+		}
 	}
-	var all []evidenceView
-	for _, e := range f.Evidence {
+	was := c
+	if len(f.EvidenceAt) > 0 {
+		was = c.at(f.EvidenceAt)
+	}
+	v.Show = s.evidenceViews(ctx, was, f.Evidence, f)
+	if f.Checked.When != "" {
+		v.Now = s.evidenceViews(ctx, c.at(f.Checked.At), f.Checked.Evidence, Finding{})
+	}
+	return v
+}
+
+// evidenceViews draws evidence at c's commits, and the line an operator's own
+// comment is on.
+func (s *Server) evidenceViews(ctx context.Context, c CodeReview, es []Evidence, f Finding) []evidenceView {
+	var all, out []evidenceView
+	for _, e := range es {
 		v := evidenceView{Evidence: e}
 		if e.Gone && e.Code != nil {
 			v.View = &codeView{PR: e.Code.PR, Path: e.Code.Path, Label: e.Label, Err: "A push since then changed this code."}
@@ -152,9 +223,9 @@ func (s *Server) findingView(ctx context.Context, c CodeReview, f Finding) findi
 			e.Pair = &all[i+1]
 			i++
 		}
-		v.Show = append(v.Show, e)
+		out = append(out, e)
 	}
-	return v
+	return out
 }
 
 var (
@@ -239,11 +310,53 @@ type prView struct {
 	Verdicts   []verdictView
 	Picks      []Finding
 	Event      string
-	// Moved is set when the PR has commits the review has not read.
+	// Moved is set when the PR has commits the review has not read; Fresh when
+	// iwork has counted them.
 	Moved  bool
+	Fresh  bool
+	Counts []outcomeCount
 	Now    string
 	Checks string
 	State  string
+}
+
+// NewsURL is GitHub's page of just the new commits; after a force-push it can
+// only compare the two.
+func (p prView) NewsURL() string {
+	span := p.readAt() + ".." + p.Now
+	if p.News.Rewritten {
+		return "https://github.com/" + p.Repo + "/compare/" + span
+	}
+	return p.URL() + "/files/" + span
+}
+
+type outcomeCount struct {
+	N           int
+	Label, Tone string
+}
+
+// outcomes counts what became of the findings sent on a PR.
+func outcomes(c CodeReview, p ReviewPR) []outcomeCount {
+	var out []outcomeCount
+	for _, o := range findingOutcomes {
+		n := 0
+		for _, f := range c.Findings {
+			n += b2i(f.Round > 0 && f.PR() == p.Ref() && f.Outcome == o)
+		}
+		if n > 0 {
+			f := Finding{Outcome: o}
+			label := findingView{Finding: f, Own: p.Own}.OutcomeLabel()
+			out = append(out, outcomeCount{n, label, f.OutcomeTone()})
+		}
+	}
+	return out
+}
+
+// news is whether a PR moved on from what its review read, and whether iwork has
+// counted by how much.
+func (p ReviewPR) news(pr PullRequest) (moved, counted bool) {
+	moved = pr.HeadOID != "" && p.readAt() != "" && pr.HeadOID != p.readAt() && pr.State == "open"
+	return moved, moved && p.News.From == p.readAt() && p.News.Head == pr.HeadOID
 }
 
 type verdictView struct {
@@ -276,13 +389,13 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 	}
 	moved := false
 	for _, p := range c.PRs {
-		v := prView{ReviewPR: p, Picks: c.picks(p)}
+		v := prView{ReviewPR: p, Picks: c.picks(p), Counts: outcomes(c, p)}
 		for _, k := range verdictsFor(p.Own) {
 			v.Verdicts = append(v.Verdicts, verdictView{k, verdictLabels[k], p.Verdict == k})
 		}
 		if pr, err := s.store.PR(ctx, p.Ref()); err == nil {
 			v.Now, v.Checks, v.State = pr.HeadOID, pr.Checks, pr.State
-			v.Moved = pr.HeadOID != "" && p.HeadOID != "" && pr.HeadOID != p.HeadOID && pr.State == "open"
+			v.Moved, v.Fresh = p.news(pr)
 			moved = moved || v.Moved
 		}
 		if tree, err := s.reviewTree(ctx, p); err == nil {
@@ -327,7 +440,7 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 	picked := 0
 	for _, f := range c.Findings {
 		findings = append(findings, s.findingView(ctx, c, f))
-		if f.Picked() {
+		if f.Picked() && (f.PostedAt == "" || c.allSent()) {
 			picked++
 		}
 	}
@@ -367,15 +480,18 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 			changed = append(changed, tableView{t, s.codeView(ctx, c, t.Code, "")})
 		}
 	}
-	ready, sending := 0, false
+	ready, sending, again, open := 0, false, false, false
+	due := len(s.toCheck(ctx, c))
 	for _, p := range prs {
+		again = again || len(p.Rounds) > 0
+		open = open || p.PostState != "posted"
 		sending = sending || p.PostState == "posting"
 		if p.Verdict != "" && p.Verdict != "skip" && p.PostState != "posted" {
 			ready++
 		}
 	}
 	for k, v := range map[string]any{"PRs": prs, "Findings": findings, "Picked": picked, "Bar": bar, "Total": total, "Rest": rest, "Folded": folded, "O": o, "Claims": claims, "Behaviour": behaviour, "Others": others,
-		"Changed": changed, "Diagram": tableDiagram(o), "Moved": moved, "ReadyPRs": ready, "Sending": sending, "Chat": s.reviewChat(ctx, c)} {
+		"Changed": changed, "Diagram": tableDiagram(o), "Moved": moved, "Groups": groupFindings(findings), "Due": due, "Again": again, "AllSent": c.allSent(), "Settling": c.State == "ready" && open, "ReadyPRs": ready, "Sending": sending, "Chat": s.reviewChat(ctx, c)} {
 		d[k] = v
 	}
 	if c.Overview.Title != "" {
@@ -514,15 +630,32 @@ func (s *Server) uiReviewFile(w http.ResponseWriter, r *http.Request) {
 	s.reviewFragment(w, "crfile", pageData{"Hunks": hunks, "More": len(f.Hunks) - len(hunks), "URL": p.URL() + "/files"})
 }
 
+// reviewRow is a review in the list, with what was pushed since it was read.
+type reviewRow struct {
+	CodeReview
+	Moved   bool
+	Commits int
+}
+
 func (s *Server) uiCodeReviews(w http.ResponseWriter, r *http.Request) {
 	cs, err := s.store.CodeReviews(r.Context(), "")
 	if err != nil {
 		s.uiStoreError(w, r, err)
 		return
 	}
-	var open, past []CodeReview
-	for _, c := range cs {
+	var open, past []reviewRow
+	for _, x := range cs {
+		c := reviewRow{CodeReview: x}
 		c.Runs, _ = s.store.reviewRuns(r.Context(), c.ID)
+		for _, p := range c.PRs {
+			if pr, err := s.store.PR(r.Context(), p.Ref()); err == nil && c.State != "closed" {
+				moved, counted := p.news(pr)
+				c.Moved = c.Moved || moved
+				if counted {
+					c.Commits += p.News.Commits
+				}
+			}
+		}
 		if c.State == "submitted" || c.State == "closed" {
 			past = append(past, c)
 		} else {
@@ -720,7 +853,7 @@ func (s *Server) uiReviewDo(w http.ResponseWriter, r *http.Request) {
 			flash(w, r, "Closed. Its findings stay readable.")
 		}
 	case "reopen":
-		to := "ready"
+		to := c.restState()
 		if c.ReadyAt == "" {
 			to = "failed"
 		}
@@ -900,8 +1033,8 @@ func cutRunes(s string, n int) string {
 	return s
 }
 
-// reviewsOnPRs is what the PR page says about reviews: the open review each PR
-// is in, and the groups worth reviewing together.
+// reviewsOnPRs is what the PR page says about reviews: the review each PR is in,
+// open before sent, and the groups worth reviewing together.
 type reviewsOnPRs struct {
 	Open   []CodeReview
 	In     map[string]CodeReview
@@ -920,6 +1053,14 @@ func (s *Server) reviewsOnPRs(ctx context.Context, lists ...[]PullRequest) revie
 	for _, c := range out.Open {
 		for _, p := range c.PRs {
 			out.In[strings.ToLower(p.Ref().String())] = c
+		}
+	}
+	sent, _ := s.store.CodeReviews(ctx, ` AND state = 'submitted'`)
+	for _, c := range sent {
+		for _, p := range c.PRs {
+			if k := strings.ToLower(p.Ref().String()); out.In[k].ID == 0 {
+				out.In[k] = c
+			}
 		}
 	}
 	for _, prs := range lists {

@@ -28,6 +28,8 @@ case "$(head -c 400 "$STUB_DIR/prompt.$$")" in
   *"not complete yet"*) turn=gaps ;;
   *"operator writes"*) turn=chat ;;
   *"authors pushed"*) turn=update ;;
+  *"Nobody pushed"*) turn=recheck ;;
+  *"have not recorded"*) turn=unrecorded ;;
   *"interrupted"*) turn=resumed ;;
   *) turn=unknown ;;
 esac
@@ -67,6 +69,7 @@ type reviewGH struct {
 	posted []ghReview
 	fail   error
 	list   string
+	talk   string
 }
 
 func (g *reviewGH) run(_ context.Context, args ...string) ([]byte, error) {
@@ -102,6 +105,8 @@ func (g *reviewGH) run(_ context.Context, args ...string) ([]byte, error) {
 		return []byte(`{"html_url":"https://github.com/acme/api/pull/7#r1"}`), nil
 	case strings.Contains(line, "submittedAt url"):
 		return []byte(g.list), nil
+	case strings.Contains(line, "reviewThreads"):
+		return []byte(g.talk), nil
 	}
 	return []byte(`{}`), nil
 }

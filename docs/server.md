@@ -402,9 +402,27 @@ request can approve it. An approval is refused when the PR has commits you have
 not reviewed. If GitHub does not answer, iwork looks for the review there before
 it sends it again.
 
-When a PR gets new commits the page says so and stays where it is until you
-press **Update the review**. Findings move with their code; one whose code
-changed is marked, and the master reads only what is different.
+When a PR gets new commits the page says how many and how big they are (the
+author's own, without what they merged in or only rebased), links to just those
+changes, and stays where it is until you press **Update the review** (**Check my
+findings** once you have sent some). Findings
+move with their code; one whose code changed is marked, and the master reads only
+what is different.
+
+**A review goes on after you sent it.** Its page says what you sent, when and at
+which commit. **Check my findings** has the same master look at each finding you
+sent: fixed, partly fixed, not fixed, or the author disagrees, with the code or
+the words that show it. It reads what was said on GitHub since, or what your own
+PR's agent wrote, but only the code makes a finding fixed. It also looks for new
+problems in what was pushed. Then the PR can be settled again: findings that are
+not fixed are ticked, with a comment about what is left; those the author
+disagrees with are yours to judge. What you sent before stays as it was, with the
+code at that commit.
+
+iwork never starts that check itself. A review you sent becomes *ready for you*
+again when its author asks for your review again, or, on your own PR, when there
+are new commits and the task's agent has finished its turn. **Review** on a PR you
+have sent a review of opens that review; close it first to start from nothing.
 
 The agents are the agent types `review-master` and `review-finder` on the
 Agents page: change their instructions, model or CLI there, or name other types

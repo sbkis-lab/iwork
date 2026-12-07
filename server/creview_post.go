@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -121,6 +122,14 @@ func (s *Server) claimPost(ctx context.Context, id int64, ref PRRef) (CodeReview
 		if err := tx.QueryRowContext(ctx, `SELECT post_state FROM code_review_prs WHERE review_id = ? AND repo = ? AND number = ?`, id, ref.Repo, ref.Number).Scan(&was); err != nil {
 			return err
 		}
+		// An update may have begun since the caller looked; it moves the commits.
+		var state string
+		if err := tx.QueryRowContext(ctx, `SELECT state FROM code_reviews WHERE id = ?`, id).Scan(&state); err != nil {
+			return err
+		}
+		if state != "ready" && state != "submitted" {
+			return conflictf("the review is being updated; send it when that is done")
+		}
 		if was != "" && was != "unsure" {
 			return nil
 		}
@@ -153,10 +162,8 @@ func (s *Store) endPost(ctx context.Context, id int64, ref PRRef, state, note, l
 		if state != "posted" {
 			return nil
 		}
-		for _, f := range sent {
-			if _, err := tx.ExecContext(ctx, `UPDATE code_review_findings SET posted_at = ? WHERE id = ?`, at, f.ID); err != nil {
-				return err
-			}
+		if err := s.addRound(ctx, tx, id, ref, link, at.(string), sent); err != nil {
+			return err
 		}
 		var left int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM code_review_prs WHERE review_id = ? AND post_state != 'posted' AND verdict != 'skip'`, id).Scan(&left); err != nil || left > 0 {
@@ -340,6 +347,16 @@ func (s *Store) triedPost(ctx context.Context, p ReviewPR) error {
 	return err
 }
 
+// onGitHubsClock is a moment of ours, a little earlier in case its clock and
+// ours differ.
+func onGitHubsClock(at string) string {
+	t, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		return ""
+	}
+	return t.Add(-2 * time.Minute).UTC().Format(time.RFC3339)
+}
+
 // findPosted looks for a review that was sent without an answer: the operator's,
 // on the same commit, submitted since it was sent.
 func (s *Server) findPosted(ctx context.Context, p ReviewPR, rv ghReview) (string, error) {
@@ -374,12 +391,11 @@ func (s *Server) findPosted(ctx context.Context, p ReviewPR, rv ghReview) (strin
 	if res.Data.Repository.PullRequest == nil {
 		return "", fmt.Errorf("GitHub did not return %s", p.Short())
 	}
-	// The two clocks may differ a little.
-	since := ""
-	if t, err := time.Parse(time.RFC3339, p.TriedAt); err == nil {
-		since = t.Add(-2 * time.Minute).UTC().Format(time.RFC3339)
-	}
+	since := onGitHubsClock(p.TriedAt)
 	for _, g := range res.Data.Repository.PullRequest.Reviews.Nodes {
+		if slices.ContainsFunc(p.Rounds, func(r ReviewRound) bool { return r.URL == g.URL }) {
+			continue
+		}
 		if strings.EqualFold(g.Author.Login, res.Data.Viewer.Login) && g.Commit.OID == rv.CommitID && g.SubmittedAt >= since {
 			return cmp.Or(g.URL, p.URL()), nil
 		}
@@ -387,16 +403,20 @@ func (s *Server) findPosted(ctx context.Context, p ReviewPR, rv ghReview) (strin
 	return "", nil
 }
 
+// activeTask is the task working on a PR; its ID is empty when there is none.
+func (s *Server) activeTask(ctx context.Context, ref PRRef) prTask {
+	for _, t := range s.store.prTasks(ctx)[strings.ToLower(ref.String())] {
+		if t.Active {
+			return t
+		}
+	}
+	return prTask{}
+}
+
 // handReview gives the operator's comments on their own PR to the agent of the
 // task that opened it, as a document it is told to read.
 func (s *Server) handReview(ctx context.Context, c CodeReview, p ReviewPR, picks []Finding) error {
-	var task prTask
-	for _, t := range s.store.prTasks(ctx)[strings.ToLower(p.Ref().String())] {
-		if t.Active {
-			task = t
-			break
-		}
-	}
+	task := s.activeTask(ctx, p.Ref())
 	if task.ID == "" {
 		return errors.New("no active task is linked to this pull request; post the findings as comments instead")
 	}
@@ -413,12 +433,15 @@ func (s *Server) handReview(ctx context.Context, c CodeReview, p ReviewPR, picks
 	if to == nil {
 		return fmt.Errorf("no agent is running in task %s; open it (iwork claude %s) and send this again", task.Name, task.Name)
 	}
-	doc := fmt.Sprintf("reviews/%s-pr%d-own-%d.md", p.Name(), p.Number, c.ID)
+	doc, did := fmt.Sprintf("reviews/%s-pr%d-own-%d.md", p.Name(), p.Number, c.ID), "reviewed"
+	if n := len(p.Rounds); n > 0 {
+		doc, did = fmt.Sprintf("reviews/%s-pr%d-own-%d-round%d.md", p.Name(), p.Number, c.ID, n+1), "checked your fixes in"
+	}
 	if _, err := s.store.PutDoc(ctx, Scope{TaskID: task.ID, ProjectID: task.ProjectID}, doc, "report", []byte(ownReviewDoc(p, picks))); err != nil {
 		return err
 	}
-	m, err := s.sendMessage(ctx, to.ID, fmt.Sprintf("I reviewed %s at %s and picked %s for you to act on. Read them: iwork doc cat %s. For each one, check it against the code, then fix the real cause; if you think one is wrong, tell me why instead of changing the code. Push when they are all dealt with, and tell me what you did about each.",
-		p.Short(), shortOID(p.HeadOID), plural(len(picks), "finding"), doc), true)
+	m, err := s.sendMessage(ctx, to.ID, fmt.Sprintf("I %s %s at %s and picked %s for you to act on. Read them: iwork doc cat %s. For each one, check it against the code, then fix the real cause; if you think one is wrong, tell me why instead of changing the code. Push when they are all dealt with, and tell me what you did about each.",
+		did, p.Short(), shortOID(p.HeadOID), plural(len(picks), "finding"), doc), true)
 	if err != nil {
 		return err
 	}
@@ -440,13 +463,18 @@ func ownReviewDoc(p ReviewPR, picks []Finding) string {
 			fmt.Fprintf(&b, "`%s:%d`%s\n\n", f.Path, f.Line, map[bool]string{true: " (before the change)"}[f.OldSide])
 		}
 		b.WriteString(strings.TrimSpace(f.Comment) + "\n")
+		evidence := f.Evidence
+		if f.Round > 0 {
+			fmt.Fprintf(&b, "\nYou were handed this before. Now: %s. %s\n", map[bool]string{true: "you disagreed", false: f.OutcomeLabel()}[f.Outcome == "disputed"], f.Checked.Note)
+			evidence = f.Checked.Evidence
+		}
 		if f.Why != "" {
 			b.WriteString("\n" + f.Why + "\n")
 		}
 		if f.IfMerged != "" {
 			b.WriteString("\nIf merged: " + f.IfMerged + "\n")
 		}
-		for _, e := range f.Evidence {
+		for _, e := range evidence {
 			if e.Code != nil {
 				fmt.Fprintf(&b, "\n- `%s %s:%d-%d` %s", e.Code.PR, e.Code.Path, e.Code.Start, e.Code.End, e.Label)
 			}

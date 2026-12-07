@@ -53,6 +53,11 @@ type ReviewPR struct {
 	TriedAt                                string
 	Verdict, Summary                       string
 	PostState, PostNote, PostURL, PostedAt string
+	// Rounds are the times its review was sent, oldest first.
+	Rounds []ReviewRound
+	News   ReviewNews
+	// Past is set on one put back at older commits to show code as it was.
+	Past bool
 }
 
 func (p ReviewPR) Ref() PRRef { return PRRef{p.Repo, p.Number} }
@@ -125,6 +130,12 @@ type Finding struct {
 	Stale     string
 	PostedAt  string
 	CreatedAt string
+	// Round is the sending it last went out with, 0 for one never sent; Outcome
+	// is what became of it since.
+	Round      int
+	EvidenceAt reviewCommits
+	Outcome    string
+	Checked    Checked
 }
 
 // Ref names a finding on the page: F3, or Y1 for one the operator wrote.
@@ -428,16 +439,27 @@ func (s *Store) CreateCodeReview(ctx context.Context, refs []PRRef, title, by st
 	}
 	now := s.at()
 	err = s.tx(ctx, func(tx *sql.Tx) error {
-		open := map[int64]int{}
-		for _, r := range rows {
-			var other int64
-			e := tx.QueryRowContext(ctx, `SELECT c.id FROM code_reviews c JOIN code_review_prs p ON p.review_id = c.id
-				WHERE p.repo = ? COLLATE NOCASE AND p.number = ? AND c.server_id = ? AND c.state NOT IN ('submitted', 'closed') ORDER BY c.id DESC LIMIT 1`, r.ref.Repo, r.ref.Number, s.Self).Scan(&other)
-			if e == nil {
-				open[other]++
-			} else if !errors.Is(e, sql.ErrNoRows) {
-				return e
+		in := func(where string) (map[int64]int, error) {
+			found := map[int64]int{}
+			for _, r := range rows {
+				var other int64
+				e := tx.QueryRowContext(ctx, `SELECT c.id FROM code_reviews c JOIN code_review_prs p ON p.review_id = c.id
+					WHERE p.repo = ? COLLATE NOCASE AND p.number = ? AND c.server_id = ? AND c.state `+where+` ORDER BY c.id DESC LIMIT 1`, r.ref.Repo, r.ref.Number, s.Self).Scan(&other)
+				if e == nil {
+					found[other]++
+				} else if !errors.Is(e, sql.ErrNoRows) {
+					return nil, e
+				}
 			}
+			return found, nil
+		}
+		open, e := in("NOT IN ('submitted', 'closed')")
+		if e != nil {
+			return e
+		}
+		sent, e := in("= 'submitted'")
+		if e != nil {
+			return e
 		}
 		for other, n := range open {
 			if n == len(rows) {
@@ -445,6 +467,13 @@ func (s *Store) CreateCodeReview(ctx context.Context, refs []PRRef, title, by st
 				return nil
 			}
 			return conflictf("one of these pull requests is already in review %d; close that review first to review them together", other)
+		}
+		// One that was sent goes on there: it knows what was said.
+		for other, n := range sent {
+			if n == len(rows) {
+				id, existed = other, true
+				return nil
+			}
 		}
 		res, e := tx.ExecContext(ctx, `INSERT INTO code_reviews(title, state, started_by, server_id, created_at, updated_at) VALUES(?, 'queued', ?, ?, ?, ?)`, title, by, s.Self, now, now)
 		if e != nil {
@@ -508,7 +537,7 @@ func (s *Store) addReviewRepo(ctx context.Context, id int64, r ReviewRepo) error
 }
 
 func (s *Store) reviewPRs(ctx context.Context, id int64) ([]ReviewPR, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT repo, number, title, body, author, own, base_ref, base_oid, head_oid, read_base, read_head, verdict, summary, post_state, post_note, post_url, tried_at, coalesce(posted_at, '')
+	rows, err := s.db.QueryContext(ctx, `SELECT repo, number, title, body, author, own, base_ref, base_oid, head_oid, read_base, read_head, verdict, summary, post_state, post_note, post_url, tried_at, coalesce(posted_at, ''), news
 		FROM code_review_prs WHERE review_id = ? ORDER BY position`, id)
 	if err != nil {
 		return nil, err
@@ -517,18 +546,33 @@ func (s *Store) reviewPRs(ctx context.Context, id int64) ([]ReviewPR, error) {
 	var out []ReviewPR
 	for rows.Next() {
 		var p ReviewPR
-		if err := rows.Scan(&p.Repo, &p.Number, &p.Title, &p.Body, &p.Author, &p.Own, &p.BaseRef, &p.BaseOID, &p.HeadOID, &p.ReadBase, &p.ReadHead, &p.Verdict, &p.Summary, &p.PostState, &p.PostNote, &p.PostURL, &p.TriedAt, &p.PostedAt); err != nil {
+		var news string
+		if err := rows.Scan(&p.Repo, &p.Number, &p.Title, &p.Body, &p.Author, &p.Own, &p.BaseRef, &p.BaseOID, &p.HeadOID, &p.ReadBase, &p.ReadHead, &p.Verdict, &p.Summary, &p.PostState, &p.PostNote, &p.PostURL, &p.TriedAt, &p.PostedAt, &news); err != nil {
 			return nil, err
 		}
+		_ = json.Unmarshal([]byte(news), &p.News)
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// There is one connection: the rows above let go of it first.
+	rows.Close()
+	rounds, err := s.reviewRounds(ctx, id)
+	for _, r := range rounds {
+		for i := range out {
+			if out[i].Ref() == (PRRef{r.Repo, r.Number}) {
+				out[i].Rounds = append(out[i].Rounds, r)
+			}
+		}
+	}
+	return out, err
 }
 
 // reviewFindings are in the order the page shows them; withdrawn ones are gone.
 func (s *Store) reviewFindings(ctx context.Context, id int64) ([]Finding, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, review_id, num, source, area, severity, tags, title, why, if_merged, relation, evidence, repo, number, path, line, old_side, comment, edited, state, stale,
-		coalesce(posted_at, ''), created_at FROM code_review_findings WHERE review_id = ? AND state != 'withdrawn'`, id)
+		coalesce(posted_at, ''), created_at, round, evidence_at, outcome, checked FROM code_review_findings WHERE review_id = ? AND state != 'withdrawn'`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -536,13 +580,15 @@ func (s *Store) reviewFindings(ctx context.Context, id int64) ([]Finding, error)
 	var out []Finding
 	for rows.Next() {
 		var f Finding
-		var tags, evidence string
+		var tags, evidence, evidenceAt, checked string
 		if err := rows.Scan(&f.ID, &f.ReviewID, &f.Num, &f.Source, &f.Area, &f.Severity, &tags, &f.Title, &f.Why, &f.IfMerged, &f.Relation, &evidence, &f.Repo, &f.Number, &f.Path, &f.Line, &f.OldSide,
-			&f.Comment, &f.Edited, &f.State, &f.Stale, &f.PostedAt, &f.CreatedAt); err != nil {
+			&f.Comment, &f.Edited, &f.State, &f.Stale, &f.PostedAt, &f.CreatedAt, &f.Round, &evidenceAt, &f.Outcome, &checked); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(tags), &f.Tags)
 		_ = json.Unmarshal([]byte(evidence), &f.Evidence)
+		_ = json.Unmarshal([]byte(evidenceAt), &f.EvidenceAt)
+		_ = json.Unmarshal([]byte(checked), &f.Checked)
 		out = append(out, f)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return findingLess(out[i], out[j]) })
@@ -708,10 +754,10 @@ func (s *Store) PutFinding(ctx context.Context, f Finding, asked bool) (Finding,
 	now := s.at()
 	err := s.reviewWrite(ctx, f.ReviewID, func(tx *sql.Tx) error {
 		if f.ID != 0 {
-			res, err := tx.ExecContext(ctx, `UPDATE code_review_findings SET area = ?, severity = ?, tags = ?, title = ?, why = ?, if_merged = ?, relation = ?, evidence = ?,
+			res, err := tx.ExecContext(ctx, `UPDATE code_review_findings SET area = ?, severity = ?, tags = ?, title = ?, why = ?, if_merged = ?, relation = ?, evidence = ?, evidence_at = ?,
 				state = CASE WHEN state = 'picked' AND NOT ? AND (path != ? OR line != ? OR (NOT edited AND comment != ?)) THEN 'open' ELSE state END,
 				repo = ?, number = ?, path = ?, line = ?, old_side = ?, comment = CASE WHEN edited THEN comment ELSE ? END, stale = '', updated_at = ? WHERE id = ? AND review_id = ?`+notSending,
-				f.Area, f.Severity, string(tags), f.Title, f.Why, f.IfMerged, f.Relation, string(evidence), asked, f.Path, f.Line, f.Comment,
+				f.Area, f.Severity, string(tags), f.Title, f.Why, f.IfMerged, f.Relation, string(evidence), f.EvidenceAt.String(), asked, f.Path, f.Line, f.Comment,
 				f.Repo, f.Number, f.Path, f.Line, f.OldSide, f.Comment, now, f.ID, f.ReviewID)
 			if err != nil {
 				return err

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -167,6 +168,15 @@ func init() {
 		{mcpTool: mcpTool{Name: "update_finding", Description: "Change a finding: give its ref and only the fields that change.", InputSchema: schemaObject([]string{"ref"}, update), call: reviewUpdateFinding}},
 		{mcpTool: mcpTool{Name: "open_repo", Description: "Bring another of the operator's repositories into your working directory, at its main branch, to read: one that uses what the change touches, or one a question is about.",
 			InputSchema: schemaObject([]string{"repo"}, map[string]any{"repo": schemaString("Its name, as in the list you were given.")}), call: reviewOpenRepo}},
+		{only: "master", mcpTool: mcpTool{Name: "check_finding", Description: "Record what became of a finding the operator sent to its author. Read the code as it is now first: the author's word that it is fixed is not proof.",
+			InputSchema: schemaObject([]string{"ref", "outcome", "note", "evidence"}, map[string]any{
+				"ref":        schemaString("The finding, such as F3."),
+				"outcome":    schemaEnum("fixed: the problem is gone, in the way you asked or another; partly: some of it is left; not_fixed: the code still has it; disputed: it is unchanged because the author says it is wrong or meant.", findingOutcomes),
+				"note":       schemaString("What was done about it, and what is left, in at most 2 plain sentences. For disputed, also whether the author is right."),
+				"evidence":   map[string]any{"type": "array", "items": findingProps["evidence"].(map[string]any)["items"], "description": "What shows it, at the commits as they are now: the code that fixes it, or that still has the problem. For disputed, the author's words as a quote."},
+				"comment":    schemaString("Unless it is fixed: what the operator would write to the author now, about what is left only. Same rules as a finding's comment."),
+				"comment_on": findingProps["comment_on"],
+			}), call: reviewCheckFinding}},
 		{only: "master", mcpTool: mcpTool{Name: "set_overview", Description: "Write the page's overview, which the operator reads before any finding. You can send it in parts: a field you give replaces that field, the others stay.",
 			InputSchema: schemaObject(nil, map[string]any{
 				"title":             schemaString("The feature's name, in at most 5 words."),
@@ -386,7 +396,7 @@ func sameWords(s string) string {
 	return strings.ToLower(strings.TrimSpace(spaceRe.ReplaceAllString(s, " ")))
 }
 
-func (s *Server) checkEvidence(ctx context.Context, t *reviewTurn, c CodeReview, es []Evidence) ([]Evidence, error) {
+func (s *Server) checkEvidence(ctx context.Context, t *reviewTurn, c CodeReview, es []Evidence, needCode bool) ([]Evidence, error) {
 	if len(es) > 6 {
 		return nil, invalidf("at most 6 pieces of evidence; keep the ones that prove it")
 	}
@@ -429,8 +439,8 @@ func (s *Server) checkEvidence(ctx context.Context, t *reviewTurn, c CodeReview,
 			return nil, invalidf("evidence %d: kind is code, quote, output or options", i+1)
 		}
 	}
-	if !code {
-		return nil, invalidf("a finding needs code as evidence, so the operator can check it on the page")
+	if !code && needCode {
+		return nil, invalidf("it needs code as evidence, so the operator can check it on the page")
 	}
 	return es, nil
 }
@@ -441,6 +451,9 @@ var hashRe = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 // review, a discussion this turn read, or a commit.
 func (s *Server) quoted(ctx context.Context, t *reviewTurn, c CodeReview, source, text string) bool {
 	want := sameWords(text)
+	if want == "" {
+		return false
+	}
 	for _, p := range c.PRs {
 		if strings.Contains(sameWords(p.Title+"\n"+p.Body), want) {
 			return true
@@ -477,13 +490,28 @@ type findingArgs struct {
 	IfMerged  *string    `json:"if_merged"`
 	Relation  *string    `json:"relation"`
 	Evidence  []Evidence `json:"evidence"`
-	CommentOn *struct {
-		PR   string `json:"pr"`
-		Path string `json:"path"`
-		Line int    `json:"line"`
-		Old  bool   `json:"old"`
-	} `json:"comment_on"`
-	Comment *string `json:"comment"`
+	CommentOn *commentOn `json:"comment_on"`
+	Comment   *string    `json:"comment"`
+}
+
+type commentOn struct {
+	PR   string `json:"pr"`
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Old  bool   `json:"old"`
+}
+
+// checkPlace finds the PR a comment goes on, and whether the line takes one;
+// without a path it goes in the review's summary.
+func (s *Server) checkPlace(ctx context.Context, c CodeReview, on *commentOn) (*ReviewPR, error) {
+	p, err := s.needPR(c, on.PR)
+	if err != nil {
+		return nil, err
+	}
+	if on.Path = strings.TrimPrefix(strings.TrimSpace(on.Path), "./"); on.Path == "" {
+		on.Line, on.Old = 0, false
+	}
+	return p, s.checkAnchor(ctx, *p, on.Path, on.Line, on.Old)
 }
 
 // fillFinding checks what an agent gave and puts it on f.
@@ -520,28 +548,21 @@ func (s *Server) fillFinding(ctx context.Context, t *reviewTurn, c CodeReview, f
 		}
 	}
 	if in.Evidence != nil {
-		es, err := s.checkEvidence(ctx, t, c, in.Evidence)
+		es, err := s.checkEvidence(ctx, t, c, in.Evidence, true)
 		if err != nil {
 			return err
 		}
-		f.Evidence = es
+		f.Evidence, f.EvidenceAt = es, nil
 	}
 	if len(f.Evidence) == 0 {
 		return invalidf("a finding needs evidence")
 	}
 	if on := in.CommentOn; on != nil {
-		p, err := s.needPR(c, on.PR)
+		p, err := s.checkPlace(ctx, c, on)
 		if err != nil {
 			return err
 		}
-		path := strings.TrimPrefix(strings.TrimSpace(on.Path), "./")
-		if err := s.checkAnchor(ctx, *p, path, on.Line, on.Old); err != nil {
-			return err
-		}
-		f.Repo, f.Number, f.Path, f.Line, f.OldSide = p.Repo, p.Number, path, on.Line, on.Old
-		if path == "" {
-			f.Line, f.OldSide = 0, false
-		}
+		f.Repo, f.Number, f.Path, f.Line, f.OldSide = p.Repo, p.Number, on.Path, on.Line, on.Old
 	}
 	if f.Repo == "" {
 		return invalidf("say which pull request the comment goes on")
@@ -589,12 +610,15 @@ func reviewUpdateFinding(s *Server, r *http.Request, raw json.RawMessage) (strin
 	case f.Source == "operator" && t.step != "chat":
 		return "", invalidf("%s is the operator's own", f.Ref())
 	case f.PostedAt != "":
-		return "", invalidf("%s has been posted", f.Ref())
+		return "", invalidf("%s has been sent, so it stays; use check_finding to say what became of it", f.Ref())
 	case t.role == "finder" && f.Source != "finder":
 		return "", invalidf("%s is the master's finding; leave it to them", f.Ref())
 	}
 	ctx := r.Context()
 	if in.Withdraw {
+		if f.Round > 0 {
+			return "", invalidf("%s was sent to its author, so it stays; use check_finding to say what became of it", f.Ref())
+		}
 		if f.State == "picked" && t.step != "chat" {
 			return "", invalidf("the operator has ticked %s, so it stays; say in its why what you found", f.Ref())
 		}
@@ -624,11 +648,11 @@ func reviewUpdateFinding(s *Server, r *http.Request, raw json.RawMessage) (strin
 func findingLines(c CodeReview, full bool) string {
 	var b strings.Builder
 	for _, f := range c.Findings {
-		fmt.Fprintf(&b, "%s [%s, %s, by the %s%s] %s (%s)\n", f.Ref(), f.Area, strings.ReplaceAll(f.Severity, "_", " "), f.Source, map[bool]string{true: ", ticked"}[f.Picked()], f.Title, f.Where())
+		fmt.Fprintf(&b, "%s [%s, %s, by the %s%s] %s (%s)\n", f.Ref(), f.Area, strings.ReplaceAll(f.Severity, "_", " "), f.Source, map[bool]string{true: ", ticked"}[f.Picked() && f.PostedAt == ""]+map[bool]string{true: ", sent to the author: " + cmp.Or(f.OutcomeLabel(), "not checked since")}[f.Round > 0], f.Title, f.Where())
 		if full && f.Why != "" {
 			b.WriteString("   " + oneline(f.Why) + "\n")
 			for _, e := range f.Evidence {
-				if e.Code != nil {
+				if e.Code != nil && len(f.EvidenceAt) == 0 {
 					fmt.Fprintf(&b, "   code: %s %s:%d-%d\n", e.Code.PR, e.Code.Path, e.Code.Start, e.Code.End)
 				}
 			}
@@ -1049,7 +1073,7 @@ func reviewDiscussion(s *Server, r *http.Request, raw json.RawMessage) (string, 
 	if repo == "" {
 		return "", invalidf("only pull requests of repositories in this review can be read; open_repo opens another")
 	}
-	text, err := s.prDiscussion(r.Context(), PRRef{repo, n})
+	text, err := s.prDiscussion(r.Context(), PRRef{repo, n}, "")
 	if err != nil {
 		return "", err
 	}
@@ -1059,8 +1083,9 @@ func reviewDiscussion(s *Server, r *http.Request, raw json.RawMessage) (string, 
 	return cutText(text), nil
 }
 
-// prDiscussion is a PR's description, reviews and comments as text.
-func (s *Server) prDiscussion(ctx context.Context, ref PRRef) (string, error) {
+// prDiscussion is a PR's description, reviews and comments as text; with since,
+// only what was said from then on, and the threads that go on in.
+func (s *Server) prDiscussion(ctx context.Context, ref PRRef, since string) (string, error) {
 	if s.store.prSync == nil {
 		return "", invalidf("gh is not set up on this server")
 	}
@@ -1070,6 +1095,9 @@ func (s *Server) prDiscussion(ctx context.Context, ref PRRef) (string, error) {
 	}
 	q := `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){title body state author{login} comments(first:60){nodes{body createdAt author{login}}}
 		reviews(first:60){nodes{state body submittedAt author{login}}} reviewThreads(first:60){nodes{path line isResolved comments(first:12){nodes{body createdAt author{login}}}}}}}}`
+	if since != "" {
+		q = strings.NewReplacer("first:60", "last:60", "first:12", "last:12").Replace(q)
+	}
 	out, err := s.store.prSync.gh(ctx, "api", "graphql", "-f", "query="+q, "-f", "o="+owner, "-f", "r="+name, "-F", "n="+strconv.Itoa(ref.Number))
 	if err != nil {
 		return "", invalidf("GitHub did not return %s: %s", ref, ghMessage(err))
@@ -1110,16 +1138,25 @@ func (s *Server) prDiscussion(ctx context.Context, ref PRRef) (string, error) {
 		return w.Login
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s#%d %q by %s, %s\n\n%s\n", repoName(ref.Repo), ref.Number, p.Title, login(p.Author), strings.ToLower(p.State), strings.TrimSpace(p.Body))
+	fmt.Fprintf(&b, "%s#%d %q by %s, %s\n", repoName(ref.Repo), ref.Number, p.Title, login(p.Author), strings.ToLower(p.State))
+	if since == "" {
+		b.WriteString("\n" + strings.TrimSpace(p.Body) + "\n")
+	}
 	line := func(prefix string, x said) {
 		if strings.TrimSpace(x.Body) != "" {
 			fmt.Fprintf(&b, "\n%s%s, %.10s: %s\n", prefix, login(x.Author), x.CreatedAt+x.SubmittedAt, strings.TrimSpace(x.Body))
 		}
 	}
+	late := func(x said) bool { return x.CreatedAt+x.SubmittedAt >= since }
 	for _, x := range p.Reviews.Nodes {
-		line("review ("+strings.ToLower(x.State)+") by ", x)
+		if late(x) {
+			line("review ("+strings.ToLower(x.State)+") by ", x)
+		}
 	}
 	for _, th := range p.ReviewThreads.Nodes {
+		if !slices.ContainsFunc(th.Comments.Nodes, late) {
+			continue
+		}
 		for i, x := range th.Comments.Nodes {
 			prefix := "  reply by "
 			if i == 0 {
@@ -1129,7 +1166,9 @@ func (s *Server) prDiscussion(ctx context.Context, ref PRRef) (string, error) {
 		}
 	}
 	for _, x := range p.Comments.Nodes {
-		line("comment by ", x)
+		if late(x) {
+			line("comment by ", x)
+		}
 	}
 	return b.String(), nil
 }
