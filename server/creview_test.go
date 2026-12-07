@@ -252,6 +252,49 @@ func (r *crig) script() {
 	writeFiles(r.t, r.stub, map[string]string{"text-gaps": "Look at F2 first."})
 }
 
+func TestAReviewSaysWhatItRanOn(t *testing.T) {
+	r := newCrig(t)
+	ctx := context.Background()
+	id, _, err := r.store.CreateCodeReview(ctx, []PRRef{{"acme/api", 7}}, "Refunds", "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.s.config.CodexDir = t.TempDir()
+	writeFiles(t, r.s.config.CodexDir, map[string]string{"2026/12/07/rollout-2026-12-07T10-00-00-th1.jsonl": `{"timestamp":"2026-12-07T10:00:00.000Z","type":"turn_context","payload":{"model":"gpt-6-codex","effort":"xhigh"}}` + "\n"})
+	for _, run := range []ReviewRun{
+		{Role: "master", Step: "read", Agent: "claude", Model: "claude-opus-5-5", Effort: "high", Session: "a", Cost: 2},
+		{Role: "finder", Step: "read", Agent: "codex", Session: "th1"},
+		{Role: "master", Step: "chat", Agent: "claude", Model: "claude-opus-5-5", Effort: "high", Session: "a", Cost: 1},
+	} {
+		started, err := r.store.startReviewRun(ctx, id, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Role == "finder" {
+			if c, _ := r.store.CodeReview(ctx, id); c.Reviewers()[1].Now() != "Codex · its default model" {
+				t.Errorf("before Codex has said: %+v", c.Reviewers())
+			}
+		}
+		started.State, started.Session, started.Cost = "done", run.Session, run.Cost
+		r.s.learnModel(&started)
+		if err := r.store.endReviewRun(ctx, id, started); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Another model in the settings is for new reviews.
+	master, _ := r.store.AgentType(ctx, reviewMasterSlug)
+	master.Model = "claude-sonnet-5-5"
+	if _, err := r.store.SaveAgentType(ctx, master, false, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/review/1", "/review"} {
+		page := r.page(path)
+		if !strings.Contains(page, "Claude · Opus 5.5 · high") || !strings.Contains(page, "Codex · gpt-6-codex · xhigh") || strings.Contains(page, "Sonnet 5.5 · high") || !strings.Contains(page, "$3.00") {
+			t.Errorf("%s says what it ran on", path)
+		}
+	}
+}
+
 func TestCodeReviewFromStartToGitHub(t *testing.T) {
 	r := newCrig(t)
 	r.script()

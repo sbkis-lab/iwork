@@ -953,6 +953,8 @@ details > summary.minibtn, details > summary.mini { list-style: none; }
 .cr-state.s-submitted { background: var(--work-soft); color: var(--work); }
 .cr-state.s-failed { background: var(--danger-soft); color: var(--danger); }
 .cr-state.s-queued, .cr-state.s-preparing, .cr-state.s-reading, .cr-state.s-checking { background: var(--accent-soft); color: var(--accent); }
+.cr-by { list-style: none; margin: 4px 0 0; padding: 0; display: flex; gap: 4px 18px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); } .cr-by b { font-weight: 500; color: var(--text); }
+.cr-ran { font-size: 12px; font-weight: 400; color: var(--muted); }
 .cr-prs { list-style: none; margin: 0; padding: 0; display: flex; gap: 6px 18px; flex-wrap: wrap; font-size: 13px; font-variant-numeric: tabular-nums; }
 .cr .add { color: var(--work); } .cr .del { color: var(--danger); }
 .cr-note { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 8px 12px; border-radius: 6px; background: var(--wait-soft); font-size: 13.5px; }

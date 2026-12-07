@@ -570,12 +570,27 @@ func (s *Server) runReviewer(ctx context.Context, id int64, j reviewJob) (string
 			run.State = "stopped"
 		}
 	}
+	s.learnModel(&run)
 	bg := context.WithoutCancel(ctx)
 	if e := s.store.endReviewRun(bg, id, run); e != nil && err == nil {
 		err = e
 	}
 	_ = s.store.RecordToolRun(bg, ToolRun{Tool: "claude", Op: fmt.Sprintf("review %d: %s, %s", id, j.role, j.step), Started: start, Err: err})
 	return text, err
+}
+
+// learnModel fills in the model and effort of a Codex turn that was left to
+// Codex's own config, from the session file it wrote.
+func (s *Server) learnModel(run *ReviewRun) {
+	if run.Agent != "codex" || run.Session == "" || (run.Model != "" && run.Effort != "") || strings.ContainsAny(run.Session, "*?[\\/") {
+		return
+	}
+	files, _ := filepath.Glob(filepath.Join(s.config.CodexDir, "*", "*", "*", "rollout-*"+run.Session+".jsonl"))
+	if len(files) == 0 {
+		return
+	}
+	info := s.harness("codex").Info(files[len(files)-1], false)
+	run.Model, run.Effort = cmp.Or(run.Model, info.Model), cmp.Or(run.Effort, info.Effort)
 }
 
 func (s *Server) mcpURL() string {

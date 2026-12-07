@@ -398,7 +398,7 @@ type chatView struct {
 	Steps   []chatStep
 }
 
-type chatStep struct{ Who, Doing, State string }
+type chatStep struct{ Who, Ran, Doing, State string }
 
 // reviewChat is the part of the page that moves while agents work.
 func (s *Server) reviewChat(ctx context.Context, c CodeReview) chatView {
@@ -415,8 +415,7 @@ func (s *Server) reviewChat(ctx context.Context, c CodeReview) chatView {
 			continue
 		}
 		seen[r.Role] = true
-		who := map[string]string{"master": "Master", "finder": "Bug finder"}[r.Role]
-		st := chatStep{Who: who, State: r.State, Doing: cmp.Or(doing[r.Role], "thinking")}
+		st := chatStep{Who: r.Who(), Ran: r.Ran(), State: r.State, Doing: cmp.Or(doing[r.Role], "thinking")}
 		if r.State == "done" {
 			st.Doing = "done"
 		} else if r.State != "running" {
@@ -523,6 +522,7 @@ func (s *Server) uiCodeReviews(w http.ResponseWriter, r *http.Request) {
 	}
 	var open, past []CodeReview
 	for _, c := range cs {
+		c.Runs, _ = s.store.reviewRuns(r.Context(), c.ID)
 		if c.State == "submitted" || c.State == "closed" {
 			past = append(past, c)
 		} else {

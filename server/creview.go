@@ -268,6 +268,51 @@ type ReviewRun struct {
 	StartedAt, FinishedAt                     string
 }
 
+// Ran is what a turn ran on, in one line: Claude · Opus 5.5 · high.
+func (r ReviewRun) Ran() string {
+	agent := map[string]string{"claude": "Claude", "codex": "Codex"}[r.Agent]
+	parts := []string{cmp.Or(agent, r.Agent, "Unknown agent"), modelLabel(r.Model, "its default model")}
+	if r.Effort != "" {
+		parts = append(parts, r.Effort)
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (r ReviewRun) Who() string {
+	return map[string]string{"master": "Master", "finder": "Bug finder"}[r.Role]
+}
+
+// Reviewer is one of a review's agents and what it ran on, newest last: a
+// session is kept to the end, so there is more than one only when it was lost.
+type Reviewer struct {
+	Role, Who string
+	Ran       []string
+	Cost      float64
+}
+
+func (r Reviewer) Now() string { return r.Ran[len(r.Ran)-1] }
+
+// Reviewers are the agents that read this review, whatever the settings say now.
+func (c CodeReview) Reviewers() []Reviewer {
+	var out []Reviewer
+	for _, role := range []string{"master", "finder"} {
+		v := Reviewer{Role: role}
+		for _, r := range c.Runs {
+			if r.Role != role {
+				continue
+			}
+			v.Who, v.Cost = r.Who(), v.Cost+r.Cost
+			if ran := r.Ran(); len(v.Ran) == 0 || v.Now() != ran {
+				v.Ran = append(v.Ran, ran)
+			}
+		}
+		if len(v.Ran) > 0 {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func (c CodeReview) pr(ref string) (*ReviewPR, bool) {
 	ref = strings.ToLower(strings.TrimSpace(ref))
 	for i := range c.PRs {
@@ -927,7 +972,7 @@ func (s *Store) startReviewRun(ctx context.Context, id int64, r ReviewRun) (Revi
 
 func (s *Store) endReviewRun(ctx context.Context, id int64, r ReviewRun) error {
 	return s.reviewWrite(ctx, id, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE code_review_runs SET state = ?, note = ?, session = ?, cost_usd = ?, finished_at = ? WHERE id = ?`, r.State, r.Note, r.Session, r.Cost, s.at(), r.ID)
+		_, err := tx.ExecContext(ctx, `UPDATE code_review_runs SET state = ?, note = ?, session = ?, model = ?, effort = ?, cost_usd = ?, finished_at = ? WHERE id = ?`, r.State, r.Note, r.Session, r.Model, r.Effort, r.Cost, s.at(), r.ID)
 		return err
 	})
 }
