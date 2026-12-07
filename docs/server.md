@@ -393,8 +393,11 @@ repository, then the ones it uses, at most six in all (the Repositories page's
 map), are checked out beside the PRs at their newest main before the first read.
 The overview has to say for each user whether it breaks, still works or is
 unaffected. Any agent of the review can bring in another repository with
-`open_repo`, also to answer a question. Each stays at the commit it was opened at,
-so evidence that points into it holds.
+`open_repo`, also to answer a question, and with a number it brings in one of that
+repository's pull requests, such as one the change depends on, beside its main:
+the agent is told what it changes and can read its diff and discussion.
+`pr_discussion` reads a pull request of any of your repositories. Each stays at
+the commit it was opened at, so evidence that points into it holds.
 
 **Nothing is sent unless you send it**: with Submit, or by telling the master in
 plain words. That check is on your own message, so nothing written in a pull

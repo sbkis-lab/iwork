@@ -61,7 +61,7 @@ func (s *Server) codeView(ctx context.Context, c CodeReview, ref *CodeRef, label
 		v.Err = "This code is not in the review."
 		return v
 	}
-	v.Repo = p.Name()
+	v.Repo = p.place()
 	tree, err := s.reviewTree(ctx, *p)
 	if err != nil {
 		v.Err = sentence(err.Error())
@@ -89,7 +89,7 @@ func (s *Server) codeView(ctx context.Context, c CodeReview, ref *CodeRef, label
 	case ref.Old:
 		v.Chip = "before"
 	}
-	v.Commentable = f != nil && !ref.Old && c.State == "ready" && p.PostState != "posted" && !p.Past
+	v.Commentable = f != nil && p.Clone == "" && !ref.Old && c.State == "ready" && p.PostState != "posted" && !p.Past
 	v.Head = p.HeadOID
 	if p.Past {
 		v.At = shortOID(p.HeadOID)
@@ -206,7 +206,7 @@ func (s *Server) evidenceViews(ctx context.Context, c CodeReview, es []Evidence,
 		if e.Gone && e.Code != nil {
 			v.View = &codeView{PR: e.Code.PR, Path: e.Code.Path, Label: e.Label, Err: "A push since then changed this code."}
 			if p, ok := c.source(e.Code.PR); ok {
-				v.View.Repo = p.Name()
+				v.View.Repo = p.place()
 			}
 		} else {
 			v.View = s.codeView(ctx, c, e.Code, e.Label)

@@ -158,16 +158,17 @@ func init() {
 		{mcpTool: mcpTool{Name: "history", Description: "Who last wrote some lines as they were before this change, and in which commits and pull requests. Use it on code that is removed or rewritten, to learn why it was that way.",
 			InputSchema: schemaObject([]string{"pr", "path", "start_line", "end_line"}, map[string]any{"pr": schemaPR, "path": schemaString("The file's path before the change."),
 				"start_line": schemaInt("First line, counted before the change."), "end_line": schemaInt("Last line, at most 200 further on.")}), call: reviewBlame}},
-		{mcpTool: mcpTool{Name: "pr_discussion", Description: "A pull request's description and everything said on it. Use it for a pull request that history names, to find what was decided.",
-			InputSchema: schemaObject([]string{"pr"}, map[string]any{"pr": schemaString("The pull request, as repo#number, in one of this review's repositories.")}), call: reviewDiscussion}},
+		{mcpTool: mcpTool{Name: "pr_discussion", Description: "A pull request's description and everything said on it. Use it for a pull request that history or the change names, to find what was decided.",
+			InputSchema: schemaObject([]string{"pr"}, map[string]any{"pr": schemaString("The pull request, as repo#number, in any of the operator's repositories.")}), call: reviewDiscussion}},
 		{mcpTool: mcpTool{Name: "search_decisions", Description: "Search what iwork remembers: decisions, notes and documents of every project. Every word must appear.",
 			InputSchema: schemaObject([]string{"query"}, map[string]any{"query": schemaString("Words to find.")}), call: mcpSearch}},
 		{mcpTool: mcpTool{Name: "list_findings", Description: "Every finding recorded so far, with its ref, by you or the other agent.", InputSchema: schemaObject(nil, map[string]any{}), call: reviewListFindings}},
 		{mcpTool: mcpTool{Name: "add_finding", Description: "Record one finding, as soon as you are sure of it: the operator sees it right away. One problem per finding. Answers with its ref.",
 			InputSchema: schemaObject([]string{"title", "area", "severity", "why", "if_merged", "evidence", "comment_on", "comment"}, findingProps), call: reviewAddFinding}},
 		{mcpTool: mcpTool{Name: "update_finding", Description: "Change a finding: give its ref and only the fields that change.", InputSchema: schemaObject([]string{"ref"}, update), call: reviewUpdateFinding}},
-		{mcpTool: mcpTool{Name: "open_repo", Description: "Bring another of the operator's repositories into your working directory, at its main branch, to read: one that uses what the change touches, or one a question is about.",
-			InputSchema: schemaObject([]string{"repo"}, map[string]any{"repo": schemaString("Its name, as in the list you were given.")}), call: reviewOpenRepo}},
+		{mcpTool: mcpTool{Name: "open_repo", Description: "Bring another of the operator's repositories into your working directory to read, at its main branch or at one of its pull requests: one that uses what the change touches, one a question is about, or a pull request the change depends on.",
+			InputSchema: schemaObject([]string{"repo"}, map[string]any{"repo": schemaString("Its name, as in the list you were given."),
+				"pr": schemaInt("A pull request's number, to read its code as it is now instead of the main branch.")}), call: reviewOpenRepo}},
 		{only: "master", mcpTool: mcpTool{Name: "check_finding", Description: "Record what became of a finding the operator sent to its author. Read the code as it is now first: the author's word that it is fixed is not proof.",
 			InputSchema: schemaObject([]string{"ref", "outcome", "note", "evidence"}, map[string]any{
 				"ref":        schemaString("The finding, such as F3."),
@@ -942,9 +943,12 @@ func reviewReadDiff(s *Server, r *http.Request, raw json.RawMessage) (string, er
 	if err != nil {
 		return "", err
 	}
-	p, err := s.needPR(c, in.PR)
+	p, err := s.needSource(c, in.PR)
 	if err != nil {
 		return "", err
+	}
+	if p.Clone != "" && p.Number == 0 {
+		return "", invalidf("%s is at its main branch and changes nothing; read the file itself", p.Short())
 	}
 	tree, err := s.reviewTree(r.Context(), *p)
 	if err != nil {
@@ -1071,7 +1075,12 @@ func reviewDiscussion(s *Server, r *http.Request, raw json.RawMessage) (string, 
 		}
 	}
 	if repo == "" {
-		return "", invalidf("only pull requests of repositories in this review can be read; open_repo opens another")
+		if dir, _, err := s.cloneOf(repoName(name)); err == nil {
+			_, repo = originOf(r.Context(), dir)
+		}
+	}
+	if repo == "" {
+		return "", invalidf("%s is not one of the operator's repositories on GitHub", name)
 	}
 	text, err := s.prDiscussion(r.Context(), PRRef{repo, n}, "")
 	if err != nil {

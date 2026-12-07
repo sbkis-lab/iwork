@@ -35,8 +35,13 @@ type CodeReview struct {
 }
 
 // ReviewRepo is a repository a review's agents opened, at one commit of its
-// main: the clone's folder, and its owner/name when it is on GitHub.
-type ReviewRepo struct{ Name, Repo, OID string }
+// main or, with PR, of that pull request: the clone's folder, and its
+// owner/name when it is on GitHub. Base is where a pull request left its base.
+type ReviewRepo struct {
+	Name, Repo, OID string
+	PR              int
+	Base            string
+}
 
 type ReviewPR struct {
 	// Clone is set on a repository beside the pull requests, which has no number.
@@ -68,6 +73,17 @@ func (p ReviewPR) Short() string {
 	return repoName(p.Repo) + "#" + strconv.Itoa(p.Number)
 }
 func (p ReviewPR) Name() string { return cmp.Or(p.Clone, repoName(p.Repo)) }
+
+// beside is a pull request read beside the change, not part of it.
+func (p ReviewPR) beside() bool { return p.Clone != "" && p.Number != 0 }
+
+// place is how the page names where code is.
+func (p ReviewPR) place() string {
+	if p.beside() {
+		return p.Short()
+	}
+	return p.Name()
+}
 func (p ReviewPR) URL() string {
 	return "https://github.com/" + p.Repo + "/pull/" + strconv.Itoa(p.Number)
 }
@@ -350,7 +366,7 @@ func (c CodeReview) pr(ref string) (*ReviewPR, bool) {
 func (c CodeReview) sources() []ReviewPR {
 	out := slices.Clone(c.PRs)
 	for _, r := range c.Repos {
-		out = append(out, ReviewPR{Clone: r.Name, Repo: r.Repo, BaseOID: r.OID, HeadOID: r.OID})
+		out = append(out, ReviewPR{Clone: r.Name, Repo: r.Repo, Number: r.PR, BaseOID: cmp.Or(r.Base, r.OID), HeadOID: r.OID})
 	}
 	return out
 }
@@ -361,7 +377,11 @@ func (c CodeReview) source(ref string) (*ReviewPR, bool) {
 	}
 	ref = strings.TrimSpace(ref)
 	for _, p := range c.sources()[len(c.PRs):] {
-		if strings.EqualFold(ref, p.Name()) || ref != "" && strings.EqualFold(ref, p.Repo) {
+		named := strings.EqualFold(ref, p.Name()) || ref != "" && strings.EqualFold(ref, p.Repo)
+		if p.Number != 0 {
+			named = strings.EqualFold(ref, p.Short()) || strings.EqualFold(ref, p.Ref().String()) || strings.EqualFold(ref, p.Name()+"#"+strconv.Itoa(p.Number))
+		}
+		if named {
 			return &p, true
 		}
 	}
@@ -513,7 +533,7 @@ func (s *Store) CodeReview(ctx context.Context, id int64) (CodeReview, error) {
 }
 
 func (s *Store) reviewRepos(ctx context.Context, id int64) ([]ReviewRepo, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name, repo, oid FROM code_review_repos WHERE review_id = ? ORDER BY opened_at, name`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT name, repo, oid, pr, base_oid FROM code_review_repos WHERE review_id = ? ORDER BY opened_at, name, pr`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -521,7 +541,7 @@ func (s *Store) reviewRepos(ctx context.Context, id int64) ([]ReviewRepo, error)
 	var out []ReviewRepo
 	for rows.Next() {
 		var r ReviewRepo
-		if err := rows.Scan(&r.Name, &r.Repo, &r.OID); err != nil {
+		if err := rows.Scan(&r.Name, &r.Repo, &r.OID, &r.PR, &r.Base); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -531,7 +551,7 @@ func (s *Store) reviewRepos(ctx context.Context, id int64) ([]ReviewRepo, error)
 
 func (s *Store) addReviewRepo(ctx context.Context, id int64, r ReviewRepo) error {
 	return s.reviewWrite(ctx, id, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO code_review_repos(review_id, name, repo, oid, opened_at) VALUES(?,?,?,?,?)`, id, r.Name, r.Repo, r.OID, s.at())
+		_, err := tx.ExecContext(ctx, `INSERT INTO code_review_repos(review_id, name, repo, oid, pr, base_oid, opened_at) VALUES(?,?,?,?,?,?,?)`, id, r.Name, r.Repo, r.OID, r.PR, r.Base, s.at())
 		return err
 	})
 }

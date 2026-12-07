@@ -143,8 +143,12 @@ func (s *Server) reviewDir(id int64) string {
 }
 
 // folder is the PR's worktree inside the review's folder: its repository's
-// name, with its number when the review has two PRs of one repository.
+// name, with its number when the review has two PRs of one repository or it is
+// one read beside the change.
 func (c CodeReview) folder(p ReviewPR) string {
+	if p.beside() {
+		return p.Name() + "-" + strconv.Itoa(p.Number)
+	}
 	for _, q := range c.PRs {
 		if q.Number != p.Number && strings.EqualFold(q.Name(), p.Name()) {
 			return p.Name() + "-" + strconv.Itoa(p.Number)
@@ -189,58 +193,82 @@ func (s *Server) fetchReview(ctx context.Context, c CodeReview) ([]ReviewPR, err
 	var prs []ReviewPR
 	own := s.store.ghAccounts(ctx)
 	for _, p := range c.PRs {
-		out, err := s.store.prSync.gh(ctx, "pr", "view", strconv.Itoa(p.Number), "--repo", p.Repo, "--json", "title,body,author,baseRefName,baseRefOid,headRefOid,state")
+		v, err := s.viewPR(ctx, p)
 		if err != nil {
-			return nil, fmt.Errorf("GitHub did not return %s: %s", p.Short(), ghMessage(err))
-		}
-		var v struct {
-			Title, Body, BaseRefName, BaseRefOid, HeadRefOid, State string
-			Author                                                  struct{ Login string }
-		}
-		if err := json.Unmarshal(out, &v); err != nil {
-			return nil, fmt.Errorf("GitHub's answer about %s: %w", p.Short(), err)
+			return nil, err
 		}
 		dir, err := s.reviewRepo(ctx, p.Repo)
 		if err != nil {
 			return nil, err
 		}
-		remote := s.githubRemote(p.Repo)
-		head, base := reviewRef(c.ID, p, "head"), reviewRef(c.ID, p, "base")
-		fetch := func(spec string) error {
-			return s.gitWrite(ctx, dir, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", remote, spec)
-		}
-		if err := fetch(fmt.Sprintf("+refs/pull/%d/head:%s", p.Number, head)); err != nil {
+		if err := s.fetchPR(ctx, dir, c.ID, &p, v); err != nil {
 			return nil, err
-		}
-		// An open PR is compared with its base branch as it is now, as GitHub
-		// does. A merged one's branch already holds it, so its recorded base is.
-		spec := "+refs/heads/" + v.BaseRefName + ":" + base
-		if v.State != "OPEN" && hashRe.MatchString(v.BaseRefOid) {
-			spec = "+" + v.BaseRefOid + ":" + base
-		}
-		if err := fetch(spec); err != nil {
-			if !hashRe.MatchString(v.BaseRefOid) {
-				return nil, err
-			}
-			if err := fetch("+" + v.BaseRefOid + ":" + base); err != nil {
-				return nil, err
-			}
-		}
-		read := func(args ...string) (string, error) {
-			b, err := gitRead(ctx, dir, nil, args...)
-			return strings.TrimSpace(string(b)), err
-		}
-		if p.HeadOID, err = read("rev-parse", "--verify", head+"^{commit}"); err != nil {
-			return nil, err
-		}
-		if p.BaseOID, err = read("merge-base", base, head); err != nil {
-			return nil, fmt.Errorf("%s shares no history with its base %s", p.Short(), v.BaseRefName)
 		}
 		p.Title, p.Body, p.Author, p.BaseRef = v.Title, strings.ReplaceAll(v.Body, "\r\n", "\n"), v.Author.Login, v.BaseRefName
 		p.Own = own[strings.ToLower(p.Author)]
 		prs = append(prs, p)
 	}
 	return prs, nil
+}
+
+// prInfo is what GitHub says about a pull request.
+type prInfo struct {
+	Title, Body, BaseRefName, BaseRefOid, HeadRefOid, State string
+	Author                                                  struct{ Login string }
+}
+
+func (s *Server) viewPR(ctx context.Context, p ReviewPR) (prInfo, error) {
+	var v prInfo
+	if s.store.prSync == nil {
+		return v, errors.New("gh is not set up on this server")
+	}
+	out, err := s.store.prSync.gh(ctx, "pr", "view", strconv.Itoa(p.Number), "--repo", p.Repo, "--json", "title,body,author,baseRefName,baseRefOid,headRefOid,state")
+	if err != nil {
+		return v, fmt.Errorf("GitHub did not return %s: %s", p.Short(), ghMessage(err))
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return v, fmt.Errorf("GitHub's answer about %s: %w", p.Short(), err)
+	}
+	return v, nil
+}
+
+// fetchPR fetches a PR's commits under refs/iwork into dir, its clone, and
+// finds where it left its base.
+func (s *Server) fetchPR(ctx context.Context, dir string, id int64, p *ReviewPR, v prInfo) error {
+	remote := s.githubRemote(p.Repo)
+	head, base := reviewRef(id, *p, "head"), reviewRef(id, *p, "base")
+	fetch := func(spec string) error {
+		return s.gitWrite(ctx, dir, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", remote, spec)
+	}
+	if err := fetch(fmt.Sprintf("+refs/pull/%d/head:%s", p.Number, head)); err != nil {
+		return err
+	}
+	// An open PR is compared with its base branch as it is now, as GitHub
+	// does. A merged one's branch already holds it, so its recorded base is.
+	spec := "+refs/heads/" + v.BaseRefName + ":" + base
+	if v.State != "OPEN" && hashRe.MatchString(v.BaseRefOid) {
+		spec = "+" + v.BaseRefOid + ":" + base
+	}
+	if err := fetch(spec); err != nil {
+		if !hashRe.MatchString(v.BaseRefOid) {
+			return err
+		}
+		if err := fetch("+" + v.BaseRefOid + ":" + base); err != nil {
+			return err
+		}
+	}
+	read := func(args ...string) (string, error) {
+		b, err := gitRead(ctx, dir, nil, args...)
+		return strings.TrimSpace(string(b)), err
+	}
+	var err error
+	if p.HeadOID, err = read("rev-parse", "--verify", head+"^{commit}"); err != nil {
+		return err
+	}
+	if p.BaseOID, err = read("merge-base", base, head); err != nil {
+		return fmt.Errorf("%s shares no history with its base %s", p.Short(), v.BaseRefName)
+	}
+	return nil
 }
 
 // reviewWorktrees makes sure the agents have the code on disk at its commits. A
@@ -458,7 +486,7 @@ func (s *Server) changePrompt(ctx context.Context, c CodeReview) (string, int, e
 
 const reviewSystem = `You are reviewing pull requests for the operator, an experienced engineer who will read your work on one page and decide what to say to the author. You change nothing and run nothing: you read the code and record what you find with the iwork tools.
 
-Your working directory holds one folder per pull request, checked out at the commit under review. Each is the whole repository, so you can search and read beyond the diff. Do that: most of what matters is how the change meets the code around it. Other repositories that use the changed ones may be beside them, and open_repo brings in any other of the operator's. If a question needs one, open it and look; do not answer that you cannot see it.
+Your working directory holds one folder per pull request, checked out at the commit under review. Each is the whole repository, so you can search and read beyond the diff. Do that: most of what matters is how the change meets the code around it. Other repositories that use the changed ones may be beside them, and open_repo brings in any other of the operator's, at its main branch or at one of its pull requests. If a question needs one, open it and look; do not answer that you cannot see it. When the change depends on another pull request, or a finding turns on one, open that pull request by its number and read its code.
 
 How to write, everywhere the operator reads:
 - Plain words and short sentences. Say what happens to people and data before how the code does it. Someone who has not seen the change must understand each piece on its own.

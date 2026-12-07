@@ -207,7 +207,7 @@ func TestAReviewReadsTheRepositoriesAroundIt(t *testing.T) {
 		t.Fatalf("start: %d %s", code, body)
 	}
 	c := r.wait(1, "ready")
-	if len(c.Repos) != 1 || c.Repos[0] != (ReviewRepo{"web", "acme/web", c.Repos[0].OID}) {
+	if len(c.Repos) != 1 || c.Repos[0] != (ReviewRepo{Name: "web", Repo: "acme/web", OID: c.Repos[0].OID}) {
 		t.Fatalf("the repository that uses it is opened: %+v", c.Repos)
 	}
 	prompt := r.read("prompt-master")
@@ -226,7 +226,8 @@ func TestAReviewReadsTheRepositoriesAroundIt(t *testing.T) {
 	}
 
 	// A question that reaches further: the master opens what it needs.
-	r.calls("chat", toolCall("open_repo", M{"repo": "ops"}), toolCall("open_repo", M{"repo": "api"}), toolCall("open_repo", M{"repo": "nope"}))
+	r.gh.talk = `{"data":{"repository":{"pullRequest":{"title":"Ops deploys refunds","state":"OPEN","author":{"login":"dana"}}}}}`
+	r.calls("chat", toolCall("pr_discussion", M{"pr": "ops#3"}), toolCall("open_repo", M{"repo": "ops"}), toolCall("open_repo", M{"repo": "api"}), toolCall("open_repo", M{"repo": "nope"}))
 	if code, body := r.post("/review/1/ask", url.Values{"text": {"Does ops use it?"}}); code >= 300 && code != 303 {
 		t.Fatalf("ask: %d %s", code, body)
 	}
@@ -236,11 +237,56 @@ func TestAReviewReadsTheRepositoriesAroundIt(t *testing.T) {
 		}
 	}
 	said := r.read("said-chat")
-	if !strings.Contains(said, "ops is in your working directory as ops/") || !strings.Contains(said, "api is already here: api#7") || !strings.Contains(said, "there is no repository") {
+	if !strings.Contains(said, "Ops deploys refunds") || !strings.Contains(said, "ops is in your working directory as ops/") || !strings.Contains(said, "api is already here: api#7") || !strings.Contains(said, "there is no repository") {
 		t.Errorf("open_repo: %s", said)
 	}
 	if _, err := os.Stat(filepath.Join(r.s.reviewDir(1), "ops", "run.sh")); err != nil {
 		t.Error("it is in the review's folder")
+	}
+
+	// A change that depends on another pull request: the master reads its code.
+	inPR := M{"pr": "web#9", "path": "src/a.ts", "start_line": 1, "end_line": 1, "key_text": "export const a = 2"}
+	dep := finding("Needs web#9", "contract", "app/leases.py", 8, 11, "refund(lease)", 10)
+	dep["evidence"] = []M{{"kind": "code", "code": inPR}}
+	r.calls("chat", toolCall("open_repo", M{"repo": "web", "pr": 9}), toolCall("open_repo", M{"repo": "web#9"}),
+		toolCall("read_diff", M{"pr": "web#9", "path": "src/a.ts"}), toolCall("read_diff", M{"pr": "web", "path": "src/a.ts"}),
+		toolCall("add_finding", dep), toolCall("open_repo", M{"repo": "web", "pr": 99}))
+	if code, body := r.post("/review/1/ask", url.Values{"text": {"Does it need web#9?"}}); code >= 300 && code != 303 {
+		t.Fatalf("ask: %d %s", code, body)
+	}
+	for range 200 {
+		if c = r.wait(1, "ready"); len(c.Repos) == 3 && strings.Contains(r.read("said-chat"), "web#99") {
+			break
+		}
+	}
+	said = r.read("said-chat")
+	for _, want := range []string{"Show refunds", "by dana, open) is in your working directory as web-9/", "src/a.ts +61 -1", "web#9 is in your working directory as web-9/",
+		"a()", "web is at its main branch", "GitHub did not return web#99"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("open_repo with a pull request: no %q in %s", want, said)
+		}
+	}
+	var opened ReviewRepo
+	for _, o := range c.Repos {
+		if o.PR == 9 {
+			opened = o
+		}
+	}
+	if opened.Name != "web" || opened.Base == "" || opened.Base == opened.OID {
+		t.Errorf("web#9 is kept with where it left its base: %+v", c.Repos)
+	}
+	if b, err := os.ReadFile(filepath.Join(r.s.reviewDir(1), "web-9", "src", "a.ts")); err != nil || !strings.HasPrefix(string(b), "export const a = 2") {
+		t.Errorf("its code is checked out beside the main branch: %q %v", b, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(r.s.reviewDir(1), "web", "src", "a.ts")); !strings.HasPrefix(string(b), "export const a = 1") {
+		t.Errorf("web's main stays: %q", b)
+	}
+	if p := r.s.aroundPrompt(ctx, c); !strings.Contains(p, "web-9/ is web#9") || strings.Contains(p, "  web-9/") {
+		t.Errorf("later turns are told it is there:\n%s", p)
+	}
+	page = r.page("/review/1")
+	if !strings.Contains(page, "web#9 · src/a.ts") || strings.Contains(page, `data-pr="web#9"`) {
+		t.Error("the page shows the other pull request's code, which takes no comments")
 	}
 
 	// Tidied away, a question brings them back where they were.
@@ -280,7 +326,7 @@ func TestAReviewReadsTheRepositoriesAroundIt(t *testing.T) {
 		t.Errorf("the review goes on without it: %v", err)
 	}
 	for range 2 {
-		if p, _, err := r.s.openReviewRepo(ctx, 1, "ops-tools"); err != nil || p.Short() != "ops-tools" || p.Repo != "acme/ops" {
+		if p, _, err := r.s.openReviewRepo(ctx, 1, "ops-tools", 0); err != nil || p.Short() != "ops-tools" || p.Repo != "acme/ops" {
 			t.Errorf("a folder with another name than on GitHub: %+v %v", p, err)
 		}
 	}
