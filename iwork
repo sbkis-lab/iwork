@@ -3,7 +3,7 @@ set -euo pipefail
 
 SELF_PATH="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/$(basename "${BASH_SOURCE[0]:-$0}")"
 IWORK_CONFIG_FILE="${IWORK_CONFIG_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/iwork/config}"
-IWORK_CONFIG_VARS=(IWORK_REPO_DIR IWORK_TASKS_DIR IWORK_PROJECTS_DIR IWORK_TMUX_SESSION IWORK_PROJECTS_TMUX_SESSION IWORK_REPOS_TMUX_SESSION IWORK_EDITOR IWORK_NO_TMUX IWORK_NO_CONTEXT IWORK_DETACH IWORK_BIG IWORK_ASSUME_YES IWORK_PROJECT IWORK_SHOW_LOG_LINES IWORK_SESSION_MARKERS IWORK_UPDATE_CLAUDE IWORK_UPDATE_CODEX IWORK_RESUME_CLAUDE IWORK_RESUME_CODEX IWORK_AGENT IWORK_AGENT_ARGS_CLAUDE IWORK_AGENT_ARGS_CODEX IWORK_MASTER_REMOTE_CONTROL IWORK_SERVER_URL IWORK_SERVER_TOKEN IWORK_SERVER_DB IWORK_SERVER_BIN IWORK_SERVER_AUTOSTART IWORK_PR_SYNC IWORK_PR_SYNC_INTERVAL IWORK_PR_SYNC_DAYS IWORK_GH IWORK_CONTEXT_WINDOWS IWORK_CODEX_DIR IWORK_CLAUDE IWORK_ASSISTANT_MODEL IWORK_ASSISTANT_TOOLS IWORK_CODEX_SANDBOX)
+IWORK_CONFIG_VARS=(IWORK_REPO_DIR IWORK_TASKS_DIR IWORK_PROJECTS_DIR IWORK_TMUX_SESSION IWORK_PROJECTS_TMUX_SESSION IWORK_REPOS_TMUX_SESSION IWORK_EDITOR IWORK_NO_TMUX IWORK_NO_CONTEXT IWORK_DETACH IWORK_BIG IWORK_ASSUME_YES IWORK_PROJECT IWORK_SHOW_LOG_LINES IWORK_SESSION_MARKERS IWORK_UPDATE_CLAUDE IWORK_UPDATE_CODEX IWORK_RESUME_CLAUDE IWORK_RESUME_CODEX IWORK_AGENT IWORK_AGENT_ARGS_CLAUDE IWORK_AGENT_ARGS_CODEX IWORK_MASTER_REMOTE_CONTROL IWORK_SERVER_URL IWORK_SERVER_TOKEN IWORK_SERVER_DB IWORK_SERVER_BIN IWORK_SERVER_AUTOSTART IWORK_PR_SYNC IWORK_PR_SYNC_INTERVAL IWORK_PR_SYNC_DAYS IWORK_GH IWORK_CONTEXT_WINDOWS IWORK_CODEX_DIR IWORK_CLAUDE IWORK_ASSISTANT_MODEL IWORK_ASSISTANT_TOOLS IWORK_CODEX_SANDBOX IWORK_RUN_AGENTS)
 
 # Names that arrived from the environment rather than the config file, filled
 # in by load_config and read only by 'iwork config'.
@@ -83,6 +83,9 @@ for _switch in IWORK_NO_TMUX IWORK_NO_CONTEXT IWORK_DETACH IWORK_BIG; do
 done
 unset _switch
 IWORK_EDITOR="${IWORK_EDITOR:-nvim}"
+# Where a new agent runs: in a tmux window, or run by iwork itself with no
+# terminal, reached from the panel.
+IWORK_RUN_AGENTS="${IWORK_RUN_AGENTS:-tmux}"
 # Per-invocation only (--from): the task or branch new branches start from.
 BASE_SPEC=""
 # Per-invocation only (--brief, --brief-from): stored as the new task's brief
@@ -4439,6 +4442,12 @@ validate_config_value() {
       [[ "$value" =~ ^[A-Za-z0-9._~+/=-]+$ ]] ||
         die "$key may hold letters, digits and . _ ~ + / = - only (e.g. from 'openssl rand -hex 32')"
       ;;
+    IWORK_RUN_AGENTS)
+      case "$value" in
+        tmux|iwork) ;;
+        *) die "$key is tmux or iwork, got '$value'" ;;
+      esac
+      ;;
     IWORK_SESSION_MARKERS|IWORK_MASTER_REMOTE_CONTROL|IWORK_PR_SYNC|IWORK_NO_TMUX|IWORK_NO_CONTEXT|IWORK_DETACH|IWORK_BIG)
       case "$value" in
         on|off|1|0|yes|no|true|false) ;;
@@ -5098,6 +5107,10 @@ open_task_session() {
 }
 
 open_task() {
+  if [[ "$IWORK_RUN_AGENTS" == iwork ]]; then
+    open_task_held "$@"
+    return 0
+  fi
   tmux_enabled || warn_message_undelivered "no agent is started without tmux"
 
   if [[ -n "$IWORK_BIG" ]]; then
@@ -5105,6 +5118,49 @@ open_task() {
   else
     open_task_window "$@"
   fi
+}
+
+# An agent iwork runs itself: the server starts a holder for it, which keeps
+# Claude Code running in the task's folder with no terminal. Its messages,
+# questions and permission requests go through the panel.
+open_task_held() {
+  local folder="$1"
+  local tool="$2"
+  shift 2
+  start_held "$tool" "$TASKS_DIR/$folder" "task=$(task_id_of "$folder" || true)" "$@" || return 0
+  echo "Started $tool for '$folder', run by iwork: answer and follow it in the panel"
+}
+
+# start_held <tool> <dir> <extra form field|""> <agent args> [-- <prompt>]
+start_held() {
+  local tool="$1"
+  local dir="$2"
+  local extra="$3"
+  shift 3
+  local form=("dir=$dir")
+  local arg=""
+  local prompt=""
+  local after=""
+
+  if [[ "$tool" != claude ]]; then
+    warn "iwork runs only claude without a terminal so far; set IWORK_RUN_AGENTS=tmux to start $tool"
+    warn_message_undelivered "no agent was started"
+    return 1
+  fi
+  [[ -d "$dir" ]] || return 1
+  server_supports held || die_server_predates "running agents without tmux"
+  for arg in "$@"; do
+    if [[ -n "$after" ]]; then
+      prompt="$arg"
+    elif [[ "$arg" == -- ]]; then
+      after=1
+    else
+      form+=("arg=$arg")
+    fi
+  done
+  [[ -z "$prompt" ]] || form+=("prompt=$prompt")
+  [[ -z "$extra" || "$extra" == *= ]] || form+=("$extra")
+  server_post /api/held "${form[@]}" || die_server "could not start $tool in $dir"
 }
 
 # --- updating the agents -----------------------------------------------------
@@ -6632,6 +6688,12 @@ start_master() {
   local rc_args=()
   if rc_name="$(master_remote_control_name "$project")"; then
     rc_args=(--remote-control "$rc_name")
+  fi
+
+  if [[ "$IWORK_RUN_AGENTS" == iwork ]]; then
+    start_held claude "$dir" "env=IWORK_MASTER_OF=$project" ${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"} || return 0
+    echo "Started the master of '$project', run by iwork: answer and follow it in the panel"
+    return 0
   fi
 
   if ! tmux_enabled; then
@@ -8194,12 +8256,17 @@ codex_rollout_path() {
 
 # The working/waiting state iwork already shows on tmux windows, reported to the
 # server as well, so the panel shows it on every machine.
+hook_held_pane() {
+  [[ -n "$HOOK_SESSION_ID" && "${IWORK_HELD:-}" == "$HOOK_SESSION_ID" ]] && printf 'held'
+  return 0
+}
+
 hook_register_session() {
   local scope=""
 
   [[ "$HOOK_ROLE" == "assistant" ]] || scope="$(hook_scope_query)"
   server_post /api/sessions "id=$HOOK_SESSION_ID" "agent=$HOOK_AGENT" "role=$HOOK_ROLE" \
-    ${scope:+"$scope"} "pid=$(hook_agent_pid)" "pane=${TMUX_PANE:-}" "transcript=$HOOK_TRANSCRIPT"
+    ${scope:+"$scope"} "pid=$(hook_agent_pid)" "pane=${TMUX_PANE:-$(hook_held_pane)}" "transcript=$HOOK_TRANSCRIPT"
 }
 
 hook_agent_state() {

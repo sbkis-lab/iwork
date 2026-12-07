@@ -439,6 +439,18 @@ Worktrees of a review nobody has touched for two days are removed and come back
 when the master needs them. A month after a review ended its refs go too; its
 findings stay.
 
+## Agents without a terminal
+
+With `IWORK_RUN_AGENTS=iwork`, a new task's agent and a master start with no
+tmux window: the server starts `iworkd hold` for each, which keeps Claude Code
+running in the task's folder in print mode and reaches it through a Unix socket
+only you can open. The holder runs apart from iworkd, so the agent goes on when
+the server restarts. Everything else is as in a terminal: the hooks register
+the session, the panel shows its conversation and questions, and the message
+box sends to it. When it asks to use a tool, the request waits on its session
+page with Allow and Deny, and the session waits on you until you answer. Stop
+its turn interrupts what it is doing. Codex agents still need tmux.
+
 ## What "waiting for you" means
 
 A session whose turn ended is not necessarily waiting for the operator. The

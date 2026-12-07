@@ -75,8 +75,10 @@ type Store struct {
 	// The newest schema version this binary knows.
 	known  int
 	prSync *prSyncer
-	tools  toolSpecs
-	scan   worktreeScan
+	// heldAlive says whether a held agent's holder answers; set by the server.
+	heldAlive func(id string) bool
+	tools     toolSpecs
+	scan      worktreeScan
 	// repoDir holds this machine's clones.
 	repoDir  string
 	repoEdit sync.Mutex

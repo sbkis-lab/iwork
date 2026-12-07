@@ -169,6 +169,8 @@ func main() {
 		err = cmdVerify(os.Args[2:])
 	case "export":
 		err = cmdExport(os.Args[2:])
+	case "hold":
+		err = cmdHold(os.Args[2:])
 	case "assistant-guard":
 		os.Exit(cmdAssistantGuard(os.Stdin, os.Stderr))
 	case "version", "--version":
@@ -284,7 +286,7 @@ func cmdServe(args []string) error {
 		Token: *token, TasksDir: expandHome(*tasksDir), ProjectsDir: expandHome(*projectsDir),
 		ClaudeDir: expandHome(*claudeDir), CodexDir: expandHome(*codexDir), ContextWindows: *contextWindows, IworkBin: *iworkBin, AllowSpawn: *allowSpawn, MinClientAPI: *minClient,
 		Assistant: assistantCfg, Classifier: classifierCfg, ReviewDir: filepath.Join(expandHome(*stateDir), "code-reviews"),
-		LookDir: filepath.Join(expandHome(*stateDir), "look"),
+		LookDir: filepath.Join(expandHome(*stateDir), "look"), HeldDir: heldDir(expandHome(*stateDir)),
 	})
 	// Requests do not inherit ctx, so a signal lets in-flight writes finish.
 	// Open event streams would hold Shutdown until its timeout; they end as it starts.
@@ -293,6 +295,7 @@ func cmdServe(args []string) error {
 	go handler.catchUpTurns(handler.streams)
 	go handler.reviewLoop(handler.streams)
 	go handler.codeReviewLoop(handler.streams)
+	handler.followHeld()
 	go handler.watchTranscripts(handler.streams)
 
 	done := make(chan struct{})

@@ -2042,6 +2042,7 @@ overrides.
 | `IWORK_SESSION_MARKERS` | `off` | **Unstable.** `on` writes the agent marker into session *names* as well as window names. Makes session names unstable for every other tool — see [Session state without renaming](#session-state-without-renaming) |
 | `IWORK_EDITOR` | `nvim` | Editor started in each repo window under `--big`; run as a command line with the worktree appended |
 | `IWORK_NO_TMUX` | unset | Set to skip all tmux handling (same as the `--no-tmux` flag) |
+| `IWORK_RUN_AGENTS` | `tmux` | `iwork` starts new agents with no terminal, run by the iwork server and answered from the panel (Claude only so far; see docs/server.md) |
 | `IWORK_NO_CONTEXT` | unset | Set to skip writing task context files (same as `--no-context`) |
 | `IWORK_DETACH` | unset | Set to never switch to the task window (same as `--detach`) |
 | `IWORK_BIG` | unset | Set to give every task its own session (same as `--big`) |

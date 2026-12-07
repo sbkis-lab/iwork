@@ -3313,6 +3313,31 @@ test_master_focuses_the_live_one_instead_of_starting_another() {
   assert_no_grep_str "and nobody is the master until the new one registers" "(master)" "$out"
 }
 
+test_run_agents_iwork_starts_the_agent_without_tmux() {
+  mk_repo backend
+  # Claude Code in print mode: it takes the first message on stdin.
+  cat > "$SB/bin/claude" <<STUB
+#!/bin/sh
+printf '%s\n' "\$@" > "$SB/held-argv"
+read -r init
+read -r first
+printf '%s\n' "\$first" > "$SB/held-first"
+STUB
+  chmod +x "$SB/bin/claude"
+
+  local out
+  out="$(IWORK_RUN_AGENTS=iwork iw feat/one -r backend -m "Fix the login bug" 2>&1)"
+  local i=0
+  while [[ ! -s "$SB/held-first" ]] && (( i < 100 )); do sleep 0.05; i=$((i + 1)); done
+  pkill -f -- "hold --session [0-9a-f-]* --dir $SB_TASKS" 2>/dev/null || true
+
+  assert_contains "it says iwork runs it" "run by iwork" "$out"
+  assert_grep "Claude asks iwork for permissions" "^stdio$" "$SB/held-argv"
+  assert_grep "on a session iwork chose" "^--session-id$" "$SB/held-argv"
+  assert_grep "and the brief is its first message" "Fix the login bug" "$SB/held-first"
+  assert_fails "the setting is tmux or iwork" iw config set run-agents screen
+}
+
 test_master_starts_as_the_master_type() {
   iw project new myproj >/dev/null 2>&1
   printf '#!/bin/sh\nprintf "%%s\\n" "$*" > %q\nprintf "%%s\\n" "$IWORK_MASTER_OF" > %q\n' "$SB/claude-argv" "$SB/master-of" > "$SB/bin/claude"

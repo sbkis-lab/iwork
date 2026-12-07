@@ -269,6 +269,14 @@ var paneRe = regexp.MustCompile(`^%[0-9]+$`)
 // pane, copy offers the message to paste, and none (empty) is a session that
 // is not running.
 func (s *Store) answerMode(t deliveryTarget) (mode, note string) {
+	// A held agent is reached through its holder, which outlives Claude itself
+	// and starts it again for the next message.
+	if t.Pane == heldPane && t.ServerID == s.Self {
+		if s.heldAlive != nil && s.heldAlive(t.ID) {
+			return "send", ""
+		}
+		return "", ""
+	}
 	switch {
 	case t.Ended || (t.ServerID == s.Self && t.PID > 0 && !sessionAlive(t.PID, t.StateAt)):
 		return "", ""
@@ -345,6 +353,12 @@ var pasteSettle = 150 * time.Millisecond
 
 // checkPane refuses unless the pane still runs the agent.
 func (s *Server) checkPane(ctx context.Context, t deliveryTarget) error {
+	if t.Pane == heldPane {
+		if !s.heldAlive(t.ID) {
+			return notRunning(t)
+		}
+		return nil
+	}
 	if !paneRe.MatchString(t.Pane) {
 		return &refusal{http.StatusConflict, "this session has no tmux window to type into"}
 	}
@@ -386,6 +400,12 @@ func (s *Server) paste(ctx context.Context, pane string, m OutMessage) error {
 // typeMessage delivers one message and records it for the Tools page. A pane
 // that is not running the agent is a refusal, not a failure of tmux.
 func (s *Server) typeMessage(ctx context.Context, t deliveryTarget, m OutMessage, check bool) error {
+	if t.Pane == heldPane {
+		if check && !s.heldAlive(t.ID) {
+			return notRunning(t)
+		}
+		return s.holdCall(ctx, t.ID, holdIn{Type: "message", Text: m.Text})
+	}
 	start := time.Now()
 	var err error
 	if check {

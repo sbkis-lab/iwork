@@ -594,6 +594,8 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("POST /questions/{id}/{action}", s.uiQuestion)
 	m.HandleFunc("POST /s/{id}/answers", s.uiAnswers)
 	m.HandleFunc("POST /s/{id}/message", s.uiSessionMessage)
+	m.HandleFunc("POST /s/{id}/permission", s.uiHeldPermission)
+	m.HandleFunc("POST /s/{id}/interrupt", s.uiHeldInterrupt)
 	m.HandleFunc("POST /messages/{id}/dismiss", s.uiMessageDismiss)
 	m.HandleFunc("POST /log/bulk", s.uiLogBulk)
 	m.HandleFunc("POST /log/{id}/{action}", s.uiLogAction)
@@ -1345,6 +1347,7 @@ func (s *Server) uiSession(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "session", pageData{
 		"Title": "Session", "Project": head.ProjectID, "S": head, "Info": h.Info(head.Transcript, true),
 		"ID": id, "Items": items, "Before": earlier, "Live": false, "HasMaster": hasMaster,
+		"Held": head.Pane == heldPane && s.heldAlive(id), "Perms": s.HeldPermissions(id),
 	})
 }
 

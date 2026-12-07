@@ -41,7 +41,11 @@ type ServeConfig struct {
 	// a repository is fetched from, and the wait before a failed read is retried.
 	ReviewDir string
 	// LookDir is where 'iwork look' keeps its copies of repositories.
-	LookDir      string
+	LookDir string
+	// HeldDir holds the sockets of the agents iwork runs without a terminal;
+	// RunHolder stands in for starting a holder process, for tests.
+	HeldDir      string
+	RunHolder    func(args, env []string)
 	ReviewRemote func(repo string) string
 	ReviewRetry  time.Duration
 }
@@ -57,6 +61,7 @@ type Server struct {
 	classifier *classifier
 	models     modelCatalog
 	// reviewMu guards triaging, the reviews this server is triaging now.
+	held     heldAgents
 	reviewMu sync.Mutex
 	triaging map[int64]bool
 	// creviewMu guards the code reviews at work here: the turns whose agents
@@ -86,6 +91,8 @@ type Server struct {
 
 func NewServer(store *Store, cfg ServeConfig) *Server {
 	s := &Server{store: store, config: cfg, mux: http.NewServeMux(), tmux: execTmux(cmp.Or(cfg.Tmux, "tmux")), switchSeen: map[string]switchLast{}}
+	s.held = heldAgents{pending: map[string][]holdPermission{}, watched: map[string]bool{}}
+	store.heldAlive = s.heldAlive
 	store.repoDir = cfg.Assistant.RepoDir
 	_ = store.RegisterTool(context.Background(), tmuxTool())
 	s.streams, s.EndStreams = context.WithCancel(context.Background())
@@ -225,6 +232,7 @@ func (s *Server) routes() {
 
 	m.HandleFunc("GET /api/tasks", s.listTasks)
 	m.HandleFunc("POST /api/tasks", s.createTask)
+	m.HandleFunc("POST /api/held", s.apiHeld)
 	m.HandleFunc("GET /api/tasks/{ref}", s.getTask)
 	m.HandleFunc("POST /api/tasks/{ref}/{action}", s.taskAction)
 

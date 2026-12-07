@@ -12,6 +12,19 @@
   </div>
 </div>
 <div class="tile-info wide" id="info-{{.ID}}">{{template "infoinner" .Info}}</div>
+{{if .Held}}<section class="held" aria-label="Run by iwork">
+  {{range .Perms}}<div class="held-perm">
+    <p><strong>It asks to use {{.Tool}}</strong>{{with .Description}} <span class="muted">{{.}}</span>{{end}}</p>
+    <pre class="held-input">{{.Show}}</pre>
+    <form class="held-acts" method="post" action="/s/{{$.ID}}/permission" hx-post="/s/{{$.ID}}/permission" hx-swap="none">
+      <input type="hidden" name="req" value="{{.ID}}">
+      <button name="allow" value="1">Allow</button>
+      <input name="note" placeholder="Why not, for the agent (optional)" aria-label="Why not">
+      <button name="allow" value="0" class="quiet">Deny</button>
+    </form>
+  </div>{{end}}
+  <form class="held-stop" method="post" action="/s/{{.ID}}/interrupt" hx-post="/s/{{.ID}}/interrupt" hx-swap="none"><span class="muted small">Run by iwork, without a terminal.</span> <button class="mini quiet">Stop its turn</button></form>
+</section>{{end}}
 <div class="fullbody">{{template "earlier" .}}{{template "tileparts" (openCalls .Items)}}</div>
 {{template "msgbox" $s}}
 {{end}}
