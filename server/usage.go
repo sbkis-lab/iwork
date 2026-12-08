@@ -420,6 +420,20 @@ func (u AgentUsage) Who() string {
 	return strings.Join(parts, " · ")
 }
 
+// Login is the account's email, or what else names it.
+func (u AgentUsage) Login() string { return cmp.Or(u.Email, u.Account) }
+
+// Where is the organisation and plan the account belongs to.
+func (u AgentUsage) Where() string {
+	var parts []string
+	for _, p := range []string{u.Org, u.Plan} {
+		if p != "" && !slices.Contains(parts, p) {
+			parts = append(parts, p)
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
 // AtLimit is whether its last word was a refusal that still holds.
 func (u AgentUsage) AtLimit() bool { return u.Status == "rejected" && u.Level() == "out" }
 

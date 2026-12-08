@@ -150,7 +150,7 @@ func TestLimitsAreKeptForEachAccount(t *testing.T) {
 		t.Errorf("the top bar shows the account logged in: %+v", chips)
 	}
 	_, page := c.do("GET", "/tools", nil, nil)
-	for _, want := range []string{"b@x · Igloo · team", "logged in", "a@x", "not logged in"} {
+	for _, want := range []string{"(b@x)", "Igloo · team", "logged in", "(a@x)", "not logged in"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("no %q on the page", want)
 		}
