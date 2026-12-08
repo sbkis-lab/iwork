@@ -161,8 +161,17 @@ func (t *TurnFacts) applyCodex(line []byte) {
 		Content []struct {
 			Text string `json:"text"`
 		} `json:"content"`
+		Item json.RawMessage `json:"item"`
 	}
 	if json.Unmarshal(l.Payload, &p) != nil {
+		return
+	}
+	if who, text, ok := codexItemMessage(l.Type, codexPayload{Type: p.Type, Item: p.Item}); ok {
+		if who == "user" && !strings.HasPrefix(text, "<") {
+			t.beganBy(text, l.Timestamp)
+		} else if who == "assistant" {
+			t.said(text, l.Timestamp)
+		}
 		return
 	}
 	switch {

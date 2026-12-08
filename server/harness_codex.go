@@ -59,6 +59,7 @@ type codexLine struct {
 
 type codexPayload struct {
 	Type      string          `json:"type"`
+	Item      json.RawMessage `json:"item"`
 	Message   string          `json:"message"`
 	Name      string          `json:"name"`
 	Arguments string          `json:"arguments"`
@@ -81,6 +82,13 @@ func parseCodexLine(line []byte) []TranscriptItem {
 		return nil
 	}
 	var it TranscriptItem
+	if who, text, ok := codexItemMessage(l.Type, p); ok {
+		x, ok := promptItem(who, text, l.Timestamp, false)
+		if !ok {
+			return nil
+		}
+		return []TranscriptItem{x}
+	}
 	switch {
 	case l.Type == "event_msg" && p.Type == "user_message":
 		x, ok := promptItem("user", p.Message, l.Timestamp, false)
@@ -97,7 +105,7 @@ func parseCodexLine(line []byte) []TranscriptItem {
 	case l.Type == "response_item" && p.Type == "function_call":
 		it = TranscriptItem{Kind: "tool", Text: toolLine(p.Name, json.RawMessage(p.Arguments)), At: l.Timestamp}
 	case l.Type == "response_item" && p.Type == "custom_tool_call":
-		it = TranscriptItem{Kind: "tool", Text: p.Name + ": " + oneLine(p.Input, 140), At: l.Timestamp}
+		it = TranscriptItem{Kind: "tool", Text: p.Name + ": " + oneLine(codexExecInput(p.Name, p.Input), 140), At: l.Timestamp}
 	case l.Type == "response_item" && (p.Type == "function_call_output" || p.Type == "custom_tool_call_output"):
 		text := codexOutput(p.Output)
 		it = TranscriptItem{Kind: "result", Text: oneLine(codexResult(text), 160), At: l.Timestamp}
@@ -108,6 +116,62 @@ func parseCodexLine(line []byte) []TranscriptItem {
 		return nil
 	}
 	return []TranscriptItem{it}
+}
+
+var codexCmdRe = regexp.MustCompile(`cmd:\s*"((?:[^"\\]|\\.)*)"`)
+
+// codexExecInput is what an exec call ran: Codex 0.17x wraps each command in
+// a short script, of which only the commands say anything.
+func codexExecInput(name, input string) string {
+	if name != "exec" {
+		return input
+	}
+	var cmds []string
+	for _, m := range codexCmdRe.FindAllStringSubmatch(input, 4) {
+		var s string
+		if json.Unmarshal([]byte(`"`+m[1]+`"`), &s) != nil {
+			s = m[1]
+		}
+		cmds = append(cmds, s)
+	}
+	if len(cmds) == 0 {
+		return input
+	}
+	return strings.Join(cmds, " ; ")
+}
+
+// codexItemMessage is a message as Codex writes it since 0.17x: an
+// item_completed event holding a UserMessage or an AgentMessage, where it
+// wrote user_message and agent_message events before.
+func codexItemMessage(lineType string, p codexPayload) (who, text string, ok bool) {
+	if lineType != "event_msg" || p.Type != "item_completed" || len(p.Item) == 0 {
+		return "", "", false
+	}
+	var item struct {
+		Type    string `json:"type"`
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(p.Item, &item) != nil {
+		return "", "", false
+	}
+	switch item.Type {
+	case "UserMessage":
+		who = "user"
+	case "AgentMessage":
+		who = "assistant"
+	default:
+		return "", "", false
+	}
+	var parts []string
+	for _, c := range item.Content {
+		if t := strings.TrimSpace(c.Text); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	return who, strings.Join(parts, "\n\n"), len(parts) > 0
 }
 
 // codexOutput is a tool's output text: a string, or an object holding one,

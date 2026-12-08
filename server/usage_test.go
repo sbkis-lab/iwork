@@ -47,3 +47,28 @@ func TestTheToolsPageShowsLimitsAndTools(t *testing.T) {
 		t.Error("failures only")
 	}
 }
+
+// Codex 0.17x writes what was said as item_completed events.
+func TestCodexMessagesFromItems(t *testing.T) {
+	user := []byte(`{"timestamp":"2026-12-08T10:43:30Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"Fix the tier screen","text_elements":[]}]}}}`)
+	agent := []byte(`{"timestamp":"2026-12-08T10:43:40Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"m1","content":[{"type":"Text","text":"I'll load the context first."}],"phase":"commentary"}}}`)
+	cmd := []byte(`{"timestamp":"2026-12-08T10:43:50Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":"ls"}}}`)
+	if it := parseCodexLine(user); len(it) != 1 || it[0].Kind != "user" || it[0].Text != "Fix the tier screen" {
+		t.Errorf("user: %+v", it)
+	}
+	if it := parseCodexLine(agent); len(it) != 1 || it[0].Kind != "assistant" || it[0].Text != "I'll load the context first." {
+		t.Errorf("agent: %+v", it)
+	}
+	if it := parseCodexLine(cmd); len(it) != 0 {
+		t.Errorf("a command is shown by its tool call, not twice: %+v", it)
+	}
+	if got := codexExecInput("exec", `text(await tools.exec_command({cmd:"pnpm install --frozen-lockfile",workdir:"/x"}))`); got != "pnpm install --frozen-lockfile" {
+		t.Errorf("exec: %q", got)
+	}
+	var tf TurnFacts
+	tf.applyCodex(user)
+	tf.applyCodex(agent)
+	if tf.Prompt != "Fix the tier screen" || tf.Assistant == "" {
+		t.Errorf("the turn: %+v", tf)
+	}
+}
