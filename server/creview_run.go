@@ -486,7 +486,7 @@ func (s *Server) changePrompt(ctx context.Context, c CodeReview) (string, int, e
 
 const reviewSystem = `You are reviewing pull requests for the operator, an experienced engineer who will read your work on one page and decide what to say to the author. You change nothing and run nothing: you read the code and record what you find with the iwork tools.
 
-Your working directory holds one folder per pull request, checked out at the commit under review. Each is the whole repository, so you can search and read beyond the diff. Do that: most of what matters is how the change meets the code around it. Other repositories that use the changed ones may be beside them, and open_repo brings in any other of the operator's, at its main branch or at one of its pull requests. If a question needs one, open it and look; do not answer that you cannot see it. When the change depends on another pull request, or a finding turns on one, open that pull request by its number and read its code.
+Your working directory holds one folder per pull request, checked out at the commit under review. Each is the whole repository, so you can search and read beyond the diff. Do that: most of what matters is how the change meets the code around it. Other repositories that use the changed ones may be beside them, and open_repo brings in any other of the operator's, at its main branch or at one of its pull requests. If a question needs one, open it and look; do not answer that you cannot see it. When the change depends on another pull request, or a finding turns on one, open that pull request by its number and read its code. One that belongs in this review (opened because of it, or one the operator asks for) is brought in with add_pr, to be settled with the others.
 
 How to write, everywhere the operator reads:
 - Plain words and short sentences. Say what happens to people and data before how the code does it. Someone who has not seen the change must understand each piece on its own.
@@ -910,6 +910,8 @@ func reviewerDoing(name string, input json.RawMessage) string {
 		return "revising " + in.Ref
 	case "open_repo":
 		return "opening " + in.Repo
+	case "add_pr":
+		return "adding " + in.PR
 	case "set_overview":
 		return "writing the overview"
 	case "submit_review":
@@ -1307,7 +1309,13 @@ func (s *Server) chatReview(ctx context.Context, id int64, asked string) (string
 // is still there follow it; the master is asked about the rest, and about what
 // became of those that were sent.
 func (s *Server) updateReview(id int64) bool {
-	return s.workReview(id, func(ctx context.Context) {
+	return s.workReview(id, func(ctx context.Context) { s.doUpdate(ctx, id, nil) })
+}
+
+// doUpdate is an update as the review's job; added are pull requests just
+// brought into it, which the master reads from the start.
+func (s *Server) doUpdate(ctx context.Context, id int64, added []PRRef) {
+	{
 		bg := context.WithoutCancel(ctx)
 		before, err := s.store.CodeReview(ctx, id)
 		if err != nil {
@@ -1322,7 +1330,7 @@ func (s *Server) updateReview(id int64) bool {
 			_, _ = s.store.moveCodeReview(bg, id, []string{"checking"}, was, "The review was being sent. Start the update again.")
 			return
 		}
-		text, err := s.rereadReview(ctx, before)
+		text, err := s.rereadReview(ctx, before, added)
 		to, note := was, ""
 		if err != nil {
 			note = sentence("The update did not finish: " + err.Error())
@@ -1336,10 +1344,10 @@ func (s *Server) updateReview(id int64) bool {
 			}
 		}
 		_, _ = s.store.moveCodeReview(bg, id, []string{"checking"}, to, note)
-	})
+	}
 }
 
-func (s *Server) rereadReview(ctx context.Context, before CodeReview) (string, error) {
+func (s *Server) rereadReview(ctx context.Context, before CodeReview, added []PRRef) (string, error) {
 	started := s.store.at()
 	if err := s.pinCommits(ctx, before); err != nil {
 		return "", err
@@ -1366,7 +1374,30 @@ func (s *Server) rereadReview(ctx context.Context, before CodeReview) (string, e
 		return "", err
 	}
 	var b strings.Builder
+	moved := false
 	for _, p := range c.PRs {
+		// Never read by the master: just added, or added by a job that did not
+		// finish.
+		if slices.Contains(added, p.Ref()) || p.ReadHead == "" {
+			is, err := s.reviewTree(ctx, p)
+			if err != nil {
+				return "", err
+			}
+			fmt.Fprintf(&b, "\n%s (%q, by %s) was added to the review. It is new to you: read it as you read the others, record its findings, and update the overview where it changes what the page says. The folders: %s.\n", p.Short(), p.Title, p.Author, c.folders())
+			room := maxToolText
+			for _, f := range is.Files {
+				if is.fileKind(ctx, f) == kindGenerated {
+					continue
+				}
+				now := numberedDiff(f)
+				if room -= len(now); room < 0 {
+					b.WriteString("Also changed: " + f.Path() + " (read_diff)\n")
+					continue
+				}
+				b.WriteString(now)
+			}
+			continue
+		}
 		// What the master has read, which is older than the review's commits
 		// when an earlier update did not finish.
 		old := p
@@ -1374,6 +1405,7 @@ func (s *Server) rereadReview(ctx context.Context, before CodeReview) (string, e
 		if old.HeadOID == p.HeadOID && old.BaseOID == p.BaseOID {
 			continue
 		}
+		moved = true
 		fmt.Fprintf(&b, "\n%s moved from %s to %s.\n", p.Short(), shortOID(old.HeadOID), shortOID(p.HeadOID))
 		was, err := s.reviewTree(ctx, old)
 		if err != nil {
@@ -1416,7 +1448,7 @@ func (s *Server) rereadReview(ctx context.Context, before CodeReview) (string, e
 		return "Nothing has changed since you read it.", err
 	}
 	heard := s.saidSince(ctx, c, due)
-	prompt := updatePrompt(c, b.String(), due, heard)
+	prompt := updatePrompt(c, b.String(), due, heard, moved)
 	j := reviewJob{role: "master", step: "update", prompt: prompt, limit: reviewTurnLimit, heard: heard}
 	text, err := s.runReviewer(ctx, c.ID, j)
 	if errors.Is(err, errNoSession) {
@@ -1453,11 +1485,14 @@ func (s *Server) rereadReview(ctx context.Context, before CodeReview) (string, e
 	return text, s.openRounds(ctx, c)
 }
 
-func updatePrompt(c CodeReview, changed string, due []Finding, heard []string) string {
+func updatePrompt(c CodeReview, changed string, due []Finding, heard []string, pushed bool) string {
 	var b strings.Builder
-	if changed != "" {
-		b.WriteString("The authors pushed since you read the change. Your working directory is at the new commits. The files whose changes differ now:\n" + changed)
-	} else {
+	switch {
+	case changed != "" && pushed:
+		b.WriteString("The authors pushed since you read the change. Your working directory is at the new commits. What is new:\n" + changed)
+	case changed != "":
+		b.WriteString("Nobody pushed since you read the change, but a pull request joined it. Your working directory has it beside the others. What is new:\n" + changed)
+	default:
 		b.WriteString("Nobody pushed since you read the change, but the operator asks what became of the findings they sent.\n")
 	}
 	var steps []string

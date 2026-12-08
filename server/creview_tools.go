@@ -169,6 +169,8 @@ func init() {
 		{mcpTool: mcpTool{Name: "open_repo", Description: "Bring another of the operator's repositories into your working directory to read, at its main branch or at one of its pull requests: one that uses what the change touches, one a question is about, or a pull request the change depends on.",
 			InputSchema: schemaObject([]string{"repo"}, map[string]any{"repo": schemaString("Its name, as in the list you were given."),
 				"pr": schemaInt("A pull request's number, to read its code as it is now instead of the main branch.")}), call: reviewOpenRepo}},
+		{only: "master chat", mcpTool: mcpTool{Name: "add_pr", Description: "Bring another pull request into this review, so it is reviewed and settled with the others: one opened because of this review, such as a follow-up an author made to answer a comment, or one the operator asks for. Its code is checked out beside the others; read it then as you read them, record its findings and update the overview.",
+			InputSchema: schemaObject([]string{"pr"}, map[string]any{"pr": schemaString("The pull request: repo#number, owner/repo#number or its URL.")}), call: reviewAddPR}},
 		{only: "master", mcpTool: mcpTool{Name: "check_finding", Description: "Record what became of a finding the operator sent to its author. Read the code as it is now first: the author's word that it is fixed is not proof.",
 			InputSchema: schemaObject([]string{"ref", "outcome", "note", "evidence"}, map[string]any{
 				"ref":        schemaString("The finding, such as F3."),

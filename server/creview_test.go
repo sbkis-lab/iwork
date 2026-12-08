@@ -27,7 +27,7 @@ case "$(head -c 400 "$STUB_DIR/prompt.$$")" in
   *"bug finder is done"*) turn=check ;;
   *"not complete yet"*) turn=gaps ;;
   *"operator writes"*) turn=chat ;;
-  *"authors pushed"*) turn=update ;;
+  *"authors pushed"*|*"pull request joined"*) turn=update ;;
   *"Nobody pushed"*) turn=recheck ;;
   *"have not recorded"*) turn=unrecorded ;;
   *"interrupted"*) turn=resumed ;;

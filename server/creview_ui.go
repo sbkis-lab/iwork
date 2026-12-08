@@ -21,6 +21,7 @@ func (s *Server) codeReviewRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /review/{id}/live", s.uiReviewLive)
 	m.HandleFunc("GET /review/{id}/file", s.uiReviewFile)
 	m.HandleFunc("POST /review/{id}/finding/{fid}/{action}", s.operatorDoes(s.uiFinding))
+	m.HandleFunc("POST /review/{id}/add-pr", s.operatorDoes(s.uiReviewAddPR))
 	m.HandleFunc("POST /review/{id}/{action}", s.operatorDoes(s.uiReviewDo))
 }
 
