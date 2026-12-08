@@ -3347,6 +3347,19 @@ STUB
   assert_eq "archive stops the agent iwork ran" "" "$holders"
 }
 
+test_starting_an_agent_without_its_hooks_says_so() {
+  mk_repo backend
+  local out
+  out="$(iw --agent codex feat/one -r backend 2>&1)"
+  assert_contains "codex without iwork's hooks is named" "iwork hooks for codex are not installed" "$out"
+  assert_contains "with how to fix it" "iwork install-hooks --agent codex" "$out"
+
+  mkdir -p "$SB_HOME/.codex"
+  printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/x/iwork --hook --agent codex"}]}]}}\n' > "$SB_HOME/.codex/hooks.json"
+  out="$(iw codex feat-one 2>&1)"
+  assert_no_grep_str "and not once they are there" "hooks for codex are not installed" "$out"
+}
+
 test_run_agents_comes_from_the_panel_setting() {
   mk_repo backend
   cat > "$SB/bin/claude" <<STUB

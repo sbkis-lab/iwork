@@ -5136,6 +5136,7 @@ open_task_session() {
 }
 
 open_task() {
+  warn_agent_hooks_missing "${2:-claude}"
   if agents_held; then
     open_task_held "$@"
     return 0
@@ -6746,6 +6747,23 @@ hooks_installed() {
 
   [[ -f "$settings" ]] || return 1
   grep -qF -- "$SELF_PATH" "$settings" 2>/dev/null
+}
+
+# Whether an agent's sessions will reach iwork: its hooks are what register a
+# session, so without them the panel never sees the agent. Any iwork's hook
+# counts, as the one installed may be another copy of this script. Another
+# tool that writes the same file (workmux does) can drop them.
+agent_hooks_installed() {
+  case "$1" in
+    claude) grep -qE -- '--hook"' "$HOME/.claude/settings.json" 2>/dev/null ;;
+    codex) grep -qF -- "--hook --agent codex" "${CODEX_HOME:-$HOME/.codex}/hooks.json" 2>/dev/null ;;
+    *) return 0 ;;
+  esac
+}
+
+warn_agent_hooks_missing() {
+  agent_hooks_installed "$1" && return 0
+  warn "the iwork hooks for $1 are not installed, so the panel will not see this agent or its questions. Run: iwork install-hooks --agent $1"
 }
 
 # A project has one master, and the server knows which session it is: a live
