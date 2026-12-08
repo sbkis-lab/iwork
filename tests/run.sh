@@ -2393,7 +2393,7 @@ want = ["UserPromptSubmit", "Stop", "Notification", "SessionStart", "SessionEnd"
 print(",".join(e for e in want if not hooks.get(e)), end="")
 PY
 )"
-  assert_eq "PostToolUse is scoped to Bash and to file writes" "Bash,Write|Edit|MultiEdit" "$(python3 - "$SB/settings.json" <<'PY'
+  assert_eq "PostToolUse runs after every tool" "" "$(python3 - "$SB/settings.json" <<'PY'
 import json, sys
 hooks = json.load(open(sys.argv[1])).get("hooks", {})
 print(",".join(e.get("matcher", "") for e in hooks.get("PostToolUse", [])), end="")
@@ -2409,7 +2409,47 @@ data = json.load(open(sys.argv[1]))
 print(sum(len(v) for v in data.get("hooks", {}).values()))
 PY
 )"
-  assert_eq "install-hooks is idempotent" "8" "$count"
+  assert_eq "install-hooks is idempotent" "7" "$count"
+}
+
+test_install_hooks_replaces_old_and_doubled_entries() {
+  command -v python3 >/dev/null 2>&1 || { printf '    skip (no python3)\n'; return 0; }
+  python3 - "$SB/settings.json" <<'PY'
+import json, sys
+other = {"hooks": [{"type": "command", "command": "other-tool working"}]}
+old = lambda m, c: {"matcher": m, "hooks": [{"type": "command", "command": c}]}
+json.dump({"hooks": {
+    "PostToolUse": [old("Bash", "/elsewhere/iwork --hook"), old("Write|Edit|MultiEdit", "/elsewhere/iwork --hook"), other],
+    "Stop": [{"hooks": [{"type": "command", "command": "/elsewhere/iwork --hook"}]}],
+}}, open(sys.argv[1], "w"))
+PY
+  iw install-hooks "$SB/settings.json" >/dev/null 2>&1
+  assert_eq "one iwork per event, at this path, and the other tool's kept" "PostToolUse=other-tool working,iwork;Stop=iwork" "$(python3 - "$SB/settings.json" <<'PY'
+import json, sys
+hooks = json.load(open(sys.argv[1]))["hooks"]
+name = lambda c: "elsewhere" if c.startswith("/elsewhere") else ("iwork" if c.endswith("iwork --hook") else c)
+print(";".join(ev + "=" + ",".join(name(h["command"]) for e in hooks[ev] for h in e["hooks"]) for ev in ("PostToolUse", "Stop")), end="")
+PY
+)"
+}
+
+test_hook_tool_call_after_a_stop_means_working() {
+  command -v sqlite3 >/dev/null 2>&1 || { printf '    skip (no sqlite3)\n'; return 0; }
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local dir="$SB_TASKS/feat-one" WANT_SESSION_ID="sess-tools" WANT_CLAUDE_PID="$$"
+  hook_fire "$dir" '{"hook_event_name":"SessionStart"}' >/dev/null
+  hook_fire "$dir" '{"hook_event_name":"Stop"}' >/dev/null
+  assert_eq "stopped" "waiting" "$(session_column sess-tools state)"
+  # A background task's result starts a turn with no prompt, and in Code Mode
+  # its tools are not Bash.
+  hook_fire "$dir" '{"hook_event_name":"PostToolUse","tool_name":"REPL","tool_input":{}}' >/dev/null
+  assert_eq "a tool call means working again" "working" "$(session_column sess-tools state)"
+  sqlite3 "$SB/iwork.db" "UPDATE sessions SET state = 'idle' WHERE id = 'sess-tools'"
+  hook_fire "$dir" '{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{}}' >/dev/null
+  assert_eq "and is said once, not on every call" "idle" "$(session_column sess-tools state)"
+  hook_fire "$dir" '{"hook_event_name":"SessionEnd","reason":"exit"}' >/dev/null
+  assert_eq "its note is gone with the session" "" "$(ls "$SB_HOME/.local/state/iwork/hook-state" 2>/dev/null)"
 }
 
 # --- review findings: durability ----------------------------------------------

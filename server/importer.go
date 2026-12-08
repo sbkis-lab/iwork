@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -127,7 +128,7 @@ func Import(ctx context.Context, s *Store, opt ImportOptions) ([]ImportReport, e
 			}
 			r, err := importProject(ctx, s, opt, e.Name(), mine)
 			if err != nil {
-				return reports, fmt.Errorf("%s: %w", e.Name(), err)
+				return reports, errors.Join(fmt.Errorf("%s: %w", e.Name(), err), keepTmux(ctx, s, opt, reports))
 			}
 			reports = append(reports, r)
 		}
@@ -142,12 +143,32 @@ func Import(ctx context.Context, s *Store, opt ImportOptions) ([]ImportReport, e
 		if len(loose) > 0 {
 			r, err := importLooseTasks(ctx, s, opt, loose)
 			if err != nil {
-				return reports, err
+				return reports, errors.Join(err, keepTmux(ctx, s, opt, reports))
 			}
 			reports = append(reports, r)
 		}
 	}
-	return reports, nil
+	return reports, keepTmux(ctx, s, opt, reports)
+}
+
+// keepTmux undoes migration 0026 for an install moved over from an older
+// iwork's files, which was a tmux install: 0026 has agents in an empty
+// database run by iwork, for new installs. updated_on is NULL only where that
+// migration, not a person, set it.
+func keepTmux(ctx context.Context, s *Store, opt ImportOptions, reports []ImportReport) error {
+	if opt.DryRun || !slices.ContainsFunc(reports, func(r ImportReport) bool { return r.Created || r.Tasks > 0 }) {
+		return nil
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ? AND value = 'iwork' AND updated_on IS NULL`, settingRunAgents)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
+		}
+		return s.change(ctx, tx, "settings", "", "")
+	})
 }
 
 // importer holds one project's import transaction and what it has learnt.

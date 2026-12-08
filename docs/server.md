@@ -455,7 +455,11 @@ the server restarts. Everything else is as in a terminal: the hooks register
 the session, the panel shows its conversation and questions, and the message
 box sends to it. When it asks to use a tool, the request waits on its session
 page with Allow and Deny, and the session waits on you until you answer. Stop
-its turn interrupts what it is doing. Codex agents still need tmux.
+its turn interrupts what it is doing. A Codex agent runs one `codex exec` per
+turn, resuming its session, in the sandbox described in the README.
+
+This is the default where tmux is not installed, and on a new install; an
+install moved over from an older iwork by `iwork migrate` keeps tmux.
 
 ## What "waiting for you" means
 

@@ -148,6 +148,10 @@ require_config() {
 
 usage() {
   cat <<'EOF'
+Start here: 'iwork setup' once, then 'iwork project new <project>' and
+'iwork <branch> -r <repo> -p <project> -m "<what to do>"'. The panel is at
+'iwork server url'; 'iwork guide' explains how agents use iwork.
+
 Usage: iwork [flags] <branch-name> [--from <task|branch>]
                                    -r <repo|@group> ... [-p <project>]
        iwork add-repo [<task>] [-b <branch>] [--from <task|branch>]
@@ -2049,7 +2053,7 @@ parse_task_args() {
     fi
 
     case "$1" in
-      -h|--help)
+      -h|--help|help)
         usage 0
         ;;
       -p|--project)
@@ -5167,6 +5171,7 @@ open_task() {
 # Whether the server runs agents itself; quiet, for the commands that only
 # add that to what they do in tmux.
 held_supported() {
+  local SERVER_FEATURES_WATCH=1
   if [[ -z "${HELD_SUPPORTED:-}" ]]; then
     HELD_SUPPORTED=no
     if server_request_once GET /api/health >/dev/null 2>&1; then
@@ -6655,6 +6660,7 @@ handle_claude_hook() {
       ;;
     SessionEnd)
       hook_session_end || true
+      rm -f "$(hook_state_path)" 2>/dev/null || true
       exit 0
       ;;
     PreCompact)
@@ -6663,18 +6669,18 @@ handle_claude_hook() {
       ;;
     PostToolUse)
       hook_post_tool_use "$input" || true
-      [[ "$HOOK_AGENT" == "codex" ]] || exit 0
+      # No prompt starts the turns that follow an approval, a background task
+      # or a queued message: a finished tool call is how the agent is seen
+      # working again. Said once, not on every call.
+      [[ "$(hook_last_state)" != "working" ]] || exit 0
+      event="UserPromptSubmit"
       ;;
   esac
 
-  # Codex says "permission requested" where Claude says "notification", and has
-  # no prompt-submit for the turns that continue after an approval: a finished
-  # tool call is how it is seen to be working again.
-  case "$HOOK_AGENT:$event" in
-    codex:PermissionRequest) event="Notification" ;;
-    codex:PostToolUse) event="UserPromptSubmit" ;;
-  esac
+  # Codex says "permission requested" where Claude says "notification".
+  [[ "$HOOK_AGENT:$event" != "codex:PermissionRequest" ]] || event="Notification"
 
+  hook_remember_state "$event"
   # tmux first: it is local and instant, the server report is neither.
   mark_task_window "$event" || true
   hook_agent_state "$event" || true
@@ -6972,6 +6978,7 @@ install_agent_hooks() {
   python3 - "$settings_path" "$hook_cmd" "$agent" "$mode" <<'PY'
 import json
 import os
+import shlex
 import shutil
 import sys
 
@@ -7001,9 +7008,8 @@ else:
         ("SessionStart", None),
         ("SessionEnd", None),
         ("PreCompact", None),
-        ("PostToolUse", "Bash"),
-        # A file written outside every worktree is pointed out as it happens.
-        ("PostToolUse", "Write|Edit|MultiEdit"),
+        # Every tool: a finished call is how a turn no prompt started is seen.
+        ("PostToolUse", None),
     ]
 
 data = {}
@@ -7022,28 +7028,55 @@ if not isinstance(data, dict):
     sys.exit(f"{settings_path} does not contain a JSON object; refusing to overwrite it.")
 
 hooks = data.setdefault("hooks", {})
-to_add = []
-for ev, matcher in events:
-    entries = hooks.setdefault(ev, [])
-    present = any(
-        h.get("command") == cmd and entry.get("matcher") == matcher
-        for entry in entries
-        for h in entry.get("hooks", [])
-    )
-    if not present:
-        to_add.append((ev, matcher))
+
+
+def ours(command):
+    # By name, not path: an iwork reached once by its symlink and once by its
+    # clone is still one iwork, and two sets of hooks run every event twice.
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return False
+    want = [] if agent == "claude" else ["--agent", agent]
+    return len(argv) >= 2 and os.path.basename(argv[0]) == "iwork" and argv[1] == "--hook" and argv[2:] == want
+
+
+wanted = set(events)
+to_remove = []
+kept = set()
+for ev, entries in list(hooks.items()):
+    if not isinstance(entries, list):
+        continue
+    for entry in entries:
+        matcher = entry.get("matcher")
+        for h in list(entry.get("hooks", [])):
+            c = h.get("command", "")
+            if not ours(c):
+                continue
+            if (ev, matcher) in wanted and c == cmd and (ev, matcher) not in kept:
+                kept.add((ev, matcher))
+                continue
+            entry["hooks"].remove(h)
+            to_remove.append((ev, matcher, c))
+    hooks[ev] = [e for e in entries if e.get("hooks")]
+    if not hooks[ev]:
+        del hooks[ev]
+to_add = [(ev, m) for ev, m in events if (ev, m) not in kept]
 
 if check:
-    sys.exit(3 if to_add else 0)
+    sys.exit(3 if to_add or to_remove else 0)
 
-if not to_add:
+if not to_add and not to_remove:
     print(f"iwork hook already installed for all events in {settings_path}")
     sys.exit(0)
 
-print(f"Will add to {settings_path}:")
+print(f"Will change {settings_path}:")
+for ev, matcher, c in to_remove:
+    where = f' (matcher: {matcher})' if matcher else ""
+    print(f'  remove {ev}{where}: {{"type": "command", "command": "{c}"}}')
 for ev, matcher in to_add:
     where = f' (matcher: {matcher})' if matcher else ""
-    print(f'  {ev}{where}: {{"type": "command", "command": "{cmd}"}}')
+    print(f'  add {ev}{where}: {{"type": "command", "command": "{cmd}"}}')
 
 if os.environ.get("IWORK_ASSUME_YES") != "1":
     try:
@@ -7059,7 +7092,7 @@ for ev, matcher in to_add:
     entry = {"hooks": [{"type": "command", "command": cmd}]}
     if matcher:
         entry["matcher"] = matcher
-    hooks[ev].append(entry)
+    hooks.setdefault(ev, []).append(entry)
 
 settings_dir = os.path.dirname(settings_path)
 if settings_dir:
@@ -8476,6 +8509,30 @@ hook_register_session() {
     ${scope:+"$scope"} "pid=$(hook_agent_pid)" "pane=${TMUX_PANE:-$(hook_held_pane)}" "transcript=$HOOK_TRANSCRIPT"
 }
 
+# The state this session last reported, so a tool call need not ask the
+# server whether it already said "working".
+hook_state_path() {
+  [[ -n "$HOOK_SESSION_ID" ]] || return 1
+  printf '%s/iwork/hook-state/%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}" "${HOOK_SESSION_ID//\//_}"
+}
+
+hook_last_state() {
+  local f=""
+  f="$(hook_state_path)" && [[ -f "$f" ]] || return 0
+  printf '%s' "$(<"$f")"
+}
+
+hook_remember_state() {
+  local f="" state=""
+  case "$1" in
+    UserPromptSubmit) state="working" ;;
+    Stop|Notification) state="waiting" ;;
+    *) return 0 ;;
+  esac
+  f="$(hook_state_path)" || return 0
+  { mkdir -p "${f%/*}" && printf '%s\n' "$state" >"$f"; } 2>/dev/null || true
+}
+
 hook_agent_state() {
   local state=""
 
@@ -8568,7 +8625,14 @@ hook_post_tool_use() {
   local input="$1"
   local what=""
   local url=""
+  local tool=""
 
+  # This runs after every tool call; only these can make a PR or a file.
+  tool="$(printf '%s' "$input" | grep -o '"tool_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')"
+  case "$tool" in
+    Bash|Write|Edit|MultiEdit|NotebookEdit) ;;
+    *) return 0 ;;
+  esac
   # Every tool call outside iwork's folders ends here, before any python3.
   hook_identify || return 0
   [[ "$HOOK_ROLE" != "assistant" ]] || return 0

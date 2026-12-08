@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -337,7 +338,18 @@ func cmdImport(args []string) error {
 	var only multiFlag
 	fs.Var(&only, "project", "import only this project (repeatable)")
 	_ = fs.Parse(args)
-	store, err := openRegistered(expandHome(*db), *stateDir, "")
+	path := expandHome(*db)
+	if *dry {
+		tmp, err := os.MkdirTemp("", "iwork-dry-run-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		if path, err = dryRunCopy(path, tmp); err != nil {
+			return err
+		}
+	}
+	store, err := openRegistered(path, *stateDir, "")
 	if err != nil {
 		return err
 	}
@@ -347,6 +359,27 @@ func cmdImport(args []string) error {
 	})
 	printImport(reports, *dry)
 	return err
+}
+
+// dryRunCopy is the database a dry run may create, upgrade and write to: a
+// copy of the real one in dir, or a new one there when there is none yet.
+func dryRunCopy(path, dir string) (string, error) {
+	out := filepath.Join(dir, "iwork.db")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	} else if err != nil {
+		return "", err
+	}
+	escaped := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
+	db, err := sql.Open("sqlite", "file:"+escaped+"?mode=ro&_pragma=busy_timeout(10000)")
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	if _, err := db.Exec(`VACUUM INTO ?`, out); err != nil {
+		return "", fmt.Errorf("copying %s for the dry run: %w", path, err)
+	}
+	return out, nil
 }
 
 func printImport(reports []ImportReport, dry bool) {

@@ -63,10 +63,11 @@ The tool itself can live anywhere — it does **not** need to be under `IWORK_RE
 
 - `bash` and `git` (any version with `git worktree` — i.e. anything modern)
 - `curl` — the CLI talks to the server with it
-- Go — to build the iwork server once (`iwork server build`; the version is in
-  `server/go.mod`). SQLite is compiled in; there is nothing else to install.
-- `tmux` — optional; only needed for the window management. Everything works
-  without it (see `--no-tmux`).
+- Go 1.26 or newer (`brew install go`) — to build the iwork server once
+  (`iwork server build`); the first build downloads its modules. SQLite is
+  compiled in; there is nothing else to install.
+- `tmux` — optional. Without it iwork runs the agents itself and you follow
+  and answer them in the panel (see [Without tmux](#without-tmux)).
 - `python3` — needed to install the hooks (`iwork setup`, `iwork install-hooks`), and
   for the hooks that log PRs and point out stray files. Everything else works
   without it.
@@ -87,11 +88,12 @@ Clone it wherever you like.
 Symlink the script into a directory already on your `PATH`:
 
 ```bash
+mkdir -p ~/.local/bin
 ln -s /path/to/iwork/iwork ~/.local/bin/iwork
 ```
 
-If `~/.local/bin` is not on your `PATH`, add `export PATH="$HOME/.local/bin:$PATH"`
-to your shell rc.
+A new Mac has no `~/.local/bin` and does not have it on its `PATH`: add
+`export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` and open a new shell.
 
 ### 3. Run `iwork setup`
 
@@ -198,8 +200,10 @@ from the windows inside it. They also connect each agent session to the server: 
 registered, given its task's context as it starts, and its PRs are logged. A
 project's master needs them. Installing is idempotent, shows the change and asks
 before writing, keeps a copy of the file as it was before the first change
-(`<file>.iwork-backup`), and only ever adds hook entries: another tool's hooks, and
-every other setting in the file, stay as they are.
+(`<file>.iwork-backup`), and only touches iwork's own entries: another tool's hooks,
+and every other setting in the file, stay as they are. iwork's entries from an older
+version, or from the same iwork reached by another path (its symlink and its
+clone), are replaced rather than added to, so no event runs iwork twice.
 
 ```bash
 iwork install-hooks                          # Claude Code: ~/.claude/settings.json
@@ -224,6 +228,17 @@ the network on, and never stop to ask: what the sandbox blocks fails and the age
 works around it. `-a`, `--ask-for-approval` or `--full-auto` in
 `IWORK_AGENT_ARGS_CODEX` brings the asking back; `IWORK_CODEX_SANDBOX=full` drops
 the sandbox, and `=codex` leaves Codex's own config alone.
+
+## Without tmux
+
+tmux is not needed. Where it is not installed, iwork runs each new agent itself,
+with no terminal (`IWORK_RUN_AGENTS=iwork`; [docs/server.md](docs/server.md#agents-without-a-terminal)):
+you follow it, send it messages and answer its questions and permission requests on
+its page in the panel (`open "$(iwork server url)"`). Claude and Codex both run
+this way. `iwork claude <task>` then tells you where to follow the agent instead
+of opening a second one, and `iwork resurrect` brings these agents back after a
+restart. What needs tmux says so: `iwork repos`, and the window and session
+features described below.
 
 ## Quick start
 
@@ -2051,7 +2066,7 @@ overrides.
 | `IWORK_SESSION_MARKERS` | `off` | **Unstable.** `on` writes the agent marker into session *names* as well as window names. Makes session names unstable for every other tool — see [Session state without renaming](#session-state-without-renaming) |
 | `IWORK_EDITOR` | `nvim` | Editor started in each repo window under `--big`; run as a command line with the worktree appended |
 | `IWORK_NO_TMUX` | unset | Set to skip all tmux handling (same as the `--no-tmux` flag) |
-| `IWORK_RUN_AGENTS` | `tmux` | `iwork` starts new agents with no terminal, run by the iwork server and answered from the panel (Claude only so far; see docs/server.md) |
+| `IWORK_RUN_AGENTS` | `tmux`; `iwork` on a new install and where tmux is not installed | `iwork` starts new agents with no terminal, run by the iwork server and answered from the panel ([Without tmux](#without-tmux)) |
 | `IWORK_NO_CONTEXT` | unset | Set to skip writing task context files (same as `--no-context`) |
 | `IWORK_DETACH` | unset | Set to never switch to the task window (same as `--detach`) |
 | `IWORK_BIG` | unset | Set to give every task its own session (same as `--big`) |
@@ -2182,16 +2197,23 @@ your terminal with no clue which one did it.
 ### From an iwork that kept project memory in files
 
 This is not opt-in. Once you pull a version with the iwork server, every command
-that touches memory needs it, including creating a task. Do these together, right
-after the pull:
+that touches memory needs it, including creating a task. Pick a moment when no
+agent is in the middle of a turn, and do these together, right after the pull,
+without creating a task in between:
 
 ```bash
-iwork server build       # needs Go; SQLite is compiled in
-iwork migrate --dry-run  # what would be imported; reads only
+git -C /path/to/iwork pull
+iwork server build       # needs Go 1.26+; SQLite is compiled in
+iwork migrate --dry-run  # what would be imported; works on a copy, writes nothing
 iwork migrate            # import, verify, move the old files aside
-iwork install-hooks      # adds the hook that points out stray files
+iwork install-hooks      # replaces the old hooks; Codex: also --agent codex
 iwork server install     # optional: start the server at login
 ```
+
+New tasks keep opening tmux windows as before. Custom context templates are not
+imported; [docs/migrate.md](docs/migrate.md#custom-context-templates) says how to
+re-apply them, and [how to go back](docs/migrate.md#going-back-to-the-older-iwork)
+if you need to.
 
 Until you have:
 

@@ -128,16 +128,21 @@ func (u unit) URL() string {
 	return "/p/" + u.ProjectID
 }
 
-// sortUnits puts whatever waits on the operator first, then the most recently
-// active.
+// sortUnits puts whatever waits on the operator first, then what is at work,
+// then the most recently active.
 func sortUnits(us []unit) {
 	sort.SliceStable(us, func(i, j int) bool {
 		if (us[i].Needs > 0) != (us[j].Needs > 0) {
 			return us[i].Needs > 0
 		}
+		if us[i].busy() != us[j].busy() {
+			return us[i].busy()
+		}
 		return us[i].LastAt > us[j].LastAt
 	})
 }
+
+func (u unit) busy() bool { return u.State == "working" || u.State == "background" }
 
 type quietLine struct {
 	Who, Label, Tip string
@@ -490,11 +495,12 @@ const (
 	navLooseShown = 8
 )
 
-// shown is how many of us, sorted waiting first, a list shows before folding
-// the rest away: at least n, and never one that waits on the operator.
+// shown is how many of us, sorted as sortUnits does, a list shows before
+// folding the rest away: at least n, and never one that waits on the operator
+// or is at work.
 func shown(us []unit, n int) int {
 	k := 0
-	for k < len(us) && us[k].Needs > 0 {
+	for k < len(us) && (us[k].Needs > 0 || us[k].busy()) {
 		k++
 	}
 	return min(len(us), max(n, k))

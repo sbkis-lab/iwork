@@ -121,3 +121,22 @@ The export has, per project:
 
 Tasks outside any project go under `_tasks/<task>/`. It is a backup anyone can
 read with a text editor. Nothing reads it back; the database is the store.
+
+## Going back to the older iwork
+
+The older iwork reads the files the export writes, so going back is the export
+copied into place. With the new iwork, first:
+
+```bash
+iwork export ~/iwork-export
+iwork server stop
+```
+
+Then check out the older commit and, per project, copy `LOG.md`, `TODO.md`,
+`history.tsv`, `agents.tsv`, `PROJECT.md` and `notes/` from
+`~/iwork-export/<project>/` into `$IWORK_PROJECTS_DIR/<project>/`. Attach each
+task again with the older `iwork project add <project> <task>`, and put back the
+`CLAUDE.md` the older iwork wrote, which `migrate` replaced, from
+`$IWORK_PROJECTS_DIR/.before-server-*/_tasks/<task>/`. `iwork install-hooks`
+from the older checkout restores its hooks. What was written after the migration
+is in the export; closed tasks come back without their repos.
