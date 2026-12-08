@@ -23,7 +23,7 @@
 <div class="cols">
 <div class="col-main">
   {{if or .AskedForms .Assumed .Sent}}<section class="panel" id="questions">
-    {{if .AskedForms}}<div class="head"><h2>{{if .Asked}}Open questions <span class="count">{{len .Asked}}</span>{{else}}Answers not delivered{{end}}</h2></div>
+    {{if .AskedForms}}<div class="head"><h2>{{if .Asked}}Open questions <span class="count">{{len .Asked}}</span>{{else}}Messages not delivered{{end}}</h2></div>
     {{range .AskedForms}}{{template "qform" .}}{{end}}{{end}}
     {{with .Sent}}<details class="qmore" id="sent"><summary>{{plural (len .) "answer"}} sent to the agent</summary><ul class="qlist">{{range .}}<li><pre class="sentmsg">{{.Text}}</pre><span class="muted small">sent to the agent {{ago .DeliveredAt}}</span></li>{{end}}</ul></details>{{end}}
     {{with .Assumed}}<details class="qmore" id="assumed"><summary>{{len .}} probably answered by your next prompt</summary><ul class="qlist">{{range .}}<li>{{template "qtext" .}} <span class="muted small">{{ago .ResolvedAt}}</span></li>{{end}}</ul></details>{{end}}

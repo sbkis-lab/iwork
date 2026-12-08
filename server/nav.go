@@ -219,6 +219,9 @@ type board struct {
 	Proposals []AssistantAction
 	// Asked are the open questions of sessions that are no longer running.
 	Asked []QuestionItem
+	// Held are the agents whose terminal must be answered before a message
+	// can be typed into it.
+	Held []heldRow
 	// NoMaster are the projects whose tasks have agents running and that
 	// have no master.
 	NoMaster []masterless
@@ -264,6 +267,7 @@ func (s *Server) board(ctx context.Context) (*board, error) {
 	b.Attention, b.AttentionOlder = windowSplit(s.prsNeedingAttention(ctx, b.Open, b.Rows, b.Set), b.Set.WindowDays, moved)
 	b.Proposals = s.proposals(ctx)
 	b.Asked = s.endedQuestions(ctx, b.Sessions)
+	b.Held = s.heldRows(ctx)
 	b.NoMaster = masterlessProjects(b.All, b.Sessions)
 	b.Queue, _ = st.Queue(ctx, QueueFilter{})
 	b.OpenTodos = st.OpenTodoCount(ctx)
@@ -386,7 +390,7 @@ func newestFirst[T any](items []T, opened func(T) string) []T {
 
 // NeedsYou is everything that waits on the operator, as Now's badge counts it.
 func (b *board) NeedsYou() int {
-	return countNeeds(b.Sessions) + len(b.Decide) + len(b.Ready) + len(b.NeedTools) + len(b.Proposals)
+	return countNeeds(b.Sessions) + len(b.Decide) + len(b.Ready) + len(b.NeedTools) + len(b.Proposals) + len(b.Held)
 }
 
 // masterless is a project with work in flight and nobody coordinating it:

@@ -104,6 +104,11 @@
   </div>
   <time title="asked {{$.Since}}">{{dur $.Since}}</time>
   <span class="acts">{{template "qacts" $q}}</span>{{end}}
+  {{else if eq .Kind "held"}}{{with .Held}}<div class="ib-main">
+    <div class="l1"><a class="subj" href="/s/{{.SessionID}}">{{.Name}}</a></div>
+    {{range .Messages}}<div class="qfail"><span>Not sent yet: {{.Error}}.</span> <details class="qmore" id="ihm-{{.ID}}"><summary>the message</summary><pre class="sentmsg">{{.Text}}</pre></details><span class="qacts"><button type="button" class="mini quiet" hx-post="/messages/{{.ID}}/dismiss" hx-swap="none" title="Never send it">cancel</button></span></div>{{end}}
+  </div>
+  <time title="held since {{$.Since}}">{{dur $.Since}}</time>{{end}}
   {{else if eq .Kind "master"}}{{with .Master}}<div class="ib-main">
     <div class="l1"><a class="subj" href="/p/{{.Project.ID}}">{{.Project.Name}}</a> has no master</div>
     <div class="l2"><div class="meta clamp" data-key="im-{{.Project.ID}}"><span>{{plural .Tasks "task"}} with an agent running, and no session coordinating them</span></div></div>

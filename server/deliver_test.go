@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/url"
@@ -23,7 +24,13 @@ type fakeTmux struct {
 	stdin   map[string]string
 	command string
 	fail    string
+	screen  string
 }
+
+const (
+	inputScreen = "⏺ Done.\n────────────────────────\n❯ \n────────────────────────\n  Opus 5.5 @ medium\n"
+	askScreen   = "⏺ Done.\n────────────────────────\n This session belongs to another account.\n\n ❯ 1. Exit\n   2. Continue with this account\n\n Enter to confirm\n"
+)
 
 func (f *fakeTmux) run(_ context.Context, stdin string, args ...string) ([]byte, error) {
 	f.mu.Lock()
@@ -38,6 +45,9 @@ func (f *fakeTmux) run(_ context.Context, stdin string, args ...string) ([]byte,
 	}
 	if args[0] == "display" {
 		return []byte(f.command + "\n"), nil
+	}
+	if args[0] == "capture-pane" {
+		return []byte(cmp.Or(f.screen, inputScreen)), nil
 	}
 	return nil, nil
 }
@@ -155,6 +165,7 @@ func TestAnAnswerIsTypedIntoThePaneAndClosesItsQuestions(t *testing.T) {
 	}
 	eq(t, r.tmux.log(), []string{
 		"display -p -t %7 #{pane_current_command}",
+		"capture-pane -p -t %7",
 		"load-buffer -b iwork-answer-1 -",
 		"paste-buffer -p -d -b iwork-answer-1 -t %7",
 		"send-keys -t %7 Enter",
@@ -238,6 +249,7 @@ func TestAnAnswerWaitsForTheTurnToEnd(t *testing.T) {
 	eq(t, r.tmux.log(), []string{
 		"display -p -t %4 #{pane_current_command}",
 		"display -p -t %4 #{pane_current_command}",
+		"capture-pane -p -t %4",
 		"load-buffer -b iwork-answer-1 -",
 		"paste-buffer -p -d -b iwork-answer-1 -t %4",
 		"send-keys -t %4 Enter",
@@ -473,6 +485,7 @@ func TestTheOperatorWritesToASessionFromThePanel(t *testing.T) {
 	}
 	eq(t, r.tmux.log(), []string{
 		"display -p -t %8 #{pane_current_command}",
+		"capture-pane -p -t %8",
 		"load-buffer -b iwork-answer-1 -",
 		"paste-buffer -p -d -b iwork-answer-1 -t %8",
 		"send-keys -t %8 Enter",
@@ -501,5 +514,65 @@ func TestTheOperatorWritesToASessionFromThePanel(t *testing.T) {
 	}
 	if rr = hxDo(t, r.c, "POST", "/s/s-w/message", url.Values{"text": {"  "}}, hx); rr.code != 400 {
 		t.Errorf("an empty message is refused: %d", rr.code)
+	}
+}
+
+func TestInputShown(t *testing.T) {
+	rule := strings.Repeat("─", 40)
+	for name, c := range map[string]struct {
+		screen string
+		want   bool
+	}{
+		"empty box":         {inputScreen, true},
+		"a draft":           {rule + "\n❯ check CI again\n  and push\n" + rule + "\n", true},
+		"a named session":   {"──── billing " + rule + "\n❯ \n" + rule, true},
+		"a choice":          {askScreen, false},
+		"a choice in rules": {rule + "\n❯ 1. Exit\n  2. Continue\n" + rule, false},
+		"an old prompt":     {"❯ go on\n⏺ Done.\n" + rule + "\n Allow this?\n ❯ Yes\n   No\n", false},
+		"nothing":           {"", false},
+	} {
+		if got := inputShown(c.screen); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// Text and Enter typed into a dialog pick one of its options; after a login
+// switch that made an agent quit.
+func TestAMessageIsHeldWhileClaudeAsksSomethingElse(t *testing.T) {
+	ctx := context.Background()
+	r := newAnswerRig(t)
+	tk := r.agent("feat-ask", "s-h", "%9", "waiting", q1)
+	r.tmux.screen = askScreen
+	typed := func() bool { return strings.Contains(strings.Join(r.tmux.log(), "\n"), "send-keys") }
+
+	rr := hxDo(t, r.c, "POST", "/s/s-h/message", url.Values{"text": {"Post them"}}, hx)
+	if rr.code != 204 || !strings.Contains(rr.h.Get("HX-Trigger"), "Not sent yet") {
+		t.Fatalf("%d %v %s", rr.code, rr.h, rr.body)
+	}
+	r.s.retryHeld(ctx)
+	if ms := r.messages("s-h"); typed() || len(ms) != 1 || ms[0].State != msgQueued || ms[0].Error == "" {
+		t.Fatalf("held, nothing typed: %+v %v", ms, r.tmux.log())
+	}
+	if _, page := r.c.do("GET", "/t/"+tk.ID, nil, nil); !strings.Contains(page, "Not sent yet") || !strings.Contains(page, "/messages/1/dismiss") {
+		t.Error("the task's page says so and offers to cancel it")
+	}
+	if _, page := r.c.do("GET", "/", nil, nil); !strings.Contains(page, "Asking in their terminal") || !strings.Contains(page, "ihm-1") {
+		t.Error("so does Now")
+	}
+	runs := 0
+	for _, c := range r.tmux.log() {
+		if strings.HasPrefix(c, "capture-pane") {
+			runs++
+		}
+	}
+	if runs != 2 {
+		t.Errorf("looked at the screen on the send and on the retry: %d", runs)
+	}
+
+	r.tmux.screen = ""
+	r.s.retryHeld(ctx)
+	if ms := r.messages("s-h"); !typed() || ms[0].State != msgDelivered || ms[0].Error != "" {
+		t.Fatalf("sent once the box is back: %+v", ms)
 	}
 }

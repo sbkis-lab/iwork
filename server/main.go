@@ -298,6 +298,7 @@ func cmdServe(args []string) error {
 	handler.followHeld()
 	handler.forgetUploadsDaily()
 	handler.watchAccounts()
+	go handler.retryHeldLoop(handler.streams)
 	go handler.watchTranscripts(handler.streams)
 
 	done := make(chan struct{})

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -226,6 +227,23 @@ func (s *Store) MessageFailed(ctx context.Context, id int64, why string) error {
 	})
 }
 
+// MessageHeld records why a queued message waits though no turn runs.
+func (s *Store) MessageHeld(ctx context.Context, m OutMessage, why string) error {
+	if m.Error == why {
+		return nil
+	}
+	projectID, taskID, err := s.sessionScope(ctx, m.SessionID)
+	if err != nil {
+		return err
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE session_messages SET error = ? WHERE id = ? AND state = 'queued'`, why, m.ID); err != nil {
+			return err
+		}
+		return s.change(ctx, tx, "session", projectID, taskID)
+	})
+}
+
 // DismissMessage puts away a message that waits or failed: it is never typed.
 func (s *Store) DismissMessage(ctx context.Context, id int64) (OutMessage, error) {
 	m, err := s.message(ctx, id)
@@ -424,6 +442,94 @@ func (s *Server) paste(ctx context.Context, pane string, m OutMessage) error {
 	return nil
 }
 
+// heldBack is a message not typed because the agent's window asks something
+// else: it stays queued and is tried again.
+type heldBack struct{ Msg string }
+
+func (e *heldBack) Error() string { return e.Msg }
+
+const heldWhy = "Claude's input box is not showing, so it is probably asking something in its terminal (after a login switch: which account to use). Answer it there; the message is sent once the box is back"
+
+var choiceRe = regexp.MustCompile(`^❯[\s\p{Zs}]*[0-9]+\.`)
+
+// inputShown is whether Claude Code's screen has its input box: a line with
+// the prompt sign right under a rule, and a rule somewhere below it. A dialog
+// takes the box's place, and text and Enter typed into one pick an option,
+// which can be to quit.
+func inputShown(screen string) bool {
+	rule := func(l string) bool { return strings.HasPrefix(l, "─") && strings.Count(l, "─") >= 10 }
+	lines := strings.Split(screen, "\n")
+	for i := range lines {
+		lines[i] = strings.TrimSpace(lines[i])
+	}
+	for i := len(lines) - 1; i > 0; i-- {
+		if strings.HasPrefix(lines[i], "❯") && rule(lines[i-1]) {
+			return !choiceRe.MatchString(lines[i]) && slices.ContainsFunc(lines[i+1:], rule)
+		}
+	}
+	return false
+}
+
+// checkInput holds a message back unless Claude's window would take it as one.
+func (s *Server) checkInput(ctx context.Context, t deliveryTarget) error {
+	if t.Agent != "claude" {
+		return nil
+	}
+	screen, err := s.tmux(ctx, "", "capture-pane", "-p", "-t", t.Pane)
+	if err != nil {
+		return err
+	}
+	if !inputShown(string(screen)) {
+		return &heldBack{heldWhy}
+	}
+	return nil
+}
+
+// notTyped records why a queued message did not reach its agent: held back, it
+// stays queued; anything else failed.
+func (s *Server) notTyped(ctx context.Context, m OutMessage, err error) error {
+	var held *heldBack
+	if errors.As(err, &held) {
+		return s.store.MessageHeld(ctx, m, held.Msg)
+	}
+	return s.store.MessageFailed(ctx, m.ID, err.Error())
+}
+
+// heldRetry is how often messages held back are tried again: answering what
+// the agent asked does not always start a turn whose end would send them.
+const heldRetry = 15 * time.Second
+
+func (s *Server) retryHeldLoop(ctx context.Context) {
+	t := time.NewTicker(heldRetry)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+			s.retryHeld(ctx)
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func (s *Server) retryHeld(ctx context.Context) {
+	msgs, err := s.store.Messages(ctx, MessageFilter{States: []string{msgQueued}})
+	if err != nil {
+		return
+	}
+	seen := map[string]bool{}
+	for _, m := range msgs {
+		if m.Error == "" {
+			continue
+		}
+		// One at a time for each agent: the first can open another dialog.
+		if !seen[m.SessionID] {
+			seen[m.SessionID] = true
+			_ = s.typeQueuedNow(ctx, m.SessionID, m.ID)
+		}
+	}
+}
+
 // typeMessage delivers one message and records it for the Tools page. A pane
 // that is not running the agent is a refusal, not a failure of tmux.
 func (s *Server) typeMessage(ctx context.Context, t deliveryTarget, m OutMessage, check bool) error {
@@ -439,14 +545,25 @@ func (s *Server) typeMessage(ctx context.Context, t deliveryTarget, m OutMessage
 		err = s.checkPane(ctx, t)
 	}
 	if err == nil {
+		err = s.checkInput(ctx, t)
+	}
+	if err == nil {
 		m.Text = m.typed()
 		err = s.paste(ctx, t.Pane, m)
 	}
 	run := ToolRun{Tool: "tmux", Op: "deliver answer " + targetName(t), Started: start}
 	var ref *refusal
-	if errors.As(err, &ref) {
+	var held *heldBack
+	switch {
+	case errors.As(err, &held):
+		if m.Error != "" {
+			// Still held: the first try is on the page already.
+			return err
+		}
+		run.Note = held.Msg
+	case errors.As(err, &ref):
 		run.Note = ref.Msg
-	} else {
+	default:
 		run.Err = err
 	}
 	_ = s.store.RecordToolRun(ctx, run)
@@ -527,7 +644,7 @@ func (s *Server) sendAnswers(ctx context.Context, sessionID string, as []answer)
 		return m, nil
 	}
 	if err := s.typeMessage(ctx, t, m, false); err != nil {
-		_ = s.store.MessageFailed(ctx, m.ID, err.Error())
+		_ = s.notTyped(ctx, m, err)
 		return s.store.message(ctx, m.ID)
 	}
 	if err := s.store.MessageDelivered(ctx, m); err != nil {
@@ -571,13 +688,20 @@ func (s *Server) sendMessage(ctx context.Context, sessionID, text string, after 
 		return m, nil
 	}
 	if err := s.typeMessage(ctx, t, m, false); err != nil {
-		_ = s.store.MessageFailed(ctx, m.ID, err.Error())
+		_ = s.notTyped(ctx, m, err)
 		return s.store.message(ctx, m.ID)
 	}
 	if err := s.store.MessageDelivered(ctx, m); err != nil {
 		return m, err
 	}
 	return s.store.message(ctx, m.ID)
+}
+
+func heldNote(m OutMessage) string {
+	if m.Error == "" {
+		return ""
+	}
+	return "Not sent yet: " + m.Error + "."
 }
 
 // uiSessionMessage sends what the operator typed in a session's message box.
@@ -615,7 +739,7 @@ func (s *Server) uiSessionMessage(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, http.StatusBadGateway, "Could not send it: "+m.Error, "/")
 		return
 	case msgQueued:
-		flash(w, r, "Queued: it is sent when the agent's turn ends.")
+		flash(w, r, cmp.Or(heldNote(m), "Queued: it is sent when the agent's turn ends."))
 	default:
 		flash(w, r, "Sent.")
 	}
@@ -639,7 +763,7 @@ func (s *Server) deliverQueued(ctx context.Context, id string) bool {
 	}
 	m := msgs[0]
 	if err := s.typeMessage(ctx, t, m, true); err != nil {
-		_ = s.store.MessageFailed(ctx, m.ID, err.Error())
+		_ = s.notTyped(ctx, m, err)
 		return false
 	}
 	return s.store.MessageDelivered(ctx, m) == nil
@@ -653,6 +777,8 @@ type QForm struct {
 	Mode, Note string
 	Rows       []QRow
 	Failed     []OutMessage
+	// Held wait for the agent's terminal to be answered.
+	Held []OutMessage
 	// Lead is a form whose first question is shown by the row it sits in.
 	Lead bool
 }
@@ -707,6 +833,9 @@ func (s *Server) answerForms(ctx context.Context, qs []QuestionItem, msgs []OutM
 				f.Failed = append(f.Failed, m)
 				continue
 			}
+			if m.Error != "" && len(m.QuestionIDs) == 0 {
+				f.Held = append(f.Held, m)
+			}
 			for _, qid := range m.QuestionIDs {
 				queued[qid] = &msgs[i]
 			}
@@ -717,7 +846,7 @@ func (s *Server) answerForms(ctx context.Context, qs []QuestionItem, msgs []OutM
 			r.ShowText = !(lead && i == 0)
 			r.Acts = r.ShowText
 		}
-		if len(f.Rows) > 0 || len(f.Failed) > 0 {
+		if len(f.Rows) > 0 || len(f.Failed) > 0 || len(f.Held) > 0 {
 			out = append(out, *f)
 		}
 	}
@@ -800,7 +929,7 @@ func (s *Server) uiAnswers(w http.ResponseWriter, r *http.Request) {
 		refuse(w, r, http.StatusBadGateway, "Could not send it to the agent: "+m.Error, "/")
 		return
 	case msgQueued:
-		flash(w, r, "Queued: the agent is working, so it is sent when its turn ends.")
+		flash(w, r, cmp.Or(heldNote(m), "Queued: the agent is working, so it is sent when its turn ends."))
 	default:
 		flash(w, r, "Sent to the agent.")
 	}

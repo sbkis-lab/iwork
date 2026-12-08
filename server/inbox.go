@@ -11,7 +11,7 @@ import (
 // session that ended, a PR needing attention, a ready follow-up, a tool that needs the operator, a proposal of
 // the assistant, or the one line that holds every open decide todo.
 type inboxItem struct {
-	Kind string // agent, asked, master, pr, ready, tool, proposal or decide
+	Kind string // agent, asked, held, master, pr, ready, tool, proposal or decide
 	Chip string
 	Tone string // wait, bad, ready or decide
 	// Since is when it started waiting; the inbox puts the newest first.
@@ -28,6 +28,7 @@ type inboxItem struct {
 	Tool   ToolStatus
 	Prop   proposalRow
 	Master masterless
+	Held   heldRow
 	// Spawn says the master's Start button works on this server.
 	Spawn    bool
 	Decide   []Todo
@@ -41,6 +42,34 @@ type inboxItem struct {
 type askedRow struct {
 	SessionID, TaskID, TaskName, ProjectID, ProjectName string
 	Questions                                           []QuestionItem
+}
+
+// heldRow is an agent that asks something in its terminal, with the messages
+// that wait for it to be answered.
+type heldRow struct {
+	SessionID, Name string
+	Messages        []OutMessage
+}
+
+func (s *Server) heldRows(ctx context.Context) []heldRow {
+	msgs, _ := s.store.Messages(ctx, MessageFilter{States: []string{msgQueued}})
+	var ids []string
+	by := map[string][]OutMessage{}
+	for _, m := range msgs {
+		if m.Error == "" {
+			continue
+		}
+		if by[m.SessionID] == nil {
+			ids = append(ids, m.SessionID)
+		}
+		by[m.SessionID] = append(by[m.SessionID], m)
+	}
+	ts, _ := s.store.deliveryTargets(ctx, ids...)
+	var out []heldRow
+	for _, id := range ids {
+		out = append(out, heldRow{SessionID: id, Name: targetName(ts[id]), Messages: by[id]})
+	}
+	return out
 }
 
 // endedQuestions are the open questions of sessions not among the live ones: the
@@ -135,6 +164,9 @@ func (s *Server) inbox(ctx context.Context, b *board, waiting []agentRow) []inbo
 	var out []inboxItem
 	for _, t := range b.NeedTools {
 		out = append(out, inboxItem{Kind: "tool", Chip: "tool", Tone: "bad", Since: t.FailingSince, Tool: t, pinned: true})
+	}
+	for _, h := range b.Held {
+		out = append(out, inboxItem{Kind: "held", Chip: "terminal", Tone: "bad", Since: h.Messages[0].CreatedAt, Held: h, pinned: true})
 	}
 	for _, p := range b.Attention {
 		it := inboxItem{Kind: "pr", PR: p, Row: b.Rows.row(p.PullRequest, "inbox"), Since: p.Since}
@@ -239,7 +271,7 @@ type inboxGroup struct {
 }
 
 var inboxGroupOrder = []struct{ key, label string }{
-	{"tool", "Tools"}, {"question", "Questions"}, {"master", "Masters"}, {"pr", "Pull requests"},
+	{"tool", "Tools"}, {"held", "Asking in their terminal"}, {"question", "Questions"}, {"master", "Masters"}, {"pr", "Pull requests"},
 	{"proposal", "Proposals"}, {"ready", "Follow-ups"}, {"decide", "Decisions"},
 }
 

@@ -169,7 +169,7 @@ func (r PRReview) Steps() []reviewStep {
 		out[2] = reviewStep{Name: "held", Class: "wait", Tip: r.Note}
 	case "delivered":
 		if r.MessageState == msgQueued {
-			out[3] = reviewStep{Name: "queued", Class: "on", Tip: "Typed in when the agent's current turn ends, or after five minutes"}
+			out[3] = reviewStep{Name: "queued", Class: "on", Tip: "Typed in when the agent's current turn ends, or after five minutes, once its terminal shows the input box"}
 		} else {
 			out[3].Class = "done"
 		}
@@ -186,7 +186,7 @@ func (r PRReview) eventSteps() []reviewStep {
 	case r.State == "held":
 		out[1] = reviewStep{Name: "held", Class: "wait", Tip: r.Note}
 	case r.State == "delivered" && r.MessageState == msgQueued:
-		out[1] = reviewStep{Name: "queued", Class: "on", Tip: "Typed in when the agent's current turn ends, or after five minutes"}
+		out[1] = reviewStep{Name: "queued", Class: "on", Tip: "Typed in when the agent's current turn ends, or after five minutes, once its terminal shows the input box"}
 	case r.State == "delivered":
 		out[1].Class = "done"
 	default:

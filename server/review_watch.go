@@ -159,7 +159,7 @@ func (s *Server) typeQueuedNow(ctx context.Context, sessionID string, msgID int6
 		return nil
 	}
 	if err := s.typeMessage(ctx, t, m, true); err != nil {
-		return s.store.MessageFailed(ctx, m.ID, err.Error())
+		return s.notTyped(ctx, m, err)
 	}
 	return s.store.MessageDelivered(ctx, m)
 }
