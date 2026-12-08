@@ -63,3 +63,41 @@ func TestColumnTypesComeFromTheModel(t *testing.T) {
 		t.Errorf("in the diagram: %s", got)
 	}
 }
+
+func TestANewTableShowsAllItsFields(t *testing.T) {
+	r := newTestRepo(t)
+	base := r.commit(map[string]string{"bills/models.py": "class Other(Base):\n    x = models.TextField()\n"})
+	head := r.commit(map[string]string{"bills/models.py": "class BillCollection(Base):\n    origin = models.CharField(max_length=20)\n    return_url = models.URLField()\n    amount = models.DecimalField(\n        max_digits=14, decimal_places=4,\n    )\n    bill = models.ForeignKey(\"Bill\", on_delete=models.CASCADE)\n    tags = models.ManyToManyField(\"Tag\")\n    payer = models.ForeignKey(\"Payer\", on_delete=models.CASCADE)\n\n    class Meta:\n        constraint = models.UniqueConstraint(fields=[\"bill\"], name=\"one\")\n\n    def paid(self):\n        done = models.BooleanField()\n\nclass Other(Base):\n    x = models.TextField()\n"})
+	ctx := context.Background()
+	tree, err := loadTree(ctx, r.dir, base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := []TableColumn{{Name: "origin / return_url", Change: "added"}, {Name: "BillCollection.payer_id", Change: "added"}}
+	cols, more := withModelFields(ctx, tree, tree.classes(ctx, []string{"BillCollection"}, false)["BillCollection"], "", listed, 3)
+	var got []string
+	for _, k := range cols {
+		got = append(got, k.Name+": "+k.Type)
+	}
+	if want := "origin / return_url: |BillCollection.payer_id: |amount: decimal(14,4)|bill: link to Bill"; strings.Join(got, "|") != want || more != 1 {
+		t.Errorf("%q, %d more", got, more)
+	}
+}
+
+func TestTwoClassesOfANameGiveNoFields(t *testing.T) {
+	r := newTestRepo(t)
+	base := r.commit(map[string]string{"x.py": "\n"})
+	head := r.commit(map[string]string{"a/models.py": "class Account(Base):\n    a = models.TextField()\n", "b/models.py": "class Account(Base):\n    b = models.TextField()\n"})
+	ctx := context.Background()
+	tree, err := loadTree(ctx, r.dir, base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := tree.classes(ctx, []string{"Account"}, false)["Account"]
+	if cols, _ := withModelFields(ctx, tree, at, "", nil, 0); len(cols) != 0 {
+		t.Errorf("guessed: %+v", cols)
+	}
+	if cols, _ := withModelFields(ctx, tree, at, "b/models.py", nil, 0); len(cols) != 1 || cols[0].Name != "b" || cols[0].Change != "added" {
+		t.Errorf("the file the agent named: %+v", cols)
+	}
+}

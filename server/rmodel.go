@@ -113,6 +113,39 @@ func modelField(lines []string, at int, column string) string {
 	return ""
 }
 
+var fieldLineRe = regexp.MustCompile(`^(\s+)(\w+)\s*(?::[^=]+)?=\s*((?:\w+\.)*\w+(?:Field|Key)\s*\(.*)$`)
+
+// modelFields are the fields a Django model's class defines, in order, with
+// their types: what a new table holds, beyond what the agent listed.
+func modelFields(lines []string, at int) []TableColumn {
+	var out []TableColumn
+	indent := ""
+	for i := at; i < len(lines); i++ {
+		l := lines[i]
+		if l != "" && !strings.ContainsAny(l[:1], " \t\r#)") {
+			break
+		}
+		m := fieldLineRe.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		// These have no column: a join table, or nothing stored.
+		if f := fieldCallRe.FindStringSubmatch(m[3]); f == nil || f[1] == "ManyToManyField" || f[1] == "GenericForeignKey" {
+			continue
+		}
+		// Fields sit at the class's own indent, not inside its Meta.
+		if indent == "" {
+			indent = m[1]
+		}
+		if m[1] != indent {
+			continue
+		}
+		code := strings.Join(append([]string{m[3]}, lines[i+1:min(len(lines), i+60)]...), "\n")
+		out = append(out, TableColumn{Name: m[2], Type: fieldType(code)})
+	}
+	return out
+}
+
 // fieldType puts a Django field into words: decimal(14,4), may be empty.
 func fieldType(code string) string {
 	m := fieldCallRe.FindStringSubmatch(code)
@@ -250,6 +283,9 @@ func (s *Server) typeColumns(ctx context.Context, c CodeReview, tables []TableCh
 			read := func(column string, old bool) string {
 				return tree.columnType(ctx, tree.classes(ctx, names, old)[class(*t)], path, column, old)
 			}
+			if t.Status == "new" {
+				t.Columns, t.More = withModelFields(ctx, tree, tree.classes(ctx, names, false)[class(*t)], path, t.Columns, t.More)
+			}
 			for j := range t.Columns {
 				k := &t.Columns[j]
 				typ := ""
@@ -270,6 +306,51 @@ func (s *Server) typeColumns(ctx context.Context, c CodeReview, tables []TableCh
 			}
 		}
 	}
+}
+
+// withModelFields adds to a new table's columns the fields of its model that
+// the agent did not list, so the page shows the whole table; what it counted
+// as more is then shown instead.
+func withModelFields(ctx context.Context, tree *reviewTree, at []classAt, prefer string, cols []TableColumn, more int) ([]TableColumn, int) {
+	// Of two classes of the name, only the one in the file the agent pointed
+	// at can be trusted to be this table.
+	if i := slices.IndexFunc(at, func(c classAt) bool { return c.Path == prefer }); i >= 0 {
+		at = at[i : i+1]
+	} else if len(at) != 1 {
+		return cols, more
+	}
+	src, err := tree.file(ctx, at[0].Path, false)
+	if err != nil {
+		return cols, more
+	}
+	fields := modelFields(src.Lines, at[0].Line)
+	listed := map[string]bool{}
+	for _, k := range cols {
+		// "origin / return_url", "bill_id", "BillCollection.origin".
+		for _, n := range listedNameRe.FindAllString(k.Name, -1) {
+			listed[columnKey(n)] = true
+		}
+	}
+	change := "added"
+	if len(cols) > 0 {
+		change = cols[0].Change
+	}
+	added := 0
+	for _, f := range fields {
+		if !listed[columnKey(f.Name)] {
+			f.Change = change
+			cols = append(cols, f)
+			added++
+		}
+	}
+	return cols, max(more-added, 0)
+}
+
+var listedNameRe = regexp.MustCompile(`\w+`)
+
+// columnKey is a column's name as a field and its column both give it.
+func columnKey(n string) string {
+	return strings.TrimSuffix(strings.ToLower(n), "_id")
 }
 
 // shortType is a type as the diagram has room for it: as it will be, without

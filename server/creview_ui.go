@@ -975,7 +975,9 @@ func tableDiagram(o ReviewOverview) *diagram {
 			}
 			more := t.More
 			for i, k := range t.Columns {
-				if i >= 9 {
+				// A table the change adds or alters is drawn whole; one only
+				// there to compare with, by its first columns.
+				if i >= 9 && t.Status == "existing" {
 					more += len(t.Columns) - i
 					break
 				}
