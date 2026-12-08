@@ -282,7 +282,7 @@ const ghPRFields = `number title url isDraft state createdAt updatedAt mergedAt 
 		__typename ... on CheckRun { name status conclusion detailsUrl databaseId title } ... on StatusContext { context state targetUrl description } } } } } } }
 	reviewRequests(first: 30) { nodes { requestedReviewer { ... on User { login } } } }
 	assignees(first: 10) { nodes { login } }
-	latestReviews(first: 30) { nodes { author { login __typename } state submittedAt } }
+	latestReviews(first: 30) { nodes { author { login __typename } state submittedAt commit { oid } } }
 	timelineItems(last: 30, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }`
 
 // Aliased lookups per query: GitHub caps a query's cost, and a few dozen
@@ -376,6 +376,9 @@ type ghPR struct {
 			Author      *ghLogin `json:"author"`
 			State       string   `json:"state"`
 			SubmittedAt string   `json:"submittedAt"`
+			Commit      *struct {
+				OID string `json:"oid"`
+			} `json:"commit"`
 		} `json:"nodes"`
 	} `json:"latestReviews"`
 	TimelineItems struct {
@@ -642,6 +645,9 @@ func (g ghPR) reviewers() []PRReviewer {
 		case "approved", "changes_requested", "commented", "dismissed":
 			r := get(n.Author.Login)
 			r.State, r.ReviewedAt, r.Bot = st, n.SubmittedAt, n.Author.Type == "Bot"
+			if n.Commit != nil {
+				r.Commit = n.Commit.OID
+			}
 		}
 	}
 	out := make([]PRReviewer, 0, len(order))

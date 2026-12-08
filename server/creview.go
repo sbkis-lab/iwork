@@ -431,6 +431,9 @@ func (c CodeReview) StateClass() string {
 
 func (c CodeReview) StateLabel() string {
 	if c.Ended != "" && (c.State == "ready" || c.State == "failed") {
+		if c.Ended == "approved" {
+			return "approved on GitHub"
+		}
 		if len(c.PRs) > 1 {
 			return "PRs " + c.Ended
 		}
@@ -545,7 +548,7 @@ func (s *Store) CodeReview(ctx context.Context, id int64) (CodeReview, error) {
 	if c.Runs, err = s.reviewRuns(ctx, id); err != nil {
 		return c, err
 	}
-	c.Ended = s.reviewEnded(ctx, id)
+	c.Ended = s.reviewEnded(ctx, c.PRs)
 	c.Repos, err = s.reviewRepos(ctx, id)
 	return c, err
 }
@@ -700,25 +703,37 @@ func (s *Store) CodeReviews(ctx context.Context, where string, args ...any) ([]C
 		if out[i].PRs, err = s.reviewPRs(ctx, out[i].ID); err != nil {
 			return nil, err
 		}
-		out[i].Ended = s.reviewEnded(ctx, out[i].ID)
+		out[i].Ended = s.reviewEnded(ctx, out[i].PRs)
 	}
 	return out, nil
 }
 
-// reviewEndedSQL is true for a review none of whose pull requests is open, as
-// the PR sync last saw them.
-const reviewEndedSQL = `(EXISTS (SELECT 1 FROM code_review_prs q WHERE q.review_id = code_reviews.id) AND NOT EXISTS (SELECT 1 FROM code_review_prs p LEFT JOIN pull_requests r ON r.repo = p.repo AND r.number = p.number
-	WHERE p.review_id = code_reviews.id AND coalesce(r.state, 'open') = 'open'))`
-
-// reviewEnded is "merged" when no PR of the review is open and one merged,
-// "closed" when all were closed without, and empty while one is open.
-func (s *Store) reviewEnded(ctx context.Context, id int64) string {
-	var open, merged int
-	err := s.db.QueryRowContext(ctx, `SELECT coalesce(sum(coalesce(r.state, 'open') = 'open'), 1), coalesce(sum(r.state = 'merged'), 0)
-		FROM code_review_prs p LEFT JOIN pull_requests r ON r.repo = p.repo AND r.number = p.number WHERE p.review_id = ?`, id).Scan(&open, &merged)
+// reviewEnded is what settled a review's pull requests without it: "merged"
+// or "closed" when none is open, "approved" when you approved each open one
+// on GitHub at its newest commit and were not asked again; empty while one
+// still waits on you.
+func (s *Store) reviewEnded(ctx context.Context, prs []ReviewPR) string {
+	me := s.ghAccounts(ctx)
+	var open, approved, merged int
+	for _, p := range prs {
+		pr, err := s.PR(ctx, p.Ref())
+		if err != nil || pr.State == "open" {
+			open++
+			for login := range me {
+				if err == nil && pr.ApprovedNow(login) {
+					approved++
+					break
+				}
+			}
+		} else if pr.State == "merged" {
+			merged++
+		}
+	}
 	switch {
-	case err != nil || open > 0:
+	case len(prs) == 0 || open > approved:
 		return ""
+	case approved > 0:
+		return "approved"
 	case merged > 0:
 		return "merged"
 	}
@@ -1160,8 +1175,13 @@ func (s *Store) CodeReviewSettings(ctx context.Context) CodeReviewSettings {
 
 // readyReviews counts this machine's reviews that wait for the operator.
 func (s *Store) readyReviews(ctx context.Context) int {
-	var n int
-	_ = s.db.QueryRowContext(ctx, `SELECT count(*) FROM code_reviews WHERE server_id = ? AND state IN ('ready', 'failed') AND NOT `+reviewEndedSQL, s.Self).Scan(&n)
+	cs, _ := s.CodeReviews(ctx, ` AND server_id = '`+strings.ReplaceAll(s.Self, "'", "")+`' AND state IN ('ready', 'failed')`)
+	n := 0
+	for _, c := range cs {
+		if c.StateClass() != "ended" {
+			n++
+		}
+	}
 	return n
 }
 

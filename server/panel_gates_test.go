@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPanelSortsTodosAndShowsTheirGates(t *testing.T) {
@@ -87,15 +88,17 @@ func TestPanelSortsTodosAndShowsTheirGates(t *testing.T) {
 }
 
 func TestPanelShowsPRs(t *testing.T) {
+	// Inside the PR window, whenever the test runs.
+	recent := time.Now().UTC().Add(-24 * time.Hour).Format(time.RFC3339)
 	ctx := context.Background()
 	s, c := newTestServer(t, ServeConfig{})
 	p, _ := s.CreateProject(ctx, "billing", "")
 	task, _ := s.CreateTask(ctx, NewTask{Name: "feat-x", ProjectID: p.ID, Branch: "feat-x", Repos: []TaskRepo{{Repo: "api", Branch: "feat-x"}}})
 	if _, err := s.UpsertPRs(ctx, []PullRequest{
 		{Repo: "acme/api", Number: 12, Title: "Cursor pagination", State: "open", HeadRef: "feat-x", Checks: "failure", Review: "review_required",
-			CreatedAt: "2026-12-01T09:00:00Z"},
+			CreatedAt: recent},
 		{Repo: "acme/web", Number: 7, Title: "Staff page", State: "open", HeadRef: "other", Checks: "success", Review: "approved",
-			CreatedAt: "2026-12-01T09:00:00Z"},
+			CreatedAt: recent},
 	}); err != nil {
 		t.Fatal(err)
 	}

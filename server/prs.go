@@ -102,6 +102,8 @@ type PRReviewer struct {
 	RequestedAt string `json:"requested_at,omitempty"`
 	State       string `json:"state,omitempty"`
 	ReviewedAt  string `json:"reviewed_at,omitempty"`
+	// Commit is the commit the latest review was given on.
+	Commit string `json:"commit,omitempty"`
 }
 
 func sortReviewers(rs []PRReviewer) {
@@ -122,6 +124,13 @@ func (p PullRequest) reviewer(login string) (PRReviewer, bool) {
 
 // WaitingFor is whether the PR waits for login's review: open, not a draft,
 // and asking login.
+// ApprovedNow is whether login's approval stands: given on the PR's newest
+// commit, and not asked for again since.
+func (p PullRequest) ApprovedNow(login string) bool {
+	r, ok := p.reviewer(login)
+	return ok && r.State == "approved" && r.Commit != "" && r.Commit == p.HeadOID && !(r.Requested && r.RequestedAt > r.ReviewedAt)
+}
+
 func (p PullRequest) WaitingFor(login string) bool {
 	r, ok := p.reviewer(login)
 	return ok && r.Requested && p.State == "open" && !p.Draft
@@ -352,7 +361,7 @@ func loadReviewers(ctx context.Context, q prQueryer, refs []PRRef) (map[string][
 		for _, r := range chunk {
 			args = append(args, r.Repo, r.Number)
 		}
-		rows, err := q.QueryContext(ctx, `SELECT repo, number, login, requested, coalesce(requested_at, ''), coalesce(state, ''), coalesce(reviewed_at, ''), bot
+		rows, err := q.QueryContext(ctx, `SELECT repo, number, login, requested, coalesce(requested_at, ''), coalesce(state, ''), coalesce(reviewed_at, ''), bot, commit_oid
 			FROM pr_reviewers WHERE (repo, number) IN (VALUES `+strings.TrimSuffix(strings.Repeat("(?, ?), ", len(chunk)), ", ")+`)`, args...)
 		if err != nil {
 			return nil, err
@@ -360,7 +369,7 @@ func loadReviewers(ctx context.Context, q prQueryer, refs []PRRef) (map[string][
 		for rows.Next() {
 			var r PRRef
 			var x PRReviewer
-			if err := rows.Scan(&r.Repo, &r.Number, &x.Login, &x.Requested, &x.RequestedAt, &x.State, &x.ReviewedAt, &x.Bot); err != nil {
+			if err := rows.Scan(&r.Repo, &r.Number, &x.Login, &x.Requested, &x.RequestedAt, &x.State, &x.ReviewedAt, &x.Bot, &x.Commit); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -640,8 +649,8 @@ func replaceReviewers(ctx context.Context, tx *sql.Tx, p PullRequest) error {
 		return err
 	}
 	for _, r := range p.Reviewers {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO pr_reviewers(repo, number, login, requested, requested_at, state, reviewed_at, bot) VALUES(?,?,?,?,?,?,?,?)`,
-			p.Repo, p.Number, r.Login, r.Requested, nullable(r.RequestedAt), nullable(r.State), nullable(r.ReviewedAt), r.Bot); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO pr_reviewers(repo, number, login, requested, requested_at, state, reviewed_at, bot, commit_oid) VALUES(?,?,?,?,?,?,?,?,?)`,
+			p.Repo, p.Number, r.Login, r.Requested, nullable(r.RequestedAt), nullable(r.State), nullable(r.ReviewedAt), r.Bot, r.Commit); err != nil {
 			return err
 		}
 	}

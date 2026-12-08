@@ -383,3 +383,43 @@ func TestAReviewOfAMergedPRWaitsForNobody(t *testing.T) {
 		t.Error("its page says so")
 	}
 }
+
+// Approving on GitHub settles a review as merging does, while the approval
+// stands: a push or a new request for your review brings it back.
+func TestAReviewYouApprovedOnGitHubWaitsForNobody(t *testing.T) {
+	r := newCrig(t)
+	r.script()
+	r.account("me")
+	r.synced("dana", "")
+	if code, body := r.post("/review", url.Values{"pr": {"acme/api#7"}}); code != 204 {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	r.wait(1, "ready")
+	ctx := context.Background()
+	pr, _ := r.store.PR(ctx, PRRef{"acme/api", 7})
+	approve := func(at, commit string) {
+		t.Helper()
+		pr.Reviewers = []PRReviewer{{Login: "me", State: "approved", ReviewedAt: at, Commit: commit}}
+		if _, err := r.store.UpsertPRs(ctx, []PullRequest{pr}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	approve("2030-01-01T00:00:00Z", pr.HeadOID)
+	if n := r.store.readyReviews(ctx); n != 0 {
+		t.Errorf("approved at its newest commit: %d waiting", n)
+	}
+	if page := r.page("/review/1"); !strings.Contains(page, "approved on GitHub") {
+		t.Error("its page says so")
+	}
+	approve("2030-01-01T00:00:00Z", "0000000000000000000000000000000000000000")
+	if n := r.store.readyReviews(ctx); n != 1 {
+		t.Errorf("approved on code that has changed since: %d waiting", n)
+	}
+	pr.Reviewers = []PRReviewer{{Login: "me", State: "approved", ReviewedAt: "2030-01-01T00:00:00Z", Commit: pr.HeadOID, Requested: true, RequestedAt: "2030-01-02T00:00:00Z"}}
+	if _, err := r.store.UpsertPRs(ctx, []PullRequest{pr}); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.store.readyReviews(ctx); n != 1 {
+		t.Errorf("asked again after approving: %d waiting", n)
+	}
+}
