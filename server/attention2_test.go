@@ -169,7 +169,7 @@ func TestTheClassifierRunsHeadlessAndSortsTheTurn(t *testing.T) {
 	if at < 0 || argv[at+1] != "" {
 		t.Errorf("no tools at all: %q", argv)
 	}
-	if flagValue(argv, "--model") != "claude-haiku-5-5" || flagValue(argv, "--permission-mode") != "dontAsk" || flagValue(argv, "--output-format") != "json" ||
+	if flagValue(argv, "--model") != "claude-haiku-5-5" || flagValue(argv, "--permission-mode") != "dontAsk" || flagValue(argv, "--output-format") != "stream-json" ||
 		!has(argv, "--strict-mcp-config") || flagValue(argv, "--mcp-config") != `{"mcpServers":{}}` || !has(argv, "--no-session-persistence") ||
 		!strings.Contains(flagValue(argv, "--settings"), `"disableAllHooks":true`) || !has(argv, "-p") {
 		t.Errorf("the run: %q", argv)

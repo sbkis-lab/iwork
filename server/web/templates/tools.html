@@ -1,29 +1,40 @@
 {{define "content"}}
 <div class="head page">
-  <h1>Tools <span class="count">{{len .AllTools}}</span></h1>
-  <span class="muted small">What {{if multi}}each machine's server{{else}}the server{{end}} runs behind the scenes, and how it went · <a href="/search/log">Search log</a></span>
+  <h1>Tools</h1>
+  <span class="muted small">What iwork uses on {{if multi}}each machine{{else}}this machine{{end}}, and how it went · <a href="/search/log">Search log</a></span>
 </div>
-<section class="panel">
-{{if .AllTools}}
-<table class="grid toolgrid">
-  <colgroup><col class="w-tool">{{if multi}}<col class="w-mach">{{end}}<col class="w-tstate"><col class="w-acct"><col class="w-sched"><col class="w-when"><col><col class="w-n"></colgroup>
-  <thead><tr><th>Tool</th>{{if multi}}<th>Machine</th>{{end}}<th>Status</th><th>Account</th><th>Schedule</th><th>Last success</th><th>Last failure</th><th class="num">Calls/h</th></tr></thead>
-  <tbody>{{range .AllTools}}<tr>
-    <td class="wrap"><a class="tool t-{{.State}}{{if .Needs}} t-needs{{end}}" href="?tool={{query .Tool}}" title="{{.Tip}}">{{.Tool}}</a><div class="muted small">{{.About}}</div></td>
-    {{if multi}}<td class="muted">{{.ServerName}}{{if not .Online}} (offline){{end}}</td>{{end}}
-    <td class="wrap"><span class="tstate s-{{.State}}{{if .Needs}} s-needs{{end}}">{{.State}}</span>{{if and (ne .State "ok") .Failures}} <span class="muted small">{{.Failures}} in a row</span>{{end}}{{with .Reason}}<div class="muted small">{{.}}</div>{{end}}{{with .Fix}}<div class="fix">Fix: {{.}}</div>{{end}}</td>
-    <td title="{{.Account}}">{{with .Account}}{{.}}{{else}}<span class="muted">-</span>{{end}}</td>
-    <td class="wrap muted small">{{.Schedule}}</td>
-    <td title="{{.LastOK}}">{{if .LastOK}}{{ago .LastOK}}{{else}}<span class="muted">never</span>{{end}}</td>
-    <td class="wrap">{{if .LastErrorAt}}<span class="muted" title="{{.LastErrorAt}}">{{ago .LastErrorAt}}</span> <span class="err">{{.LastError}}</span>{{else}}<span class="muted">none</span>{{end}}</td>
-    <td class="num">{{.CallsHour}}</td>
-  </tr>{{end}}</tbody>
-</table>
-{{else}}<p class="quiet-line">No tool has run on any machine yet.</p>{{end}}
+
+<section class="panel" id="limits">
+  <div class="head"><h2>Usage limits</h2><span class="muted small">read from the runs iwork makes itself and Codex's session files; iwork asks for nothing just to know</span></div>
+  {{if .Limits}}<div class="limit-cards">{{range .Limits}}<div class="limit-card l-{{.Level}}">
+    <div class="lc-head"><strong>{{.Name}}</strong>{{if eq .Status "rejected"}}<span class="tstate s-failing">at the limit</span>{{else if eq .Status "allowed_warning"}}<span class="tstate s-retrying">near the limit</span>{{end}}{{if .OverageInUse}}<span class="tstate s-failing">using extra usage</span>{{end}}<span class="muted small" title="{{.SeenAt}}">seen {{ago .SeenAt}}{{if .Stale}}, may be out of date{{end}}</span></div>
+    {{with .FiveHour}}<div class="lc-row"><span class="lc-k">5 hours</span><span class="lc-bar"><span class="l-{{.Level}}" style="width: {{.Width}}%"></span></span><span class="lc-v">{{.Label}}</span><span class="muted small">resets {{.ResetsIn}}</span></div>{{end}}
+    {{with .Week}}<div class="lc-row"><span class="lc-k">Week</span><span class="lc-bar"><span class="l-{{.Level}}" style="width: {{.Width}}%"></span></span><span class="lc-v">{{.Label}}</span><span class="muted small">resets {{.ResetsIn}}</span></div>{{end}}
+  </div>{{end}}</div>
+  {{else}}<p class="quiet-line">Nothing seen yet. Claude's limits come with the next run iwork makes of it (a finished turn is read within a minute); Codex's from its newest session.</p>{{end}}
 </section>
 
 <section class="panel">
-  <div class="head"><h2>Recent calls{{with .Tool}} of {{.}}{{end}} <span class="count">{{len .Calls}}</span></h2>{{if .Tool}}<a class="small" href="/tools">every tool</a>{{end}}</div>
+  <div class="head"><h2>On this machine</h2><span class="muted small">Claude Code or Codex is needed, not both</span></div>
+  <div class="tool-cards">{{range .Cards}}{{$st := .Status}}<div class="tool-card{{if .Missing}} missing{{else if $st}} s-{{$st.State}}{{end}}">
+    <div class="tc-head"><a class="tool t-{{if .Missing}}off{{else if $st}}{{$st.State}}{{else}}ok{{end}}" href="?tool={{query .Name}}">{{.Name}}</a>{{if .Missing}}<span class="tstate s-off">not installed</span>{{else if $st}}<span class="tstate s-{{$st.State}}">{{$st.State}}</span>{{end}}{{with .Version}}<span class="muted small">{{.}}</span>{{end}}{{if $st}}<span class="muted small tc-calls" title="calls in the last hour">{{$st.CallsHour}}/h</span>{{end}}</div>
+    <p class="muted small tc-use">{{.Use}}</p>
+    {{if .Missing}}<p class="small tc-lost">{{.Lost}}</p>{{end}}
+    {{with $st}}
+      {{with .Account}}<p class="small">Account <b>{{.}}</b></p>{{end}}
+      {{with .Schedule}}<p class="muted small">Runs {{.}}</p>{{end}}
+      <p class="small">{{if .LastOK}}Last worked <span title="{{.LastOK}}">{{ago .LastOK}}</span>{{else}}<span class="muted">Not run yet</span>{{end}}{{if .LastErrorAt}} · <span class="muted" title="{{.LastErrorAt}}">failed {{ago .LastErrorAt}}</span>{{end}}</p>
+      {{if ne .State "ok"}}{{with .Reason}}<p class="small err">{{.}}</p>{{end}}{{with .Fix}}<p class="fix small">Fix: {{.}}</p>{{end}}{{else if .LastError}}<p class="small muted tc-err" title="{{.LastError}}">Last failure: {{.LastError}}</p>{{end}}
+    {{end}}
+  </div>{{end}}</div>
+  {{with .Others}}<details class="tc-others"><summary class="muted small">Other machines: {{len .}} tool{{if ne (len .) 1}}s{{end}}</summary><ul class="list">{{range .}}<li><span class="tool t-{{.State}}">{{.Tool}}</span> <span class="muted">{{.ServerName}}{{if not .Online}} (offline){{end}}</span> {{.State}}{{with .Reason}} · <span class="muted">{{.}}</span>{{end}}</li>{{end}}</ul></details>{{end}}
+</section>
+
+<section class="panel">
+  <div class="head"><h2>Recent calls{{with .Tool}} of {{.}}{{end}} <span class="count">{{len .Calls}}</span></h2>
+    <span class="seg call-filter"><a href="/tools{{if .Failed}}?failed=1{{end}}" class="{{if not .Tool}}on{{end}}">all</a>{{range .Filters}}<a href="?tool={{query .}}{{if $.Failed}}&amp;failed=1{{end}}" class="{{if eq . $.Tool}}on{{end}}">{{.}}</a>{{end}}</span>
+    <a class="minibtn{{if .Failed}} on{{end}}" href="?{{with .Tool}}tool={{query .}}&amp;{{end}}{{if not .Failed}}failed=1{{end}}">{{if .Failed}}every call{{else}}failures only{{end}}</a>
+  </div>
   {{if .Calls}}
   <table class="grid calls">
     <colgroup><col class="w-when">{{if multi}}<col class="w-mach">{{end}}<col class="w-tool"><col><col class="w-n"><col class="w-res"></colgroup>
@@ -32,11 +43,11 @@
       <td class="muted" title="{{.StartedAt}}">{{ago .StartedAt}}</td>
       {{if multi}}<td class="muted">{{.ServerName}}</td>{{end}}
       <td>{{.Tool}}</td>
-      <td title="{{.Op}}">{{.Op}}</td>
+      <td class="ellip" title="{{.Op}}">{{.Op}}</td>
       <td class="num muted">{{millis .DurationMS}}</td>
-      <td title="{{.Error}}">{{if .OK}}<span class="ok">ok</span>{{with .Error}} <span class="muted">{{.}}</span>{{end}}{{else}}<span class="err">{{.Error}}</span>{{end}}</td>
+      <td class="ellip" title="{{.Error}}">{{if .OK}}<span class="ok">ok</span>{{with .Error}} <span class="muted">{{.}}</span>{{end}}{{else}}<span class="err">{{.Error}}</span>{{end}}</td>
     </tr>{{end}}</tbody>
   </table>
-  {{else}}<p class="quiet-line">No calls recorded.</p>{{end}}
+  {{else}}<p class="quiet-line">{{if .Failed}}No failures in the recent calls.{{else}}No calls recorded.{{end}}</p>{{end}}
 </section>
 {{end}}

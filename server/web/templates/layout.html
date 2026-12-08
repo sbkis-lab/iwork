@@ -19,6 +19,7 @@
   <button type="button" class="askbtn" id="ask-open" aria-controls="as-drawer" aria-expanded="false" title="Ask iwork">Ask</button>
   <span class="grow"></span>
   {{if multi}}{{with .Me}}<span id="machine" class="machine" title="This panel's machine">{{.Name}}</span>{{end}}{{end}}
+  <span id="limits" class="limits" hx-get="/limits/chips" hx-trigger="every 60s" hx-swap="morph:innerHTML">{{template "limitchips" .Limits}}</span>
   <span id="tools" class="tools" hx-get="/tools/chips" hx-trigger="iwork:tool from:body throttle:2s, every 15s" hx-swap="morph:innerHTML">{{template "toolchips" .Tools}}</span>
   <span id="live" class="live" title="Live updates">offline</span>
 </header>
@@ -191,6 +192,8 @@
 {{define "prstate"}}{{if not .SyncedAt}}<span class="badge" title="No sync has seen it yet">not synced</span>{{else}}{{if and .Draft (eq .State "open")}}<span class="badge pr-draft">draft</span>{{else}}<span class="badge pr-{{.State}}">{{.State}}</span>{{end}}{{if eq .State "open"}}{{with prChecks .Checks}}<span class="ck ck-{{$.Checks}}" title="{{failTip $}}">{{.}}</span>{{with firstFail $}}{{if .URL}}<a class="ckf" href="{{.URL}}" target="_blank" rel="noopener noreferrer" title="{{.Name}}">{{.Name}}</a>{{else}}<span class="ckf">{{.Name}}</span>{{end}}{{end}}{{end}}{{if eq .Mergeable "conflicting"}}<span class="mg mg-bad" title="It cannot merge until its conflicts with {{.BaseRef}} are resolved">conflicts</span>{{else if eq .MergeState "behind"}}<span class="mg" title="Its branch is behind {{.BaseRef}}">behind base</span>{{end}}{{if .InQueue}}<span class="mg mg-queue" title="In the merge queue, {{.QueueState}}{{with .QueueAt}} since {{ago .}}{{end}}">in merge queue{{if .QueuePosition}} · #{{.QueuePosition}}{{end}}</span>{{else if .AutoMerge}}<span class="mg mg-auto" title="Auto-merge turned on{{with .AutoMergeBy}} by {{.}}{{end}}{{with .AutoMergeAt}} {{ago .}}{{end}}: it merges when its requirements are met">auto-merge on ({{.AutoMerge}})</span>{{end}}{{with prReview .Review}}<span class="rv rv-{{$.Review}}" title="{{.}}">{{.}}</span>{{end}}{{if .WaitingForYou}}<span class="badge yr" title="It asks for your review">your review</span>{{else}}{{with .Yours}}{{with prVerdict .State}}<span class="rv rv-{{$.Yours.State}}" title="Your latest review, {{ago $.Yours.ReviewedAt}}">you: {{.}}</span>{{end}}{{end}}{{end}}{{end}}{{end}}{{end}}
 
 {{define "prref"}}<a class="prref" href="{{prURL .}}" target="_blank" rel="noopener noreferrer" title="{{.Repo}}#{{.Number}}{{with .Title}}: {{.}}{{end}}">{{repoShort .Repo}}#{{.Number}}</a>{{end}}
+
+{{define "limitchips"}}{{range .}}<a class="limit l-{{.Level}}{{if .Stale}} stale{{end}}" href="/tools#limits" title="{{.Tip}}"><b>{{.Name}}</b>{{with .FiveHour}}<span class="l-{{.Level}}">5h {{.Label}}</span>{{end}}{{with .Week}}<span class="l-{{.Level}}">wk {{.Label}}</span>{{end}}</a>{{end}}{{end}}
 
 {{define "toolchips"}}{{range .}}<a class="tool t-{{.State}}{{if .Needs}} t-needs{{end}}" href="/tools" title="{{.Tip}}">{{.Tool}}{{if not .Self}}<span class="on">{{.ServerName}}</span>{{end}}<span class="age">{{toolAge .}}</span></a>{{end}}{{end}}
 

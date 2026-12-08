@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
@@ -50,9 +51,11 @@ type holdOut struct {
 	Running bool             `json:"running,omitempty"`
 	Working bool             `json:"working,omitempty"`
 	Pending []holdPermission `json:"pending,omitempty"`
-	Perm    *holdPermission  `json:"permission,omitempty"`
-	ID      string           `json:"id,omitempty"`
-	Error   string           `json:"error,omitempty"`
+	// Raw is Claude's own line, for limits: its rate_limit_event.
+	Raw   json.RawMessage `json:"raw,omitempty"`
+	Perm  *holdPermission `json:"permission,omitempty"`
+	ID    string          `json:"id,omitempty"`
+	Error string          `json:"error,omitempty"`
 }
 
 // holdPermission is a tool call Claude waits on the operator for.
@@ -446,6 +449,8 @@ func (h *holder) line(b []byte) {
 	case m.Type == "control_request":
 		// Nothing else is offered to Claude, so nothing else is answered yes.
 		_ = h.write(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "error", "request_id": m.RequestID, "error": "iwork does not handle " + m.Request.Subtype}})
+	case m.Type == "rate_limit_event":
+		h.tell(holdOut{Type: "limits", Raw: append(json.RawMessage(nil), bytes.TrimSpace(b)...)})
 	case m.Type == "result":
 		h.mu.Lock()
 		h.working = false

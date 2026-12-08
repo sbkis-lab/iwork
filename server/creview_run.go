@@ -814,6 +814,7 @@ func readReviewer(r interface{ Read([]byte) (int, error) }, agent string, doing 
 }
 
 func readClaudeEvent(line []byte, out *reviewerOut, doing func(string)) {
+	observeClaudeLine(line)
 	var l struct {
 		streamLine
 		Cost float64 `json:"total_cost_usd"`

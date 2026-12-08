@@ -222,7 +222,8 @@ func (c *classifier) apply(ctx context.Context, j classifyJob, cl Classification
 // named, no MCP servers, no hooks (it is no agent's session), nothing saved;
 // the prompt goes on stdin.
 func headlessArgs(model, tools string) []string {
-	return []string{"-p", "--output-format", "json", "--model", model, "--tools", tools, "--permission-mode", "dontAsk",
+	// stream-json for its rate_limit_event: what is left of the limits.
+	return []string{"-p", "--output-format", "stream-json", "--verbose", "--model", model, "--tools", tools, "--permission-mode", "dontAsk",
 		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--no-session-persistence", "--disable-slash-commands",
 		"--settings", `{"disableAllHooks":true}`}
 }
@@ -256,12 +257,22 @@ func runHeadless(ctx context.Context, bin, dir string, args []string, prompt str
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	var res struct {
+		Type    string  `json:"type"`
 		IsError bool    `json:"is_error"`
 		Subtype string  `json:"subtype"`
 		Result  string  `json:"result"`
 		Cost    float64 `json:"total_cost_usd"`
 	}
-	parsed := json.Unmarshal(out.buf.Bytes(), &res) == nil
+	// One event a line; the answer is the result at the end.
+	parsed := false
+	for _, line := range bytes.Split(out.buf.Bytes(), []byte("\n")) {
+		observeClaudeLine(line)
+		var l = res
+		l.Type = ""
+		if json.Unmarshal(line, &l) == nil && (l.Type == "result" || l.Type == "" && (l.Subtype != "" || l.Result != "")) {
+			res, parsed = l, true
+		}
+	}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return "", res.Cost, fmt.Errorf("the %s ran past %s and was stopped", what, timeout)

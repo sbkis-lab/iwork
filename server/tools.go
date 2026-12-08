@@ -349,6 +349,8 @@ type ToolCallFilter struct {
 	ServerID string
 	Tool     string
 	Limit    int
+	// Failed keeps only the calls that did not go well.
+	Failed bool
 }
 
 // ToolCalls are the most recent calls, newest first.
@@ -362,6 +364,9 @@ func (s *Store) ToolCalls(ctx context.Context, f ToolCallFilter) ([]ToolCall, er
 	if f.Tool != "" {
 		where = append(where, "c.tool = ?")
 		args = append(args, f.Tool)
+	}
+	if f.Failed {
+		where = append(where, "(c.ok = 0 OR c.error != '')")
 	}
 	q := `SELECT c.id, c.server_id, coalesce(sv.name, ''), c.tool, c.op, c.started_at, c.duration_ms, c.ok, c.error
 		FROM tool_calls c LEFT JOIN servers sv ON sv.id = c.server_id`

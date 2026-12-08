@@ -947,6 +947,7 @@ func (a *assistant) run(ctx context.Context, th AssistantThread, t *turn, cmd *e
 	r := bufio.NewReaderSize(stdout, 64<<10)
 	for {
 		line, err := r.ReadBytes('\n')
+		observeClaudeLine(line)
 		if len(line) > 0 && len(line) <= maxLineBytes {
 			var l streamLine
 			if json.Unmarshal(line, &l) == nil {

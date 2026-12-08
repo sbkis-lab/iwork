@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os/exec"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -493,6 +494,7 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, status int
 		data["AllTools"], _ = s.store.ToolStatuses(r.Context(), "")
 	}
 	data["Tools"] = toolChips(data["AllTools"].([]ToolStatus))
+	data["Limits"] = s.Limits()
 	if c, err := r.Cookie(flashCookie); err == nil {
 		data["Flash"], _ = url.QueryUnescape(c.Value)
 		http.SetCookie(w, &http.Cookie{Name: flashCookie, Path: "/", MaxAge: -1})
@@ -624,6 +626,7 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("POST /new", s.uiSpawn)
 	m.HandleFunc("GET /tools", s.uiTools)
 	m.HandleFunc("GET /tools/chips", s.uiToolChips)
+	m.HandleFunc("GET /limits/chips", s.uiLimitChips)
 	m.HandleFunc("GET /nav", s.uiNav)
 	m.HandleFunc("GET /next", s.uiNext)
 	m.HandleFunc("GET /prs", s.uiPRs)
@@ -677,8 +680,42 @@ func (s *Server) uiSaveSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) uiTools(w http.ResponseWriter, r *http.Request) {
 	ts, _ := s.store.ToolStatuses(r.Context(), "")
-	calls, _ := s.store.ToolCalls(r.Context(), ToolCallFilter{Tool: r.URL.Query().Get("tool"), Limit: 100})
-	s.render(w, r, "tools", pageData{"Title": "Tools", "AllTools": ts, "Calls": calls, "Tool": r.URL.Query().Get("tool"), "Poll": "30s"})
+	q := r.URL.Query()
+	failed := q.Get("failed") == "1"
+	calls, _ := s.store.ToolCalls(r.Context(), ToolCallFilter{Tool: q.Get("tool"), Failed: failed, Limit: 100})
+	var others []ToolStatus
+	names := map[string]bool{}
+	for _, t := range ts {
+		names[t.Tool] = true
+		if !t.Self {
+			others = append(others, t)
+		}
+	}
+	var filters []string
+	for _, k := range knownTools {
+		if names[k.name] {
+			filters = append(filters, k.name)
+		}
+	}
+	for n := range names {
+		if !slices.Contains(filters, n) {
+			filters = append(filters, n)
+		}
+	}
+	s.render(w, r, "tools", pageData{"Title": "Tools", "AllTools": ts, "Cards": s.toolCards(r.Context(), ts), "Others": others, "Calls": calls,
+		"Tool": q.Get("tool"), "Failed": failed, "Filters": filters, "Poll": "30s"})
+}
+
+// uiLimitChips is the top bar's usage limits, refreshed every minute.
+func (s *Server) uiLimitChips(w http.ResponseWriter, r *http.Request) {
+	var b bytes.Buffer
+	if err := pages["tools"].ExecuteTemplate(&b, "limitchips", s.Limits()); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = b.WriteTo(w)
 }
 
 // uiToolChips is the top bar's tools, refreshed on changes and every few
