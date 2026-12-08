@@ -494,7 +494,7 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, status int
 		data["AllTools"], _ = s.store.ToolStatuses(r.Context(), "")
 	}
 	data["Tools"] = toolChips(data["AllTools"].([]ToolStatus))
-	data["Limits"] = s.Limits()
+	data["Limits"], data["LimitChips"] = s.Limits(), s.LimitChips()
 	if c, err := r.Cookie(flashCookie); err == nil {
 		data["Flash"], _ = url.QueryUnescape(c.Value)
 		http.SetCookie(w, &http.Cookie{Name: flashCookie, Path: "/", MaxAge: -1})

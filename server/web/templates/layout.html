@@ -19,7 +19,7 @@
   <button type="button" class="askbtn" id="ask-open" aria-controls="as-drawer" aria-expanded="false" title="Ask iwork">Ask</button>
   <span class="grow"></span>
   {{if multi}}{{with .Me}}<span id="machine" class="machine" title="This panel's machine">{{.Name}}</span>{{end}}{{end}}
-  <span id="limits" class="limits" hx-get="/limits/chips" hx-trigger="every 60s" hx-swap="morph:innerHTML">{{template "limitchips" .Limits}}</span>
+  <span id="limits" class="limits" hx-get="/limits/chips" hx-trigger="every 60s" hx-swap="morph:innerHTML">{{template "limitchips" .LimitChips}}</span>
   <span id="tools" class="tools" hx-get="/tools/chips" hx-trigger="iwork:tool from:body throttle:2s, every 15s" hx-swap="morph:innerHTML">{{template "toolchips" .Tools}}</span>
   <span id="live" class="live" title="Live updates">offline</span>
 </header>
