@@ -399,6 +399,8 @@ a.limit:hover { text-decoration: none; filter: brightness(1.06); }
 .call-filter a { padding: 0 6px; }
 .call-filter a.on { font-weight: 600; text-decoration: underline; }
 table.calls td.ellip { max-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grid.calls col.w-tool { width: 80px; }
+.grid.calls col.w-res { width: 28%; }
 .tool { display: inline-flex; align-items: baseline; gap: 4px; font-size: 11.5px; line-height: 18px; padding: 0 7px; border-radius: 9px; background: var(--idle-soft); color: var(--text); white-space: nowrap; }
 .tool::before { content: "●"; font-size: 9px; color: var(--idle); }
 .tool.t-ok::before { color: var(--work); }
