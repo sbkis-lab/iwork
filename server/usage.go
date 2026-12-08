@@ -32,7 +32,12 @@ type AgentUsage struct {
 	Week         *Window
 	Status       string // Claude: allowed, allowed_warning, rejected
 	OverageInUse bool
-	Seen         time.Time
+	// Extra usage as Claude reports it: allowed, allowed_warning or rejected;
+	// why it is off; when its monthly limit starts again.
+	Overage       string
+	OverageOffWhy string
+	OverageResets time.Time
+	Seen          time.Time
 }
 
 var usageSeen = struct {
@@ -51,6 +56,9 @@ func observeClaudeLine(line []byte) {
 		Info struct {
 			Status         string `json:"status"`
 			IsUsingOverage bool   `json:"isUsingOverage"`
+			Overage        string `json:"overageStatus"`
+			OverageOffWhy  string `json:"overageDisabledReason"`
+			OverageResets  int64  `json:"overageResetsAt"`
 			Windows        map[string]struct {
 				Utilization float64 `json:"utilization"`
 				ResetsAt    int64   `json:"resetsAt"`
@@ -77,6 +85,10 @@ func observeClaudeLine(line []byte) {
 		u.Week = w
 	}
 	u.Status, u.OverageInUse, u.Seen = e.Info.Status, e.Info.IsUsingOverage, time.Now()
+	u.Overage, u.OverageOffWhy, u.OverageResets = e.Info.Overage, e.Info.OverageOffWhy, time.Time{}
+	if e.Info.OverageResets > 0 {
+		u.OverageResets = time.Unix(e.Info.OverageResets, 0)
+	}
 }
 
 func claudeUsage() AgentUsage {
@@ -265,6 +277,32 @@ func (u AgentUsage) SeenAt() string { return u.Seen.UTC().Format(time.RFC3339) }
 func (u AgentUsage) Stale() bool { return time.Since(u.Seen) > 6*time.Hour }
 
 // Tip is the chip's title: both windows with their resets, and when seen.
+// Extra is extra usage in words, or nothing when Claude has not said.
+func (u AgentUsage) Extra() string {
+	var s string
+	switch u.Overage {
+	case "":
+		return ""
+	case "rejected":
+		s = "off"
+		if u.OverageOffWhy != "" {
+			s += ": " + strings.ReplaceAll(u.OverageOffWhy, "_", " ")
+		}
+	default:
+		s = "on"
+		if u.OverageInUse {
+			s += ", in use now"
+		}
+		if u.Overage == "allowed_warning" {
+			s += ", near its monthly limit"
+		}
+	}
+	if !u.OverageResets.IsZero() {
+		s += " · monthly limit resets " + u.OverageResets.Local().Format("Jan 2")
+	}
+	return s
+}
+
 func (u AgentUsage) Tip() string {
 	var parts []string
 	if w := u.FiveHour; w != nil {

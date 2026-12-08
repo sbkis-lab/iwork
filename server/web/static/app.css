@@ -378,6 +378,7 @@ a.limit:hover { text-decoration: none; filter: brightness(1.06); }
 .lc-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .lc-head .muted { margin-left: auto; }
 .lc-row { display: grid; grid-template-columns: 60px 1fr 44px auto; gap: 8px; align-items: center; font-size: 12.5px; }
+.lc-extra { margin: .5rem 0 0; }
 .lc-k { color: var(--muted); }
 .lc-v { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
 .lc-bar { height: 8px; border-radius: 4px; background: var(--idle-soft); overflow: hidden; }

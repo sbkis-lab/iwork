@@ -72,3 +72,16 @@ func TestCodexMessagesFromItems(t *testing.T) {
 		t.Errorf("the turn: %+v", tf)
 	}
 }
+
+func TestExtraUsageIsShown(t *testing.T) {
+	for _, c := range []struct{ line, want string }{
+		{`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","overageStatus":"allowed","overageResetsAt":1798761600,"isUsingOverage":true,"unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":1796742600}}}}`, "on, in use now · monthly limit resets "},
+		{`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":1796742600}}}}`, "off: org level disabled"},
+		{`{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.2,"resetsAt":1796742600}}}}`, ""},
+	} {
+		observeClaudeLine([]byte(c.line))
+		if got := claudeUsage().Extra(); !strings.HasPrefix(got, c.want) || (c.want == "" && got != "") {
+			t.Errorf("%s: %q", c.line, got)
+		}
+	}
+}

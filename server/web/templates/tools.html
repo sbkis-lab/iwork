@@ -10,6 +10,7 @@
     <div class="lc-head"><strong>{{.Name}}</strong>{{if eq .Status "rejected"}}<span class="tstate s-failing">at the limit</span>{{else if eq .Status "allowed_warning"}}<span class="tstate s-retrying">near the limit</span>{{end}}{{if .OverageInUse}}<span class="tstate s-failing">using extra usage</span>{{end}}<span class="muted small" title="{{.SeenAt}}">seen {{ago .SeenAt}}{{if .Stale}}, may be out of date{{end}}</span></div>
     {{with .FiveHour}}<div class="lc-row"><span class="lc-k">5 hours</span><span class="lc-bar"><span class="l-{{.Level}}" style="width: {{.Width}}%"></span></span><span class="lc-v">{{.Label}}</span><span class="muted small">resets {{.ResetsIn}}</span></div>{{end}}
     {{with .Week}}<div class="lc-row"><span class="lc-k">Week</span><span class="lc-bar"><span class="l-{{.Level}}" style="width: {{.Width}}%"></span></span><span class="lc-v">{{.Label}}</span><span class="muted small">resets {{.ResetsIn}}</span></div>{{end}}
+    {{with .Extra}}<p class="small lc-extra">Extra usage {{.}} · <a href="https://claude.ai/settings/usage" target="_blank" rel="noopener" title="Claude does not report spend to the tools that use it">what it has cost</a></p>{{end}}
   </div>{{end}}</div>
   {{else}}<p class="quiet-line">Nothing seen yet. Claude's limits come with the next run iwork makes of it (a finished turn is read within a minute); Codex's from its newest session.</p>{{end}}
 </section>
