@@ -940,6 +940,7 @@ type streamLine struct {
 
 func (a *assistant) run(ctx context.Context, th AssistantThread, t *turn, cmd *exec.Cmd, stdout io.Reader, stderr *tailBuffer) {
 	defer a.wg.Done()
+	started := time.Now()
 	store := a.s.store
 	bg := context.Background()
 	var session, resultErr string
@@ -947,7 +948,7 @@ func (a *assistant) run(ctx context.Context, th AssistantThread, t *turn, cmd *e
 	r := bufio.NewReaderSize(stdout, 64<<10)
 	for {
 		line, err := r.ReadBytes('\n')
-		observeClaudeLine(line)
+		observeClaudeLine(started, line)
 		if len(line) > 0 && len(line) <= maxLineBytes {
 			var l streamLine
 			if json.Unmarshal(line, &l) == nil {

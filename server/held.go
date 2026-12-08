@@ -268,7 +268,7 @@ func (s *Server) watchHeld(id string) {
 
 func (s *Server) heldEvent(id string, o holdOut) {
 	if o.Type == "limits" {
-		observeClaudeLine(o.Raw)
+		observeClaudeLine(s.store.turnStarted(context.Background(), id), o.Raw)
 		return
 	}
 	s.held.mu.Lock()

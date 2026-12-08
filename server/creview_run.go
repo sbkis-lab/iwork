@@ -797,6 +797,7 @@ type reviewerOut struct {
 // tells what it is doing as it goes.
 func readReviewer(r interface{ Read([]byte) (int, error) }, agent string, doing func(string)) reviewerOut {
 	var out reviewerOut
+	started := time.Now()
 	br := bufio.NewReaderSize(r, 64<<10)
 	for {
 		line, err := br.ReadBytes('\n')
@@ -804,6 +805,7 @@ func readReviewer(r interface{ Read([]byte) (int, error) }, agent string, doing 
 			if agent == "codex" {
 				readCodexEvent(line, &out, doing)
 			} else {
+				observeClaudeLine(started, line)
 				readClaudeEvent(line, &out, doing)
 			}
 		}
@@ -814,7 +816,6 @@ func readReviewer(r interface{ Read([]byte) (int, error) }, agent string, doing 
 }
 
 func readClaudeEvent(line []byte, out *reviewerOut, doing func(string)) {
-	observeClaudeLine(line)
 	var l struct {
 		streamLine
 		Cost float64 `json:"total_cost_usd"`

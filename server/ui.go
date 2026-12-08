@@ -709,7 +709,7 @@ func (s *Server) uiTools(w http.ResponseWriter, r *http.Request) {
 // uiLimitChips is the top bar's usage limits, refreshed every minute.
 func (s *Server) uiLimitChips(w http.ResponseWriter, r *http.Request) {
 	var b bytes.Buffer
-	if err := pages["tools"].ExecuteTemplate(&b, "limitchips", s.Limits()); err != nil {
+	if err := pages["tools"].ExecuteTemplate(&b, "limitchips", s.LimitChips()); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

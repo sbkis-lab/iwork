@@ -297,6 +297,7 @@ func cmdServe(args []string) error {
 	go handler.codeReviewLoop(handler.streams)
 	handler.followHeld()
 	handler.forgetUploadsDaily()
+	handler.watchAccounts()
 	go handler.watchTranscripts(handler.streams)
 
 	done := make(chan struct{})

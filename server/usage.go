@@ -3,10 +3,13 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -25,9 +28,13 @@ type Window struct {
 	Minutes int
 }
 
-// AgentUsage is what is known of one agent CLI's limits, and when it was seen.
+// AgentUsage is what is known of one account's limits, and when it was seen.
 type AgentUsage struct {
 	Agent        string
+	Account      string
+	Email        string
+	Org          string
+	Plan         string
 	FiveHour     *Window
 	Week         *Window
 	Status       string // Claude: allowed, allowed_warning, rejected
@@ -38,16 +45,60 @@ type AgentUsage struct {
 	OverageOffWhy string
 	OverageResets time.Time
 	Seen          time.Time
+	// LoggedIn: this machine's CLI is logged in to it; Elsewhere names the
+	// other machines that are.
+	LoggedIn  bool
+	Elsewhere string
 }
 
-var usageSeen = struct {
+// limitsSeen is this machine's view: what each CLI is logged in to, what it
+// was before the server started, and every account's newest limits, with the
+// ones not yet saved.
+var limitsSeen = struct {
 	sync.Mutex
-	claude AgentUsage
-}{claude: AgentUsage{Agent: "claude"}}
+	logins  map[string]agentLogin
+	before  map[string]agentLogin
+	last    map[string]string    // the last account each CLI was logged in to
+	checked map[string]time.Time // the last time each CLI said who it was
+	usage   map[string]*AgentUsage
+	dirty   map[string]bool
+}{logins: map[string]agentLogin{}, before: map[string]agentLogin{}, last: map[string]string{}, checked: map[string]time.Time{}, usage: map[string]*AgentUsage{}, dirty: map[string]bool{}}
+
+func usageKey(agent, account string) string { return agent + "\x00" + account }
+
+// seeLimits records an account's limits; an empty account is whatever the CLI
+// is logged in to now.
+func seeLimits(agent, account string, u AgentUsage) {
+	limitsSeen.Lock()
+	defer limitsSeen.Unlock()
+	seeLimitsLocked(agent, account, u)
+}
+
+func seeLimitsLocked(agent, account string, u AgentUsage) {
+	if account == "" {
+		account = limitsSeen.logins[agent].Account
+	}
+	if account == "" {
+		return
+	}
+	k := usageKey(agent, account)
+	old := limitsSeen.usage[k]
+	u.Agent, u.Account = agent, account
+	if old != nil {
+		u.Email, u.Org, u.Plan = old.Email, old.Org, old.Plan
+	}
+	if l := limitsSeen.logins[agent]; l.Account == account && u.Email == "" {
+		u.Email, u.Org, u.Plan = l.Email, l.Org, l.Plan
+	}
+	limitsSeen.usage[k] = &u
+	limitsSeen.dirty[k] = true
+}
 
 // observeClaudeLine takes a rate_limit_event from a line of Claude Code's
-// stream-json output; any other line is ignored.
-func observeClaudeLine(line []byte) {
+// stream-json output, from a run that started at started; any other line is
+// ignored. The limits are the account logged in now, unless the login changed
+// after the run started: then whose they are cannot be told.
+func observeClaudeLine(started time.Time, line []byte) {
 	if !bytes.Contains(line, []byte(`"rate_limit_event"`)) {
 		return
 	}
@@ -73,11 +124,18 @@ func observeClaudeLine(line []byte) {
 		if !ok {
 			return nil
 		}
-		return &Window{Used: w.Utilization * 100, Resets: time.Unix(w.ResetsAt, 0), Minutes: minutes}
+		return &Window{Used: w.Utilization * 100, Resets: unixTime(w.ResetsAt), Minutes: minutes}
 	}
-	usageSeen.Lock()
-	defer usageSeen.Unlock()
-	u := &usageSeen.claude
+	limitsSeen.Lock()
+	defer limitsSeen.Unlock()
+	l, ok := limitsSeen.logins["claude"]
+	if !ok || l.Account == "" || l.Since.After(started) {
+		return
+	}
+	u := AgentUsage{}
+	if old := limitsSeen.usage[usageKey("claude", l.Account)]; old != nil {
+		u = *old
+	}
 	if w := win("five_hour", 300); w != nil {
 		u.FiveHour = w
 	}
@@ -85,35 +143,16 @@ func observeClaudeLine(line []byte) {
 		u.Week = w
 	}
 	u.Status, u.OverageInUse, u.Seen = e.Info.Status, e.Info.IsUsingOverage, time.Now()
-	u.Overage, u.OverageOffWhy, u.OverageResets = e.Info.Overage, e.Info.OverageOffWhy, time.Time{}
-	if e.Info.OverageResets > 0 {
-		u.OverageResets = time.Unix(e.Info.OverageResets, 0)
+	u.Overage, u.OverageOffWhy, u.OverageResets = e.Info.Overage, e.Info.OverageOffWhy, unixTime(e.Info.OverageResets)
+	seeLimitsLocked("claude", l.Account, u)
+}
+
+// unixTime is a time given in seconds, none for none.
+func unixTime(sec int64) time.Time {
+	if sec <= 0 {
+		return time.Time{}
 	}
-}
-
-func claudeUsage() AgentUsage {
-	usageSeen.Lock()
-	defer usageSeen.Unlock()
-	return usageSeen.claude
-}
-
-var codexUsageCache struct {
-	sync.Mutex
-	at time.Time
-	u  AgentUsage
-}
-
-// codexUsage is the newest rate_limits Codex wrote into any of its session
-// files, read at most once a minute.
-func codexUsage(dir string) AgentUsage {
-	codexUsageCache.Lock()
-	defer codexUsageCache.Unlock()
-	if time.Since(codexUsageCache.at) < time.Minute {
-		return codexUsageCache.u
-	}
-	codexUsageCache.at = time.Now()
-	codexUsageCache.u = readCodexUsage(dir)
-	return codexUsageCache.u
+	return time.Unix(sec, 0)
 }
 
 func readCodexUsage(dir string) AgentUsage {
@@ -201,19 +240,77 @@ func usageLevel(w *Window) string {
 	switch {
 	case w == nil:
 		return ""
-	case w.Used >= 100:
+	case w.used() >= 100:
 		return "out"
-	case w.Used >= 80:
+	case w.used() >= 80:
 		return "near"
 	}
 	return "fine"
 }
 
-// Limits are the agents whose limits iwork has seen, for the page.
+// Limits are the accounts whose limits iwork has seen, and the ones logged in
+// now: Claude before Codex, logged in first, then the most recently seen.
 func (s *Server) Limits() []AgentUsage {
+	stored, _ := s.store.AgentAccounts(context.Background())
+	logins, _ := s.store.AgentLogins(context.Background())
+	limitsSeen.Lock()
+	here := map[string]bool{}
+	for _, l := range limitsSeen.logins {
+		here[usageKey(l.Agent, l.Account)] = true
+	}
+	byKey := map[string]AgentUsage{}
+	for _, u := range stored {
+		byKey[usageKey(u.Agent, u.Account)] = u
+	}
+	for k, u := range limitsSeen.usage {
+		old, ok := byKey[k]
+		if ok && old.Seen.After(u.Seen) {
+			// Another machine saw this account since.
+			continue
+		}
+		v := *u
+		if ok {
+			v.Email, v.Org, v.Plan = cmp.Or(v.Email, old.Email), cmp.Or(v.Org, old.Org), cmp.Or(v.Plan, old.Plan)
+		}
+		byKey[k] = v
+	}
+	limitsSeen.Unlock()
 	var out []AgentUsage
-	for _, u := range []AgentUsage{claudeUsage(), codexUsage(s.config.CodexDir)} {
-		if u.FiveHour != nil || u.Week != nil {
+	for k, u := range byKey {
+		u.LoggedIn = here[k]
+		var on []string
+		for _, l := range logins {
+			// A machine that stopped saying so is not counted.
+			if l.ServerID != s.store.Self && usageKey(l.Agent, l.Account) == k && time.Since(l.Checked) < 10*time.Minute {
+				on = append(on, cmp.Or(l.ServerName, l.ServerID))
+			}
+		}
+		u.Elsewhere = strings.Join(on, ", ")
+		if u.LoggedIn || u.FiveHour != nil || u.Week != nil {
+			out = append(out, u)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		switch {
+		case a.Agent != b.Agent:
+			return a.Agent == "claude"
+		case a.LoggedIn != b.LoggedIn:
+			return a.LoggedIn
+		case !a.Seen.Equal(b.Seen):
+			return a.Seen.After(b.Seen)
+		}
+		return a.Account < b.Account
+	})
+	return out
+}
+
+// LimitChips are the top bar's: one account for each CLI, the one logged in,
+// or the one seen last when iwork cannot tell.
+func (s *Server) LimitChips() []AgentUsage {
+	var out []AgentUsage
+	for _, u := range s.Limits() {
+		if len(out) == 0 || out[len(out)-1].Agent != u.Agent {
 			out = append(out, u)
 		}
 	}
@@ -225,7 +322,16 @@ func (w *Window) Label() string {
 	if w == nil {
 		return "?"
 	}
-	return fmt.Sprintf("%.0f%%", w.Used)
+	return fmt.Sprintf("%.0f%%", w.used())
+}
+
+// used is the share used now: none once the window has started again, which
+// an account not logged in, or not used since, has not been told.
+func (w *Window) used() float64 {
+	if !w.Resets.IsZero() && time.Now().After(w.Resets) {
+		return 0
+	}
+	return w.Used
 }
 
 func (w *Window) Level() string { return usageLevel(w) }
@@ -238,7 +344,7 @@ func (w *Window) ResetsIn() string {
 	d := time.Until(w.Resets).Round(time.Minute)
 	switch {
 	case d <= 0:
-		return "now"
+		return "since " + w.Resets.Local().Format("15:04")
 	case d < time.Hour:
 		return fmt.Sprintf("in %dm", int(d.Minutes()))
 	case d < 48*time.Hour:
@@ -248,7 +354,7 @@ func (w *Window) ResetsIn() string {
 }
 
 // Width is the bar's share, capped at 100.
-func (w *Window) Width() float64 { return min(max(w.Used, 0), 100) }
+func (w *Window) Width() float64 { return min(max(w.used(), 0), 100) }
 
 func (u AgentUsage) Name() string {
 	if u.Agent == "codex" {
@@ -264,7 +370,8 @@ func (u AgentUsage) Level() string {
 	if w := usageLevel(u.Week); order[w] > order[l] {
 		l = w
 	}
-	if u.Status == "rejected" {
+	// Refused until a window starts again, not after.
+	if u.Status == "rejected" && (u.FiveHour == nil && u.Week == nil || l == "out") {
 		l = "out"
 	}
 	return l
@@ -276,7 +383,6 @@ func (u AgentUsage) SeenAt() string { return u.Seen.UTC().Format(time.RFC3339) }
 // Stale is a reading more than six hours old: a guide, not the state.
 func (u AgentUsage) Stale() bool { return time.Since(u.Seen) > 6*time.Hour }
 
-// Tip is the chip's title: both windows with their resets, and when seen.
 // Extra is extra usage in words, or nothing when Claude has not said.
 func (u AgentUsage) Extra() string {
 	var s string
@@ -303,6 +409,22 @@ func (u AgentUsage) Extra() string {
 	return s
 }
 
+// Who is the account in words: its email, organisation and plan.
+func (u AgentUsage) Who() string {
+	var parts []string
+	for _, p := range []string{cmp.Or(u.Email, u.Account), u.Org, u.Plan} {
+		if p != "" && !slices.Contains(parts, p) {
+			parts = append(parts, p)
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+// AtLimit is whether its last word was a refusal that still holds.
+func (u AgentUsage) AtLimit() bool { return u.Status == "rejected" && u.Level() == "out" }
+
+// Tip is the chip's title: the account, both windows with their resets, and
+// when seen.
 func (u AgentUsage) Tip() string {
 	var parts []string
 	if w := u.FiveHour; w != nil {
@@ -314,5 +436,9 @@ func (u AgentUsage) Tip() string {
 	if u.OverageInUse {
 		parts = append(parts, "using extra usage")
 	}
-	return u.Name() + ": " + strings.Join(parts, "; ") + ". Seen " + u.Seen.Format("15:04") + "."
+	name := u.Name()
+	if w := u.Who(); w != "" {
+		name += " (" + w + ")"
+	}
+	return name + ": " + strings.Join(parts, "; ") + ". Seen " + u.Seen.Format("15:04") + "."
 }

@@ -252,6 +252,7 @@ func runHeadless(ctx context.Context, bin, dir string, args []string, prompt str
 	inOwnGroup(cmd)
 	out, errb := &capWriter{max: 4 << 20}, &tailBuffer{max: 4 << 10}
 	cmd.Stdout, cmd.Stderr = out, errb
+	started := time.Now()
 	err := cmd.Run()
 	if cmd.Process != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -266,7 +267,7 @@ func runHeadless(ctx context.Context, bin, dir string, args []string, prompt str
 	// One event a line; the answer is the result at the end.
 	parsed := false
 	for _, line := range bytes.Split(out.buf.Bytes(), []byte("\n")) {
-		observeClaudeLine(line)
+		observeClaudeLine(started, line)
 		var l = res
 		l.Type = ""
 		if json.Unmarshal(line, &l) == nil && (l.Type == "result" || l.Type == "" && (l.Subtype != "" || l.Result != "")) {
