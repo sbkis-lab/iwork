@@ -3358,6 +3358,17 @@ test_starting_an_agent_without_its_hooks_says_so() {
   printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/x/iwork --hook --agent codex"}]}]}}\n' > "$SB_HOME/.codex/hooks.json"
   out="$(iw codex feat-one 2>&1)"
   assert_no_grep_str "and not once they are there" "hooks for codex are not installed" "$out"
+
+  cat > "$SB/bin/codex" <<'STUB'
+#!/bin/sh
+[ "$1" = app-server ] || exit 0
+echo '{"id":1,"result":{}}'
+echo '{"id":2,"result":{"data":[{"hooks":[{"eventName":"sessionStart","command":"/x/iwork --hook --agent codex","trustStatus":"untrusted"},{"eventName":"stop","command":"/x/iwork --hook --agent codex","trustStatus":"trusted"},{"eventName":"stop","command":"workmux","trustStatus":"untrusted"}]}]}}'
+STUB
+  out="$(iw --agent codex feat/two -r backend 2>&1)"
+  assert_contains "untrusted iwork hooks are named" "Codex has not trusted iwork's hooks yet (sessionStart)" "$out"
+  assert_contains "with how to trust them" "run /hooks" "$out"
+  printf '#!/bin/sh\nexit 0\n' > "$SB/bin/codex"
 }
 
 test_run_agents_comes_from_the_panel_setting() {
