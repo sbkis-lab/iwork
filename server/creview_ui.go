@@ -763,7 +763,7 @@ func (s *Server) uiFinding(w http.ResponseWriter, r *http.Request) {
 		}
 		err = s.store.settleFinding(r.Context(), c.ID, fid, state)
 	case "dismiss":
-		err = s.store.settleFinding(r.Context(), c.ID, fid, "dismissed")
+		err = s.store.settleFindingWhy(r.Context(), c.ID, fid, "dismissed", r.FormValue("why"))
 	case "reopen":
 		err = s.store.settleFinding(r.Context(), c.ID, fid, "open")
 	case "remove":

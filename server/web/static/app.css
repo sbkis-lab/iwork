@@ -165,8 +165,8 @@ input, select, textarea { background: var(--bg); border: 1px solid var(--line); 
 textarea { width: 100%; resize: vertical; }
 button, .button { background: var(--accent); color: #fff; border: 0; border-radius: 5px; padding: 4px 12px; cursor: pointer; display: inline-block; }
 button.mini, .button.mini { font-size: 11.5px; line-height: 18px; padding: 0 8px; }
-button.quiet { background: transparent; color: var(--muted); border: 1px solid var(--line); }
-button.quiet:hover { color: var(--text); }
+button.quiet, .button.quiet { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+button.quiet:hover, .button.quiet:hover { color: var(--text); }
 .acts button.mini:not(.quiet) { background: var(--accent-soft); color: var(--accent); }
 .button:hover { text-decoration: none; opacity: .9; }
 form.inline, form.filters, div.inline { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
@@ -1103,6 +1103,10 @@ b.t-good { color: var(--work); } b.t-warn { color: var(--wait); } b.t-bad { colo
 .consult summary { cursor: pointer; }
 .consult-q { margin: 4px 0 0 0; white-space: pre-wrap; color: var(--text); }
 .consult-body { padding: 6px 0 4px 14px; }
+.cr-dismiss { display: inline-block; position: relative; }
+.cr-dismiss > summary { list-style: none; cursor: pointer; }
+.cr-dismiss > summary::-webkit-details-marker { display: none; }
+.cr-dismiss-menu { position: absolute; right: 0; z-index: 5; display: grid; gap: 2px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; white-space: nowrap; }
 .rmembers td { vertical-align: top; }
 .row-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
 .rm-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; padding: 6px 0; }

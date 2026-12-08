@@ -48,7 +48,12 @@ func (s *Server) renderReviewTemplate(w http.ResponseWriter, r *http.Request, st
 	if isNew {
 		title = "New review template"
 	}
-	s.renderStatus(w, r, status, "review_template", pageData{"Title": title, "T": t, "New": isNew, "Error": problem,
+	var stats []AgentStat
+	decided := 0
+	if !isNew && problem == "" {
+		stats, decided, _ = s.store.ReviewStats(ctx, t.Slug)
+	}
+	s.renderStatus(w, r, status, "review_template", pageData{"Title": title, "T": t, "New": isNew, "Error": problem, "Stats": stats, "Decided": decided, "StatsDays": reviewStatsDays,
 		"LeadOpts": typeOpts(types, t.Lead), "Members": rows, "NewRow": reviewMemberRow{ReviewMember{SkipSmall: false}, len(rows) + 1, typeOpts(types, reviewFinderSlug)},
 		"Active": !isNew && s.store.ActiveReviewTemplate(ctx).Slug == t.Slug, "Live": false})
 }

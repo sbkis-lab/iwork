@@ -157,6 +157,8 @@ type Finding struct {
 	EvidenceAt reviewCommits
 	Outcome    string
 	Checked    Checked
+	// DismissReason is why the operator set it aside, when they said.
+	DismissReason string
 }
 
 // Ref names a finding on the page: F3, or Y1 for one the operator wrote.
@@ -649,7 +651,7 @@ func (s *Store) reviewPRs(ctx context.Context, id int64) ([]ReviewPR, error) {
 // reviewFindings are in the order the page shows them; withdrawn ones are gone.
 func (s *Store) reviewFindings(ctx context.Context, id int64) ([]Finding, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, review_id, num, source, area, severity, tags, title, why, if_merged, relation, evidence, repo, number, path, line, old_side, comment, edited, state, stale,
-		coalesce(posted_at, ''), created_at, round, evidence_at, outcome, checked FROM code_review_findings WHERE review_id = ? AND state != 'withdrawn'`, id)
+		coalesce(posted_at, ''), created_at, round, evidence_at, outcome, checked, dismiss_reason FROM code_review_findings WHERE review_id = ? AND state != 'withdrawn'`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -659,7 +661,7 @@ func (s *Store) reviewFindings(ctx context.Context, id int64) ([]Finding, error)
 		var f Finding
 		var tags, evidence, evidenceAt, checked string
 		if err := rows.Scan(&f.ID, &f.ReviewID, &f.Num, &f.Source, &f.Area, &f.Severity, &tags, &f.Title, &f.Why, &f.IfMerged, &f.Relation, &evidence, &f.Repo, &f.Number, &f.Path, &f.Line, &f.OldSide,
-			&f.Comment, &f.Edited, &f.State, &f.Stale, &f.PostedAt, &f.CreatedAt, &f.Round, &evidenceAt, &f.Outcome, &checked); err != nil {
+			&f.Comment, &f.Edited, &f.State, &f.Stale, &f.PostedAt, &f.CreatedAt, &f.Round, &evidenceAt, &f.Outcome, &checked, &f.DismissReason); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(tags), &f.Tags)
@@ -896,8 +898,18 @@ func (s *Store) PutFinding(ctx context.Context, f Finding, asked bool) (Finding,
 
 // settleFinding is the operator's (or, withdrawing, an agent's) say on one.
 func (s *Store) settleFinding(ctx context.Context, reviewID, id int64, state string) error {
+	return s.settleFindingWhy(ctx, reviewID, id, state, "")
+}
+
+var dismissReasons = []string{"wrong", "intentional", "low-value", "duplicate"}
+
+// settleFindingWhy keeps why a finding was set aside; any other state clears it.
+func (s *Store) settleFindingWhy(ctx context.Context, reviewID, id int64, state, reason string) error {
+	if state != "dismissed" || !slices.Contains(dismissReasons, reason) {
+		reason = ""
+	}
 	return s.reviewWrite(ctx, reviewID, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE code_review_findings SET state = ?, stale = CASE WHEN ? = 'picked' THEN '' ELSE stale END, updated_at = ? WHERE id = ? AND review_id = ?`+notSending, state, state, s.at(), id, reviewID)
+		res, err := tx.ExecContext(ctx, `UPDATE code_review_findings SET state = ?, stale = CASE WHEN ? = 'picked' THEN '' ELSE stale END, dismiss_reason = ?, updated_at = ? WHERE id = ? AND review_id = ?`+notSending, state, state, reason, s.at(), id, reviewID)
 		if err != nil {
 			return err
 		}

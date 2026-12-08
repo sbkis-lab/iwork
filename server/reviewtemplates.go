@@ -22,6 +22,9 @@ const (
 	maxReviewMembers          = 8
 )
 
+// whyLabels say why a finding was set aside, as the review page offers it.
+var whyLabels = map[string]string{"wrong": "Wrong", "intentional": "The author meant it", "low-value": "Not worth a comment", "duplicate": "Said elsewhere"}
+
 // reservedRoles are the names a review's turns and findings already use.
 var reservedRoles = []string{"master", "operator", "iwork", "chat"}
 

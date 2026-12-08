@@ -78,6 +78,8 @@ var templateFuncs = template.FuncMap{
 	"isText":     IsText,
 	"base":       path.Base,
 	"eq2":        func(a, b string) bool { return a == b },
+	"whyLabel":   func(why string) string { return whyLabels[why] },
+	"whyReasons": func() []string { return dismissReasons },
 	"hasPrefix":  strings.HasPrefix,
 	// hl escapes a search snippet, then turns its match markers into <mark>.
 	"hl": func(s string) template.HTML {
