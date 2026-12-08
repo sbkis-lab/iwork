@@ -185,8 +185,14 @@ func (s *Server) submitReview(ctx context.Context, id int64, refs []PRRef) (stri
 		return "", conflictf("the review is not ready: %s", c.StateLabel())
 	}
 	var todo []ReviewPR
+	undecided := ""
 	for _, p := range c.PRs {
 		wanted := len(refs) == 0 && p.Verdict != "skip" && p.PostState != "posted"
+		// Submitting sends what is decided; the others wait for their verdict.
+		if wanted && p.Verdict == "" && p.PostState == "" {
+			undecided = cmp.Or(undecided, p.Short())
+			continue
+		}
 		for _, r := range refs {
 			wanted = wanted || r == p.Ref()
 		}
@@ -216,6 +222,9 @@ func (s *Server) submitReview(ctx context.Context, id int64, refs []PRRef) (stri
 			}
 		}
 		todo = append(todo, p)
+	}
+	if len(todo) == 0 && undecided != "" {
+		return "", conflictf("choose a verdict for %s first", undecided)
 	}
 	if len(todo) == 0 {
 		return "", conflictf("there is nothing to submit")

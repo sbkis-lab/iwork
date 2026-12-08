@@ -414,6 +414,24 @@ func TestCodeReviewFromStartToGitHub(t *testing.T) {
 	}
 }
 
+func TestSubmitSendsTheDecidedPRsAndKeepsTheRest(t *testing.T) {
+	r := newCrig(t)
+	r.script()
+	r.post("/review", url.Values{"pr": {"acme/api#7,acme/web#9"}})
+	r.atHead(r.wait(1, "ready"))
+	r.post("/review/1/verdict", url.Values{"pr": {"acme/web#9"}, "verdict": {"approve"}})
+	if code, body := r.post("/review/1/submit", nil); code >= 300 {
+		t.Fatalf("one decided PR is sent: %d %s", code, body)
+	}
+	c := r.wait(1, "ready")
+	if len(r.gh.posted) != 1 || c.PRs[1].PostState != "posted" || c.PRs[0].PostState != "" {
+		t.Errorf("only web#9 went: %d posted, %+v", len(r.gh.posted), c.PRs)
+	}
+	if code, body := r.post("/review/1/submit", nil); code != 409 || !strings.Contains(body, "choose a verdict for api#7") {
+		t.Errorf("the next submit asks for the one left: %d %s", code, body)
+	}
+}
+
 func TestCodeReviewFollowsAPushAndAnswers(t *testing.T) {
 	r := newCrig(t)
 	r.script()
