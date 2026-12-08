@@ -855,6 +855,12 @@ ul.prs { container: prl / inline-size; }
 .prrow .pc[open] > summary { border-color: var(--accent); }
 .prrow .pc > form { position: absolute; right: 0; top: calc(100% + 4px); z-index: 6; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: baseline; justify-content: flex-end; width: max-content; max-width: min(440px, 80vw); padding: 8px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 20px rgba(0, 0, 0, .25); font-size: 12.5px; }
 .prrow .pc-q { font-weight: 600; flex-basis: 100%; }
+/* The side column scrolls, which clips a box that hangs out of it: there the
+   question opens in place, as wide as the column. */
+.mine .prrow .pc { display: block; width: 100%; text-align: right; }
+.mine .prrow .pc > form { position: static; width: auto; max-width: 100%; margin-top: 4px; box-shadow: none; text-align: left; }
+.mine .prrow .pr-acts { flex-wrap: wrap; }
+.mine .flash.inl { white-space: normal; overflow-wrap: anywhere; }
 .prtop { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
 .prtop > .main-col { min-width: 0; }
 .prtop > .mine { min-width: 0; position: sticky; top: calc(var(--top-h) + 14px); max-height: calc(100vh - var(--top-h) - 28px); overflow-y: auto; }

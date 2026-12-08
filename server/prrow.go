@@ -642,14 +642,18 @@ func (s *Server) uiPRAction(w http.ResponseWriter, r *http.Request) {
 	}
 	fresh, err := syncer.refresh(ctx, ref)
 	if err != nil {
-		refuse(w, r, http.StatusBadGateway, "Could not check "+name+" with GitHub first, so nothing was done: "+ghMessage(err), "/prs")
+		msg := "Could not check " + name + " with GitHub first, so nothing was done: " + ghMessage(err)
+		_ = s.store.RecordToolRun(ctx, ToolRun{Tool: "gh", Op: key + " " + name, Started: time.Now(), Note: msg})
+		refuse(w, r, http.StatusBadGateway, msg, "/prs")
 		return
 	}
 	freshOpen, _ := s.store.PRs(ctx, PRFilter{State: "open"})
 	rc = s.newRowCtx(ctx, freshOpen)
 	act, ok := findAction(rc.row(fresh, view).Actions, key)
 	if !ok || r.FormValue("method") != act.Method {
-		refuse(w, r, http.StatusConflict, name+" changed since it was shown ("+fresh.Summary()+"), so nothing was done.", "/prs")
+		msg := name + " changed since it was shown (" + fresh.Summary() + "), so nothing was done."
+		_ = s.store.RecordToolRun(ctx, ToolRun{Tool: "gh", Op: key + " " + name, Started: time.Now(), Note: msg})
+		refuse(w, r, http.StatusConflict, msg, "/prs")
 		return
 	}
 	for _, args := range act.ghArgs(fresh) {

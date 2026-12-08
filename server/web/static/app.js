@@ -1189,7 +1189,15 @@
   document.addEventListener("htmx:afterRequest", function (e) {
     var d = e.detail;
     var elt = d.elt;
-    if (!d.requestConfig || d.requestConfig.verb !== "post" || !elt.matches || !elt._rec) return;
+    if (!d.requestConfig || d.requestConfig.verb !== "post" || !elt.matches) return;
+    // Any refused post says why beside what was pressed; before, only the
+    // ones tracked here did, and a refused merge looked like nothing at all.
+    if (!elt._rec) {
+      if (!d.successful && !d.boosted && !elt.closest("#selbar") && !elt.matches("form.msgbox")) {
+        showError(elt, d.xhr.status ? d.xhr.responseText.trim() || "That did not work." : "Could not reach the server.");
+      }
+      return;
+    }
     if (d.successful) {
       if (elt._rec.slow) shut(elt._rec.close);
       if (elt.matches("form[data-reset]")) elt.reset();
