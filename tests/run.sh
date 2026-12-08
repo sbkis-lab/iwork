@@ -5760,6 +5760,7 @@ test_codex_starts_in_a_sandbox_a_task_can_work_in() {
   argv="$(cat "$SB/codex-argv" 2>/dev/null)"
   assert_contains "workspace-write, as a task needs it" "--sandbox workspace-write -c sandbox_workspace_write.network_access=true" "$argv"
   assert_contains "the repositories are writable: a worktree commits into its main checkout" "sandbox_workspace_write.writable_roots=[\"$SB_REPOS\",\"$SB_TASKS\"" "$argv"
+  assert_contains "and the temporary folder, where every iwork command writes its request" '"/tmp"' "$argv"
 
   : > "$SB/codex-argv"
   WANT_CODEX_SANDBOX=full WANT_TMUX=1 iw --detach --agent codex feat/two -r backend >/dev/null 2>&1

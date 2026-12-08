@@ -843,7 +843,9 @@ codex_sandbox_args() {
     return 0
   fi
   [[ -n "$chosen" ]] || CODEX_SANDBOX_ARGS=(--sandbox workspace-write)
-  for dir in "$REPO_DIR" "$TASKS_DIR" "$PROJECTS_DIR" "$HOME/.cache" "$HOME/.npm" "$HOME/Library/Caches" "${XDG_STATE_HOME:-$HOME/.local/state}/iwork"; do
+  # The temporary folders too: every iwork command an agent runs writes its
+  # request there, and without them Codex stops to ask before each one.
+  for dir in "$REPO_DIR" "$TASKS_DIR" "$PROJECTS_DIR" "$HOME/.cache" "$HOME/.npm" "$HOME/Library/Caches" "${XDG_STATE_HOME:-$HOME/.local/state}/iwork" "${TMPDIR:-}" /tmp /private/tmp; do
     [[ -n "$dir" && -d "$dir" && "$dir" != *'"'* ]] || continue
     roots="${roots:+$roots,}\"$dir\""
   done
