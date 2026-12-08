@@ -214,7 +214,16 @@ start, show as working or waiting, and have their PRs logged. There is no
 session-end or pre-compaction event, so a Codex session leaves the list when its
 process does, and the compaction reminder is Claude only. Codex runs hooks only with
 `hooks = true` under `[features]` in `~/.codex/config.toml`; iwork does not edit that
-file, and setup says when the line is missing.
+file, and setup says when the line is missing. Codex also runs a newly added hook
+only once you trust it: after installing the hooks, trust iwork's in Codex (its
+warnings, or `/hooks`), or its sessions never reach the panel.
+
+Codex agents iwork starts run in Codex's `workspace-write` sandbox, with the
+repositories, task and project folders, caches and temporary folders writable and
+the network on, and never stop to ask: what the sandbox blocks fails and the agent
+works around it. `-a`, `--ask-for-approval` or `--full-auto` in
+`IWORK_AGENT_ARGS_CODEX` brings the asking back; `IWORK_CODEX_SANDBOX=full` drops
+the sandbox, and `=codex` leaves Codex's own config alone.
 
 ## Quick start
 

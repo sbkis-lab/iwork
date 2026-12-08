@@ -829,6 +829,7 @@ codex_sandbox_args() {
   local chosen=""
   local roots=""
   local dir=""
+  local asks=""
 
   CODEX_SANDBOX_ARGS=()
   [[ "$mode" != codex ]] || return 0
@@ -836,13 +837,23 @@ codex_sandbox_args() {
     case "$arg" in
       --dangerously-bypass-approvals-and-sandbox|danger-full-access|sandbox_mode=*danger-full-access*) return 0 ;;
       --sandbox|--sandbox=*|-s|--full-auto|sandbox_mode=*) chosen=1 ;;
+      -a|--ask-for-approval|--ask-for-approval=*|approval_policy=*) asks=1 ;;
+    esac
+    # --full-auto chooses both: its sandbox and asking when it would leave it.
+    case "$arg" in
+      --full-auto) asks=1 ;;
     esac
   done
+  # Never ask: what the sandbox blocks fails, and the agent works around it.
+  # Codex has nothing like Claude's auto mode, and a prompt per command left
+  # its agents waiting on the operator all day. Asking is the operator's to
+  # choose in IWORK_AGENT_ARGS_CODEX.
+  [[ -n "$asks" ]] || CODEX_SANDBOX_ARGS=(-c 'approval_policy="never"')
   if [[ "$mode" == full ]]; then
-    [[ -n "$chosen" ]] || CODEX_SANDBOX_ARGS=(--sandbox danger-full-access)
+    [[ -n "$chosen" ]] || CODEX_SANDBOX_ARGS+=(--sandbox danger-full-access)
     return 0
   fi
-  [[ -n "$chosen" ]] || CODEX_SANDBOX_ARGS=(--sandbox workspace-write)
+  [[ -n "$chosen" ]] || CODEX_SANDBOX_ARGS+=(--sandbox workspace-write)
   # The temporary folders too: every iwork command an agent runs writes its
   # request there, and without them Codex stops to ask before each one.
   for dir in "$REPO_DIR" "$TASKS_DIR" "$PROJECTS_DIR" "$HOME/.cache" "$HOME/.npm" "$HOME/Library/Caches" "${XDG_STATE_HOME:-$HOME/.local/state}/iwork" "${TMPDIR:-}" /tmp /private/tmp; do
