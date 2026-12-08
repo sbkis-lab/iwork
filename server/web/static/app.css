@@ -379,6 +379,9 @@ a.limit:hover { text-decoration: none; filter: brightness(1.06); }
 .lc-head .muted { margin-left: auto; }
 .lc-row { display: grid; grid-template-columns: 60px 1fr 44px auto; gap: 8px; align-items: center; font-size: 12.5px; }
 .lc-extra { margin: .5rem 0 0; }
+.lc-behind { margin: 2px 0 6px; }
+.lc-behind p { margin: 4px 0; }
+.lc-behind ul { margin: 0; padding-left: 18px; }
 .lc-who { margin: -2px 0 2px; color: var(--muted); overflow-wrap: anywhere; }
 .lc-head .lc-email { margin-left: 0; overflow-wrap: anywhere; }
 .limit-card.away { opacity: .75; }

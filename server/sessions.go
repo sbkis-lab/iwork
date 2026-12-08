@@ -36,6 +36,11 @@ type Session struct {
 	// Attn is what a session whose turn ended needs, and so whether that is
 	// the operator (see attention.go); nil for one that is not between turns.
 	Attn *Attention `json:"attention,omitempty"`
+	// Account is the one its last turn ran under, AccountName its email, and
+	// Behind that its machine's CLI is logged in to another one since.
+	Account     string `json:"-"`
+	AccountName string `json:"-"`
+	Behind      bool   `json:"-"`
 }
 
 func pidAlive(pid int) bool {
@@ -423,8 +428,12 @@ func (s *Store) LiveSessions(ctx context.Context, f SessionFilter) ([]Session, e
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT x.id, x.agent, x.role, coalesce(x.task_id, ''), coalesce(t.name, ''), coalesce(x.project_id, ''),
 		coalesce(p.name, ''), coalesce(x.server_id, ''), coalesce(sv.name, ''), coalesce(sv.last_seen_at, ''), coalesce(x.pid, 0),
-		coalesce(x.pane, ''), coalesce(x.transcript, ''), x.started_at, x.state, x.state_at
+		coalesce(x.pane, ''), coalesce(x.transcript, ''), x.started_at, x.state, x.state_at,
+		coalesce(sa.account, ''), coalesce(nullif(ac.email, ''), sa.account, ''),
+		coalesce((SELECT l.account FROM agent_logins l WHERE l.server_id = x.server_id AND l.agent = x.agent ORDER BY l.checked_at DESC LIMIT 1), '')
 		FROM sessions x LEFT JOIN tasks t ON t.id = x.task_id LEFT JOIN projects p ON p.id = x.project_id
+		LEFT JOIN session_accounts sa ON sa.id = (SELECT max(id) FROM session_accounts WHERE session_id = x.id)
+		LEFT JOIN agent_accounts ac ON ac.agent = x.agent AND ac.account = sa.account
 		LEFT JOIN servers sv ON sv.id = x.server_id WHERE `+strings.Join(where, " AND ")+`
 		ORDER BY x.role = 'master' DESC, t.name, x.started_at`, args...)
 	if err != nil {
@@ -434,11 +443,12 @@ func (s *Store) LiveSessions(ctx context.Context, f SessionFilter) ([]Session, e
 	var out []Session
 	for rows.Next() {
 		var x Session
-		var seen string
+		var seen, login string
 		if err := rows.Scan(&x.ID, &x.Agent, &x.Role, &x.TaskID, &x.TaskName, &x.ProjectID, &x.ProjectName, &x.ServerID, &x.ServerName,
-			&seen, &x.PID, &x.Pane, &x.Transcript, &x.StartedAt, &x.State, &x.StateAt); err != nil {
+			&seen, &x.PID, &x.Pane, &x.Transcript, &x.StartedAt, &x.State, &x.StateAt, &x.Account, &x.AccountName, &login); err != nil {
 			return nil, err
 		}
+		x.Behind = x.Account != "" && login != "" && x.Account != login
 		if x.ServerID == s.Self {
 			if x.PID > 0 && !sessionAlive(x.PID, x.StateAt) {
 				continue

@@ -423,6 +423,9 @@ func (u AgentUsage) Who() string {
 // Login is the account's email, or what else names it.
 func (u AgentUsage) Login() string { return cmp.Or(u.Email, u.Account) }
 
+// Key is the account as accountAgents counts it.
+func (u AgentUsage) Key() string { return usageKey(u.Agent, u.Account) }
+
 // Where is the organisation and plan the account belongs to.
 func (u AgentUsage) Where() string {
 	var parts []string

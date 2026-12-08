@@ -207,6 +207,7 @@
     {{with .Branch}}<code class="muted" title="{{.}}">{{.}}</code>{{end}}
     {{if multi}}<span class="muted">{{.ServerName}}</span>{{end}}
     {{if .Unknown}}<span class="warn" title="Its machine stopped reporting">?</span>{{end}}
+    {{if .Behind}}<span class="bg-note" title="No turn since the login changed on its machine: the next message moves it to the new account, and Claude may first ask in its terminal which one to use">last on {{.AccountName}}</span>{{end}}
     <a class="open" href="/s/{{.ID}}" title="The whole conversation, with earlier turns">full</a>
     {{if .TaskID}}<a href="/t/{{.TaskID}}">task</a>{{end}}
   </header>

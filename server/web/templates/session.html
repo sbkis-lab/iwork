@@ -9,6 +9,7 @@
       {{if eq $s.State "ended"}}<span class="badge">ended</span>{{else}}{{template "state" $s.State}}{{if and (eq $s.Role "project") (eq $s.Agent "claude")}}{{template "makemaster" (list $s.ProjectID $s.ID .HasMaster)}}{{end}}{{end}}
     </div>
     {{with .Info}}{{if .Line}}<p class="meta-line">{{.Line}}{{with .Version}} <span class="muted">· {{$.Info.Product}} {{.}}</span>{{end}}</p>{{end}}{{end}}
+    {{with .Accounts}}<p class="meta-line">Account {{range $i, $a := .}}{{if $i}} <span class="muted">· before that</span> {{end}}<span title="{{with .Org}}{{.}}, {{end}}on {{.ServerName}}">{{.Email}}</span> <span class="muted" title="{{.Since}}">since {{ago .Since}}</span>{{end}}</p>{{end}}
   </div>
 </div>
 <div class="tile-info wide" id="info-{{.ID}}">{{template "infoinner" .Info}}</div>

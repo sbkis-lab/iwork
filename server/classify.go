@@ -607,6 +607,7 @@ var turnSettle = 250 * time.Millisecond
 func (s *Server) sessionStateChanged(ctx context.Context, id, state string) {
 	switch state {
 	case "working":
+		_ = s.store.noteTurn(ctx, id)
 		_ = s.store.ClearAttention(ctx, id)
 		go s.promptArrived(s.streams, id)
 		if !s.store.ClassifySettings(ctx).Enabled || !s.classifier.on() {

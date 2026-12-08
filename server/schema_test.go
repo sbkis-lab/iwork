@@ -504,6 +504,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 	writeSearchLog(t, s)
 	writePendingBriefs(t, s)
 	writeAgentTypes(t, s)
+	writeAccounts(t, s)
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}
@@ -533,6 +534,24 @@ func TestWriteSchemaFixture(t *testing.T) {
 	}
 	if err := os.WriteFile(fmt.Sprintf("testdata/db/v%d-tables.txt", v), []byte(dumpTables(t, s.db, nil)), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// writeAccounts fills what schemas v29 and v30 added: two accounts, the
+// machine's login, and a session that ran under both.
+func writeAccounts(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	for _, a := range []string{"a@example.com", "b@example.com"} {
+		if err := s.PutAgentAccount(ctx, AgentUsage{Agent: "claude", Account: a, Email: a, Org: "Example", Plan: "team"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutAgentLogin(ctx, s.Self, agentLogin{Agent: "claude", Home: "/home/fixture/.claude", Account: a, Since: s.now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.noteTurn(ctx, "sess-9"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

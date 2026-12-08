@@ -334,6 +334,7 @@ func (s *Server) loadAccounts(ctx context.Context) {
 	for _, l := range ls {
 		if l.ServerID == s.store.Self {
 			limitsSeen.before[l.Agent] = l.agentLogin
+			limitsSeen.checked[l.Agent] = l.Checked
 			if l.Account != "" {
 				limitsSeen.last[l.Agent] = l.Account
 			}
@@ -376,6 +377,9 @@ func (s *Server) loggedIn(ctx context.Context, l agentLogin, u *AgentUsage) {
 		_ = s.store.PutAgentAccount(ctx, AgentUsage{Agent: l.Agent, Account: l.Account, Email: l.Email, Org: l.Org, Plan: l.Plan})
 	}
 	_ = s.store.PutAgentLogin(ctx, s.store.Self, l)
+	if changed && l.Account != "" {
+		_ = s.store.moveTurns(ctx, l)
+	}
 	// Logging out and in again is the usual way to switch, so it is the last
 	// account logged in to that counts, not the moment between.
 	if changed && last != "" && l.Account != "" && last != l.Account && fresh {

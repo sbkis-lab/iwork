@@ -702,7 +702,8 @@ func (s *Server) uiTools(w http.ResponseWriter, r *http.Request) {
 			filters = append(filters, n)
 		}
 	}
-	s.render(w, r, "tools", pageData{"Title": "Tools", "AllTools": ts, "Cards": s.toolCards(r.Context(), ts), "Others": others, "Calls": calls,
+	on, behind := s.store.accountAgents(r.Context())
+	s.render(w, r, "tools", pageData{"Title": "Tools", "AllTools": ts, "Cards": s.toolCards(r.Context(), ts), "Others": others, "Calls": calls, "OnAccount": on, "Behind": behind,
 		"Tool": q.Get("tool"), "Failed": failed, "Filters": filters, "Poll": "30s"})
 }
 
@@ -1384,8 +1385,9 @@ func (s *Server) uiSession(w http.ResponseWriter, r *http.Request) {
 			hasMaster = "1"
 		}
 	}
+	accounts, _ := s.store.SessionAccounts(ctx, id)
 	s.render(w, r, "session", pageData{
-		"Title": "Session", "Project": head.ProjectID, "S": head, "Info": h.Info(head.Transcript, true),
+		"Title": "Session", "Project": head.ProjectID, "S": head, "Accounts": accounts, "Info": h.Info(head.Transcript, true),
 		"ID": id, "Items": items, "Before": earlier, "Live": false, "HasMaster": hasMaster,
 		"Held": head.Pane == heldPane && s.heldAlive(id), "Perms": s.HeldPermissions(id),
 	})

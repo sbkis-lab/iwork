@@ -9,12 +9,14 @@
   {{if .Limits}}<div class="limit-cards">{{range .Limits}}<div class="limit-card l-{{.Level}}{{if not .LoggedIn}} away{{end}}">
     <div class="lc-head"><strong>{{.Name}}</strong>{{with .Login}}<span class="muted small lc-email">({{.}})</span>{{end}}{{if .LoggedIn}}<span class="tstate s-ok">logged in</span>{{else if .Elsewhere}}<span class="tstate s-off">logged in on {{.Elsewhere}}</span>{{else if .Account}}<span class="tstate s-off">not logged in</span>{{end}}{{if .AtLimit}}<span class="tstate s-failing">at the limit</span>{{else if eq .Status "allowed_warning"}}<span class="tstate s-retrying">near the limit</span>{{end}}{{if .OverageInUse}}<span class="tstate s-failing">using extra usage</span>{{end}}{{if not .Seen.IsZero}}<span class="muted small" title="{{.SeenAt}}">seen {{ago .SeenAt}}{{if .Stale}}, may be out of date{{end}}</span>{{end}}</div>
     {{with .Where}}<p class="small lc-who">{{.}}</p>{{end}}
+    {{with index $.OnAccount .Key}}<p class="muted small lc-who">{{plural . "running agent"}} had {{if eq . 1}}its{{else}}their{{end}} last turn on it</p>{{end}}
     {{if and .LoggedIn (not .FiveHour) (not .Week)}}<p class="muted small">No limits seen for this account yet: they come with its next run.</p>{{end}}
     {{with .FiveHour}}<div class="lc-row"><span class="lc-k">5 hours</span><span class="lc-bar"><span class="l-{{.Level}}" style="width: {{.Width}}%"></span></span><span class="lc-v">{{.Label}}</span><span class="muted small">resets {{.ResetsIn}}</span></div>{{end}}
     {{with .Week}}<div class="lc-row"><span class="lc-k">Week</span><span class="lc-bar"><span class="l-{{.Level}}" style="width: {{.Width}}%"></span></span><span class="lc-v">{{.Label}}</span><span class="muted small">resets {{.ResetsIn}}</span></div>{{end}}
     {{with .Extra}}<p class="small lc-extra">Extra usage {{.}} · <a href="https://claude.ai/settings/usage" target="_blank" rel="noopener" title="Claude does not report spend to the tools that use it">what it has cost</a></p>{{end}}
   </div>{{end}}</div>
   {{else}}<p class="quiet-line">Nothing seen yet. Claude's limits come with the next run iwork makes of it (a finished turn is read within a minute); Codex's from its newest session.</p>{{end}}
+  {{with .Behind}}<details class="small lc-behind" id="behind"><summary>{{plural (len .) "running agent"}} with no turn since the login changed</summary><p class="muted">The next message moves each to the account logged in now. Claude may first ask in its terminal which account to use.</p><ul>{{range .}}<li><a href="/s/{{.ID}}">{{.Where}}</a> <span class="muted">last on {{.AccountName}}</span></li>{{end}}</ul></details>{{end}}
 </section>
 
 <section class="panel">
