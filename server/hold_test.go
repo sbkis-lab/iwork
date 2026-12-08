@@ -303,9 +303,10 @@ func TestAHolderRunsCodexATurnAtATime(t *testing.T) {
 	t.Cleanup(func() { os.RemoveAll(sockDir) })
 	socket := filepath.Join(sockDir, "h.sock")
 	h := newHolder("holder-1", stub, socket, "codex", filepath.Join(stub, "codex"), []string{"--sandbox", "workspace-write"}, false)
-	go func() { _ = h.run("first") }()
+	go func() { _ = h.run("") }()
 	c := dialHold(t, socket)
 	c.next("hello")
+	_ = c.enc.Encode(holdIn{Type: "message", Text: "first"})
 	if th := c.next("thread"); th.Thread != "0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee" {
 		t.Fatalf("the thread: %+v", th)
 	}
