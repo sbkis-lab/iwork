@@ -17,6 +17,16 @@
     <div class="set-go"><button class="mini">Save</button></div>
   </form>
 </section>
+<section class="panel" id="reviews">
+  <div class="head"><h2>Review templates <span class="count">{{len .Reviews}}</span></h2><a class="button mini" href="/agents/reviews/new?from=default">New review template</a></div>
+  <p class="muted small">Which agents read a pull request for a code review, and what each looks at. New reviews use the one marked; a review keeps the template it was read with.</p>
+  <table class="tasks">
+  <thead><tr><th>Template</th><th>Leader</th><th>Beside it</th><th></th></tr></thead>
+  <tbody>{{range .Reviews}}<tr><td><a href="/agents/reviews/{{.Slug}}">{{.Name}}</a> <code class="muted">{{.Slug}}</code>{{with .Description}}<div class="muted small">{{.}}</div>{{end}}</td><td>{{or .LeadName .Lead}}</td>
+    <td>{{range $i, $m := .Members}}{{if $i}}, {{end}}{{$m.Label}}{{else}}<span class="muted">nobody</span>{{end}}</td>
+    <td>{{if eq .Slug $.ActiveReview}}<span class="badge working">new reviews</span> {{end}}{{if .Builtin}}{{if .Edited}}<span class="badge working">edited</span>{{else}}<span class="muted">built in</span>{{end}}{{end}}</td></tr>{{end}}</tbody>
+  </table>
+</section>
 <section class="panel" id="templates">
   <div class="head"><h2>Task templates <span class="count">{{len .Templates}}</span></h2><a class="button mini" href="/agents/templates/new">New template</a></div>
   <p class="muted small">A template is the agent a task starts as, its executor, and the companions it may consult or needs a sign-off from. New task, proposals and <code>iwork &lt;branch&gt; -r ... --template &lt;slug&gt;</code> take one.</p>

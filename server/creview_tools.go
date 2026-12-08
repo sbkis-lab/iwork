@@ -59,7 +59,7 @@ func (s *Server) mcpToolset(r *http.Request) ([]mcpTool, string) {
 	}
 	var out []mcpTool
 	for _, tool := range reviewTools {
-		if tool.only == "" || strings.Contains(tool.only, t.role) && (!strings.Contains(tool.only, "chat") || t.step == "chat") {
+		if only := strings.Fields(tool.only); len(only) == 0 || slices.Contains(only, t.role) && (!slices.Contains(only, "chat") || t.step == "chat") {
 			out = append(out, tool.mcpTool)
 		}
 	}
@@ -584,7 +584,9 @@ func (s *Server) fillFinding(ctx context.Context, t *reviewTurn, c CodeReview, f
 	return nil
 }
 
-const maxFindings = 40
+// maxFindings is each agent's own: one agent filling a shared cap would leave
+// the master no room for the foundation.
+const maxFindings = 25
 
 func reviewAddFinding(s *Server, r *http.Request, raw json.RawMessage) (string, error) {
 	var in findingArgs
@@ -595,8 +597,8 @@ func reviewAddFinding(s *Server, r *http.Request, raw json.RawMessage) (string, 
 	if err != nil {
 		return "", err
 	}
-	if len(c.Findings) >= maxFindings {
-		return "", invalidf("the review has %d findings, more than anyone will read; withdraw the weakest first", len(c.Findings))
+	if n := countFunc(c.Findings, func(f Finding) bool { return f.Source == t.role && f.State != "withdrawn" }); n >= maxFindings {
+		return "", invalidf("you have %d findings, more than anyone will read; withdraw your weakest first", n)
 	}
 	f := Finding{ReviewID: c.ID, Source: t.role}
 	if err := s.fillFinding(r.Context(), t, c, &f, in); err != nil {
@@ -625,8 +627,8 @@ func reviewUpdateFinding(s *Server, r *http.Request, raw json.RawMessage) (strin
 		return "", invalidf("%s is the operator's own", f.Ref())
 	case f.PostedAt != "":
 		return "", invalidf("%s has been sent, so it stays; use check_finding to say what became of it", f.Ref())
-	case t.role == "finder" && f.Source != "finder":
-		return "", invalidf("%s is the master's finding; leave it to them", f.Ref())
+	case t.role != "master" && f.Source != t.role:
+		return "", invalidf("%s is another agent's finding; leave it to them", f.Ref())
 	}
 	ctx := r.Context()
 	if in.Withdraw {

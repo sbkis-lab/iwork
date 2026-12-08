@@ -367,12 +367,17 @@ How one runs:
 1. iwork fetches each PR's commits into your clone (`IWORK_REPO_DIR/<repo>`)
    under `refs/iwork/review/`, and checks them out, detached, under
    `<state-dir>/code-reviews/<id>`. No branch moves and no hook runs.
-2. Two headless sessions read the change: the **review master** (Opus), which
-   judges the foundation and writes the overview, and the **bug finder**
-   (Sonnet). Then the master checks what the finder found. A change of at most
-   150 lines of code in one PR is read by the master alone.
-3. The page is ready: what the change is, whether the PRs' claims hold, the data
-   model, the flow, the behaviour, then each finding with its evidence.
+2. Headless sessions read the change, as the **review template** says (Agents
+   page). iwork's default has the **review master** (Opus), which judges the
+   foundation and writes the overview and the stories, and the **bug finder**
+   (Sonnet) beside it; a change of at most 150 lines of code in one PR is read
+   by the master alone. Then the master checks what the others found. You can
+   edit the default or make your own: the leader's task, and agents beside it,
+   each with what it looks at and the repos or paths it reads changes in. A
+   review keeps the template it started with.
+3. The page is ready: what the change is, whether the PRs' claims hold, the
+   stories (each actor's path through the code, before and after), the data
+   model, the flow, then each finding with its evidence.
 4. You tick findings, edit their comments, add your own by clicking a line
    number, talk to the master, choose a verdict for each PR and submit. Others'
    PRs get one GitHub review each, from your gh account. GitHub takes no

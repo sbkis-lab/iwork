@@ -375,6 +375,9 @@ func (s *Store) DeleteAgentType(ctx context.Context, slug string) error {
 	if s.ScopeDefaults(ctx).MasterType == slug {
 		return conflictf("'%s' is the type masters start as", t.Name)
 	}
+	if used := s.reviewTemplateUsing(ctx, slug); used != "" {
+		return conflictf("'%s' is in the review template '%s'", t.Name, used)
+	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_types WHERE slug = ?`, slug); err != nil {
 			return err

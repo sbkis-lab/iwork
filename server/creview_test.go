@@ -23,8 +23,8 @@ const stubReviewer = `#!/bin/sh
 cat > "$STUB_DIR/prompt.$$"
 case "$(head -c 400 "$STUB_DIR/prompt.$$")" in
   *"You lead this review"*|*"only agent on this review"*) turn=master ;;
-  *"judges its foundation"*) turn=finder ;;
-  *"bug finder is done"*) turn=check ;;
+  *"judges its foundation"*) turn=$(sed -n 's/.*You are \([a-z0-9-]*\) on this review.*/\1/p' "$STUB_DIR/prompt.$$" | head -1) ;;
+  *"other agents are done"*) turn=check ;;
   *"not complete yet"*) turn=gaps ;;
   *"operator writes"*) turn=chat ;;
   *"authors pushed"*|*"pull request joined"*) turn=update ;;

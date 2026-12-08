@@ -16,11 +16,13 @@ import (
 
 // CodeReview is a review the operator does with iwork (migration 0022).
 type CodeReview struct {
-	ID          int64
-	Title       string
-	State       string
-	Note        string
-	Overview    ReviewOverview
+	ID       int64
+	Title    string
+	State    string
+	Note     string
+	Overview ReviewOverview
+	// Template is the one it was read with; empty before its first read.
+	Template    ReviewTemplate
 	StartedBy   string
 	ServerID    string
 	CreatedAt   string
@@ -333,10 +335,6 @@ func (r ReviewRun) Ran() string {
 	return strings.Join(parts, " · ")
 }
 
-func (r ReviewRun) Who() string {
-	return map[string]string{"master": "Master", "finder": "Bug finder"}[r.Role]
-}
-
 // Reviewer is one of a review's agents and what it ran on, newest last: a
 // session is kept to the end, so there is more than one only when it was lost.
 type Reviewer struct {
@@ -347,16 +345,26 @@ type Reviewer struct {
 
 func (r Reviewer) Now() string { return r.Ran[len(r.Ran)-1] }
 
-// Reviewers are the agents that read this review, whatever the settings say now.
+// Reviewers are the agents that read this review, whatever the templates say
+// now: the master first, the others in the order they started.
 func (c CodeReview) Reviewers() []Reviewer {
+	roles := []string{"master"}
+	for _, m := range c.Template.Members {
+		roles = append(roles, m.Key)
+	}
+	for _, r := range c.Runs {
+		if !slices.Contains(roles, r.Role) {
+			roles = append(roles, r.Role)
+		}
+	}
 	var out []Reviewer
-	for _, role := range []string{"master", "finder"} {
+	for _, role := range roles {
 		v := Reviewer{Role: role}
 		for _, r := range c.Runs {
 			if r.Role != role {
 				continue
 			}
-			v.Who, v.Cost = r.Who(), v.Cost+r.Cost
+			v.Who, v.Cost = roleName(role), v.Cost+r.Cost
 			if ran := r.Ran(); len(v.Ran) == 0 || v.Now() != ran {
 				v.Ran = append(v.Ran, ran)
 			}
@@ -468,14 +476,17 @@ func (c CodeReview) StateLabel() string {
 		"ready": "ready for you", "failed": "stopped", "submitted": "submitted", "closed": "closed"}[c.State]
 }
 
-const codeReviewCols = `id, title, state, note, overview, started_by, server_id, created_at, updated_at, coalesce(ready_at, ''), coalesce(submitted_at, '')`
+const codeReviewCols = `id, title, state, note, overview, template, started_by, server_id, created_at, updated_at, coalesce(ready_at, ''), coalesce(submitted_at, '')`
 
 func scanCodeReview(row interface{ Scan(...any) error }) (CodeReview, error) {
 	var c CodeReview
-	var overview string
-	err := row.Scan(&c.ID, &c.Title, &c.State, &c.Note, &overview, &c.StartedBy, &c.ServerID, &c.CreatedAt, &c.UpdatedAt, &c.ReadyAt, &c.SubmittedAt)
+	var overview, tmpl string
+	err := row.Scan(&c.ID, &c.Title, &c.State, &c.Note, &overview, &tmpl, &c.StartedBy, &c.ServerID, &c.CreatedAt, &c.UpdatedAt, &c.ReadyAt, &c.SubmittedAt)
 	if err == nil {
 		_ = json.Unmarshal([]byte(overview), &c.Overview)
+		if tmpl != "" {
+			_ = json.Unmarshal([]byte(tmpl), &c.Template)
+		}
 	}
 	return c, err
 }
@@ -1184,10 +1195,9 @@ func verdictsFor(own bool) []string {
 }
 
 type CodeReviewSettings struct {
-	Auto           bool
-	AutoSince      string
-	Master, Finder string
-	Cap            int
+	Auto      bool
+	AutoSince string
+	Cap       int
 }
 
 func (s *Store) CodeReviewSettings(ctx context.Context) CodeReviewSettings {
@@ -1199,7 +1209,7 @@ func (s *Store) CodeReviewSettings(ctx context.Context) CodeReviewSettings {
 		d, _ := settingDef(key)
 		return d.Default
 	}
-	set := CodeReviewSettings{Auto: get(settingCodeReviewAuto) == "on", Master: get(settingCodeReviewMaster), Finder: get(settingCodeReviewFinder)}
+	set := CodeReviewSettings{Auto: get(settingCodeReviewAuto) == "on"}
 	set.Cap, _ = strconv.Atoi(get(settingCodeReviewCap))
 	if set.Auto {
 		_ = s.db.QueryRowContext(ctx, `SELECT updated_at FROM settings WHERE key = ?`, settingCodeReviewAuto).Scan(&set.AutoSince)

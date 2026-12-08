@@ -1099,6 +1099,12 @@ b.t-good { color: var(--work); } b.t-warn { color: var(--wait); } b.t-bad { colo
 .cr-er path { fill: none; stroke: var(--muted); } .cr-er path.l-overlap { stroke: var(--wait); stroke-dasharray: 5 4; stroke-width: 1.5; }
 .cr-legend { font-size: 12.5px; color: var(--muted); }
 .k-new { background: var(--work); } .k-chg { background: var(--wait); } .k-del { background: var(--danger); } .k-old { background: var(--muted); }
+.rmembers td { vertical-align: top; }
+.row-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+.rm-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; padding: 6px 0; }
+.rm-grid label { display: grid; gap: 3px; font-size: 12.5px; color: var(--muted); min-width: 0; }
+.rm-grid .rm-wide { grid-column: 1 / -1; }
+@media (max-width: 760px) { .rm-grid { grid-template-columns: minmax(0, 1fr); } }
 .cr-er rect.hl { stroke: var(--accent); stroke-width: 3; }
 .cr-actor > h3 { margin: 16px 0 6px; font-size: 13px; color: var(--muted); }
 .cr-story { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin: 0 0 8px; }

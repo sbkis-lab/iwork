@@ -25,6 +25,9 @@ func (s *Server) agentsUIRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /agents/templates/{slug}", s.uiTaskTemplate)
 	m.HandleFunc("POST /agents/templates/{slug}", s.uiSaveTaskTemplate)
 	m.HandleFunc("POST /agents/templates/{slug}/{action}", s.uiTaskTemplateAction)
+	m.HandleFunc("GET /agents/reviews/{slug}", s.uiReviewTemplate)
+	m.HandleFunc("POST /agents/reviews/{slug}", s.uiSaveReviewTemplate)
+	m.HandleFunc("POST /agents/reviews/{slug}/{action}", s.uiReviewTemplateAction)
 	m.HandleFunc("POST /p/{ref}/template", s.uiSetProjectTemplate)
 	m.HandleFunc("POST /p/{ref}/master", s.uiStartMaster)
 }
@@ -84,7 +87,8 @@ func (s *Server) uiAgents(w http.ResponseWriter, r *http.Request) {
 		tmrows = append(tmrows, templateRow{t, templateEdited(t)})
 	}
 	d := s.store.ScopeDefaults(ctx)
-	s.render(w, r, "agents", pageData{"Title": "Agents", "Types": trows, "Templates": tmrows, "Defaults": d,
+	reviews, _ := s.store.ReviewTemplates(ctx)
+	s.render(w, r, "agents", pageData{"Title": "Agents", "Types": trows, "Templates": tmrows, "Defaults": d, "Reviews": reviews, "ActiveReview": s.store.ActiveReviewTemplate(ctx).Slug,
 		"MasterOpts": typeOpts(types, d.MasterType), "InProjectOpts": templateOpts(templates, d.InProject, ""),
 		"OutsideOpts": templateOpts(templates, d.Standalone, ""), "Live": false})
 }

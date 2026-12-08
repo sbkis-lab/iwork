@@ -561,7 +561,7 @@ func (s *Server) reviewChat(ctx context.Context, c CodeReview) chatView {
 			continue
 		}
 		seen[r.Role] = true
-		st := chatStep{Who: r.Who(), Ran: r.Ran(), State: r.State, Doing: cmp.Or(doing[r.Role], "thinking")}
+		st := chatStep{Who: roleName(r.Role), Ran: r.Ran(), State: r.State, Doing: cmp.Or(doing[r.Role], "thinking")}
 		if r.State == "done" {
 			st.Doing = "done"
 		} else if r.State != "running" {

@@ -35,16 +35,17 @@ type SettingDef struct {
 }
 
 const (
-	settingPRWindow         = "pr_window_days"
-	settingPRStaleReview    = "pr_stale_review_days"
-	settingBotLogins        = "bot_logins"
-	settingClassifyTurns    = "classify_turns"
-	settingClassifyModel    = "classify_model"
-	settingReviewWatch      = "pr_review_watch"
-	settingReviewType       = "pr_review_type"
-	settingReviewIgnore     = "pr_review_ignore"
-	settingCleanupPRDays    = "cleanup_pr_days"
-	settingCodeReviewAuto   = "code_review_auto"
+	settingPRWindow       = "pr_window_days"
+	settingPRStaleReview  = "pr_stale_review_days"
+	settingBotLogins      = "bot_logins"
+	settingClassifyTurns  = "classify_turns"
+	settingClassifyModel  = "classify_model"
+	settingReviewWatch    = "pr_review_watch"
+	settingReviewType     = "pr_review_type"
+	settingReviewIgnore   = "pr_review_ignore"
+	settingCleanupPRDays  = "cleanup_pr_days"
+	settingCodeReviewAuto = "code_review_auto"
+	// Left from before review templates: the built-in one starts from them.
 	settingCodeReviewMaster = "code_review_master"
 	settingCodeReviewFinder = "code_review_finder"
 	settingCodeReviewCap    = "code_review_cap"
@@ -96,10 +97,6 @@ var settingDefs = []SettingDef{
 		Help: "Logins whose comments are status reports, not review. github-actions is left out on purpose: its schema-diff comment flags breaking changes."},
 	{Group: "Code reviews", Key: settingCodeReviewAuto, Label: "Start a review when you are asked for one", Kind: "bool", Default: "off",
 		Help: "It is ready when you open it, with the other PRs of the same feature. Nothing is ever posted by itself."},
-	{Group: "Code reviews", Key: settingCodeReviewMaster, Label: "Agent type that leads", Kind: "text", Default: reviewMasterSlug,
-		Help: "Reads the change, writes the overview, and is the one you talk to."},
-	{Group: "Code reviews", Key: settingCodeReviewFinder, Label: "Agent type that hunts bugs", Kind: "text", Default: reviewFinderSlug,
-		Help: "Runs beside the leader, except on a small change in one repository."},
 	{Group: "Code reviews", Key: settingCodeReviewCap, Label: "Stop an agent's turn after", Unit: "dollars", Default: "10", Min: 0, Max: 500, ZeroMeans: "no limit",
 		Help: "At API list prices: a brake for a run gone wrong. A review usually costs a few dollars."},
 	{Group: "Clean up", Key: settingCleanupPRDays, Label: "Offer a task whose PRs are all closed after", Unit: "days", Default: "3", Min: 1, Max: 365,
