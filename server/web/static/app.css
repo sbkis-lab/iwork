@@ -1099,6 +1099,10 @@ b.t-good { color: var(--work); } b.t-warn { color: var(--wait); } b.t-bad { colo
 .cr-er path { fill: none; stroke: var(--muted); } .cr-er path.l-overlap { stroke: var(--wait); stroke-dasharray: 5 4; stroke-width: 1.5; }
 .cr-legend { font-size: 12.5px; color: var(--muted); }
 .k-new { background: var(--work); } .k-chg { background: var(--wait); } .k-del { background: var(--danger); } .k-old { background: var(--muted); }
+.consult { border-bottom: 1px solid var(--line); padding: 8px 0; }
+.consult summary { cursor: pointer; }
+.consult-q { margin: 4px 0 0 0; white-space: pre-wrap; color: var(--text); }
+.consult-body { padding: 6px 0 4px 14px; }
 .rmembers td { vertical-align: top; }
 .row-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
 .rm-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; padding: 6px 0; }

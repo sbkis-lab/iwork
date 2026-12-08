@@ -207,6 +207,7 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork ask "<question>" [--recommend "<what you suggest>"] [-p <project>]
        iwork answered <q-id> [--note "<how>"] [-p <project>]
        iwork waiting "<what>" [--pr <repo#N>] [-p <project>]
+       iwork consult <companion> "<question>" [--diff] [--doc <path>]
        iwork whoami
        iwork guide
        iwork propose task --branch <branch> -r <repo|@group> ... [-p <project>]
@@ -9944,6 +9945,9 @@ Reading — safe to run at any time:
   iwork waiting "<what>" [--pr <repo#N>]
                                  you are blocked on something other than the
                                  operator (CI, a review, a deploy)
+  iwork consult <companion> "<question>" [--diff] [--doc <path>]
+                                 ask one of the task's companions (iwork context
+                                 lists them) and wait for its answer
   iwork project cat <path>       LOG.md, TODO.md, history.tsv or agents.tsv as
                                  views, or any document
   iwork project list             every project
@@ -10256,6 +10260,83 @@ usage: iwork ask "<question>" [--recommend "<what you suggest>"] [-p <project>]
   with its id (q12) until it is closed: when the operator answers it in your
   session, run 'iwork answered q12'. 'iwork context' lists your open questions.
 EOF
+}
+
+consult_usage() {
+  cat <<'EOF'
+usage: iwork consult <companion> "<question>" [--diff] [--doc <path>]...
+       iwork consult show <cN>
+
+  Asks one of this task's companions (iwork context lists them, by slug) and
+  prints its answer. It reads the task's worktrees and changes nothing; it
+  remembers your earlier consults with it in this task. --diff attaches the
+  task's change against main so far, uncommitted work included; --doc attaches
+  an iwork document by path. It can take a few minutes; if you stop waiting,
+  'iwork consult show <cN>' prints the answer once it is there. The answer is
+  advice.
+EOF
+}
+
+cmd_consult() {
+  local agent=""
+  local question=""
+  local diff=""
+  local docs=()
+
+  if [[ "${1:-}" == "show" ]]; then
+    [[ $# -eq 2 ]] || die "usage: iwork consult show <cN>"
+    require_config
+    consult_wait "$2"
+    return $?
+  fi
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --) shift; question="${question:+$question }$*"; break ;;
+      --diff) diff=1; shift ;;
+      --doc)
+        [[ $# -ge 2 ]] || die "--doc needs a document path"
+        docs+=("doc=$2")
+        shift 2
+        ;;
+      -h|--help) consult_usage; return 0 ;;
+      -*) die "unknown option '$1' (run 'iwork consult -h')" ;;
+      *)
+        if [[ -z "$agent" ]]; then
+          agent="$1"
+        else
+          question="${question:+$question }$1"
+        fi
+        shift
+        ;;
+    esac
+  done
+  [[ -n "$agent" && -n "$question" ]] || die "usage: iwork consult <companion> \"<question>\" [--diff] [--doc <path>]"
+
+  resolve_scope ""
+  [[ -n "$RESOLVED_TASK_ID" ]] || die "iwork consult is for a task's agent: run it in the task's folder"
+  scope_args
+  server_supports consult || die_server_predates "consult"
+  SERVER_TIMEOUT=60 server_post /api/consult ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "agent=$agent" "question=$question" \
+    ${diff:+"diff=1"} ${docs[@]+"${docs[@]}"} || die_server "the consult did not start"
+  local ref="$SERVER_BODY"
+  echo "Consult $ref started; waiting for the answer ('iwork consult show $ref' prints it later)." >&2
+  consult_wait "$ref"
+}
+
+# consult_wait polls until the consult has an answer; the companion's own
+# timeout bounds it.
+consult_wait() {
+  local ref="$1"
+  while :; do
+    server_request GET "/api/consults/$(urlencode "$ref")" || {
+      [[ "$SERVER_STATUS" == "202" ]] || die_server "consult $ref"
+    }
+    if [[ "$SERVER_STATUS" != "202" ]]; then
+      printf '%s\n' "$SERVER_BODY"
+      return 0
+    fi
+    sleep 3
+  done
 }
 
 cmd_answered() {
@@ -11584,6 +11665,7 @@ if [[ "${2:-}" != "-r" ]]; then
     session) shift; cmd_session "$@"; exit 0 ;;
     ask) shift; cmd_ask "$@"; exit $? ;;
     answered) shift; cmd_answered "$@"; exit $? ;;
+    consult) shift; cmd_consult "$@"; exit $? ;;
     waiting) shift; cmd_waiting "$@"; exit $? ;;
     gate) shift; cmd_gate "$@"; exit 0 ;;
     propose) shift; cmd_propose "$@"; exit $? ;;

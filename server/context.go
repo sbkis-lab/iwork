@@ -105,6 +105,7 @@ func (s *Store) TaskContext(ctx context.Context, taskID string, logLines int) (s
 		fmt.Fprintf(&b, "\nYour role (%s):\n", role.Name)
 		b.WriteString(indent(role.Instructions))
 	}
+	writeCompanions(&b, s.Companions(ctx, t))
 
 	sc := Scope{ProjectID: t.ProjectID, TaskID: t.ID}
 	b.WriteString("\nBrief:\n")

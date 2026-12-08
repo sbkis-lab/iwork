@@ -6600,6 +6600,15 @@ test_hooks_register_the_session_and_point_out_stray_files() {
   assert_no_grep_str "an ended session is not live" "sess-1" "$(iw_in "$SB_TASKS/feat-one" project agents 2>&1)"
 }
 
+test_consult_asks_only_a_companion() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local d="$SB_TASKS/feat-one"
+  assert_contains "a consult names a companion and a question" "usage: iwork consult" "$(iw_in "$d" consult sparring-partner 2>&1)"
+  assert_contains "a task whose template has none has nobody to ask" "has no companions to consult" \
+    "$(iw_in "$d" consult sparring-partner "Which helper?" 2>&1)"
+}
+
 test_ask_and_waiting_say_what_a_turn_ended_on() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1

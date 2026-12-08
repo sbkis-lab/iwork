@@ -15,7 +15,12 @@ an id or a project name from you.
 A task starts from a **template**: the agent type it runs as (its executor) and
 the companions it may consult or needs a sign-off from. `iwork context` names
 the template and your role, and gives your role's instructions when it has any;
-follow them as you would the brief. A project has one master, started with
+follow them as you would the brief. When it lists companions, ask one with
+`iwork consult <slug> "<question>"` (`--diff` adds your change so far, `--doc
+<path>` an iwork document): it reads your worktrees, cannot change them, and
+answers in a few minutes. Consult before you commit to an approach you are
+unsure of or a change that is hard to undo; the answer is advice, the decision
+is yours. A project has one master, started with
 `iwork master`; another session in its workspace is a plain project session,
 and `iwork context` and `iwork project agents` name the master.
 

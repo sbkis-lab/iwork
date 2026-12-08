@@ -95,6 +95,7 @@ type Server struct {
 func NewServer(store *Store, cfg ServeConfig) *Server {
 	s := &Server{store: store, config: cfg, mux: http.NewServeMux(), tmux: execTmux(cmp.Or(cfg.Tmux, "tmux")), switchSeen: map[string]switchLast{}}
 	s.held = heldAgents{pending: map[string][]holdPermission{}, watched: map[string]bool{}}
+	store.failStaleConsults(context.Background())
 	store.heldAlive = s.heldAlive
 	if cfg.UploadDir != "" {
 		setSeenDir(filepath.Join(cfg.UploadDir, "seen"))
@@ -274,6 +275,8 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/sessions/tail", s.getSessionTail)
 	m.HandleFunc("POST /api/sessions", s.startSession)
 	m.HandleFunc("POST /api/sessions/attention", s.sessionAttention)
+	m.HandleFunc("POST /api/consult", s.apiConsult)
+	m.HandleFunc("GET /api/consults/{id}", s.apiConsultShow)
 	m.HandleFunc("POST /api/questions/{id}/answered", s.answerQuestion)
 	m.HandleFunc("POST /api/sessions/{id}/{action}", s.sessionAction)
 

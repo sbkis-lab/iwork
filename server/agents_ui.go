@@ -25,6 +25,7 @@ func (s *Server) agentsUIRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /agents/templates/{slug}", s.uiTaskTemplate)
 	m.HandleFunc("POST /agents/templates/{slug}", s.uiSaveTaskTemplate)
 	m.HandleFunc("POST /agents/templates/{slug}/{action}", s.uiTaskTemplateAction)
+	m.HandleFunc("GET /agents/consults", s.uiConsults)
 	m.HandleFunc("GET /agents/reviews/{slug}", s.uiReviewTemplate)
 	m.HandleFunc("POST /agents/reviews/{slug}", s.uiSaveReviewTemplate)
 	m.HandleFunc("POST /agents/reviews/{slug}/{action}", s.uiReviewTemplateAction)
