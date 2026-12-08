@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,8 +45,10 @@ type ServeConfig struct {
 	LookDir string
 	// HeldDir holds the sockets of the agents iwork runs without a terminal;
 	// RunHolder stands in for starting a holder process, for tests.
-	HeldDir      string
-	RunHolder    func(args, env []string)
+	HeldDir   string
+	RunHolder func(args, env []string)
+	// UploadDir keeps the files the operator attaches to messages.
+	UploadDir    string
 	ReviewRemote func(repo string) string
 	ReviewRetry  time.Duration
 }
@@ -93,6 +96,9 @@ func NewServer(store *Store, cfg ServeConfig) *Server {
 	s := &Server{store: store, config: cfg, mux: http.NewServeMux(), tmux: execTmux(cmp.Or(cfg.Tmux, "tmux")), switchSeen: map[string]switchLast{}}
 	s.held = heldAgents{pending: map[string][]holdPermission{}, watched: map[string]bool{}}
 	store.heldAlive = s.heldAlive
+	if cfg.UploadDir != "" {
+		setSeenDir(filepath.Join(cfg.UploadDir, "seen"))
+	}
 	store.repoDir = cfg.Assistant.RepoDir
 	_ = store.RegisterTool(context.Background(), tmuxTool())
 	s.streams, s.EndStreams = context.WithCancel(context.Background())

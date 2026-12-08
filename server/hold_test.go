@@ -2,9 +2,14 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"mime/multipart"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -332,6 +337,18 @@ func TestAHolderRunsCodexATurnAtATime(t *testing.T) {
 		!strings.HasSuffix(args[2], "resume 0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee -") {
 		t.Errorf("a new conversation, then the same one: %q", args)
 	}
+	// An image goes as one --image each, after the thread, and a message of
+	// files alone still says something.
+	shot := filepath.Join(stub, "s.png")
+	_ = os.WriteFile(shot, []byte("\x89PNG\r\n\x1a\nimage"), 0o600)
+	_ = c.enc.Encode(holdIn{Type: "message", Files: []string{shot}})
+	c.next("idle")
+	if a := read("codex-args"); !strings.Contains(a, "resume 0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee --image="+shot+" -") {
+		t.Errorf("the image: %s", a)
+	}
+	if m := read("codex-messages"); !strings.Contains(m, "See the attached files.") {
+		t.Errorf("files alone: %s", m)
+	}
 	// An interrupt stops the turn and drops what waited behind it.
 	_ = c.enc.Encode(holdIn{Type: "message", Text: "slow again"})
 	c.next("working")
@@ -509,5 +526,97 @@ func TestOldLogsOfHoldersThatAreGoneAreRemoved(t *testing.T) {
 	}
 	if !exists(other) {
 		t.Error("a file that is not a session's log was removed")
+	}
+}
+
+// A screenshot from the panel reaches an agent iwork runs as an image, and one
+// in a terminal by its path; the conversation shows it in place.
+func TestScreenshotsGoToAgentsFromThePanel(t *testing.T) {
+	r := newAnswerRig(t)
+	stub := t.TempDir()
+	t.Setenv("STUB_DIR", stub)
+	writeFiles(t, stub, map[string]string{"claude": fakeHeldClaude})
+	if err := os.Chmod(filepath.Join(stub, "claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.MkdirTemp("/tmp", "ih")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(held) })
+	uploads := filepath.Join(t.TempDir(), "uploads")
+	r.s.config.HeldDir, r.s.config.Assistant.Claude, r.s.config.TasksDir, r.s.config.UploadDir = held, filepath.Join(stub, "claude"), filepath.Dir(stub), uploads
+	r.s.config.RunHolder = func(args, env []string) {
+		h, prompt, _ := holdFromArgs(args[1:])
+		go func() { _ = h.run(prompt) }()
+	}
+	_, body := r.c.do("POST", "/api/held", url.Values{"dir": {stub}}, nil)
+	id := strings.TrimSpace(body)
+	t.Cleanup(func() { _ = r.s.holdCall(context.Background(), id, holdIn{Type: "stop"}) })
+	r.agent("shot-task", id, heldPane, "idle")
+
+	png := []byte("\x89PNG\r\n\x1a\nnot really")
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("file", "../../Screen Shot.png")
+	_, _ = fw.Write(png)
+	_ = mw.Close()
+	req, _ := http.NewRequest("POST", r.c.base+"/s/"+id+"/upload", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var up struct {
+		Path, URL string
+		Image     bool
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&up)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !up.Image || !within(uploads, up.Path) || !strings.HasSuffix(up.Path, "-Screen-Shot.png") {
+		t.Fatalf("upload: %d %+v", resp.StatusCode, up)
+	}
+	if code, _ := r.c.do("GET", up.URL, nil, nil); code != 200 {
+		t.Errorf("the panel shows it: %d", code)
+	}
+
+	if rr := hxDo(t, r.c, "POST", "/s/"+id+"/message", url.Values{"text": {"look at this"}, "file": {up.Path}}, hx); rr.code >= 300 {
+		t.Fatalf("message: %d %s", rr.code, rr.body)
+	}
+	read := func(name string) string { b, _ := os.ReadFile(filepath.Join(stub, name)); return string(b) }
+	for i := 0; i < 200 && !strings.Contains(read("messages"), "look at this"); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if m := read("messages"); !strings.Contains(m, `"type":"image"`) || !strings.Contains(m, `"media_type":"image/png"`) || !strings.Contains(m, base64.StdEncoding.EncodeToString(png)) {
+		t.Errorf("Claude gets it as an image: %s", m)
+	}
+	for _, other := range []string{"/etc/passwd", filepath.Join(uploads, "other-session", "a.png"), filepath.Join(uploads, "seen", "x.png")} {
+		_ = os.MkdirAll(filepath.Dir(other), 0o700)
+		if !strings.HasPrefix(other, "/etc") {
+			_ = os.WriteFile(other, png, 0o600)
+		}
+		if rr := hxDo(t, r.c, "POST", "/s/"+id+"/message", url.Values{"text": {"x"}, "file": {other}}, hx); rr.code < 400 {
+			t.Errorf("only a file kept for this session goes with its message: %s", other)
+		}
+	}
+	fake := filepath.Join(uploads, id, "fake.png")
+	_ = os.WriteFile(fake, []byte("<html>not an image</html>"), 0o600)
+	if body, err := content("", []string{fake}); err != nil || !strings.Contains(fmt.Sprint(body), "Attached: "+fake) {
+		t.Errorf("a .png that is no image goes by its path: %v %v", body, err)
+	}
+	if got := (OutMessage{Text: "see", Files: []string{up.Path}}).typed(); got != "see\nAttached: "+up.Path {
+		t.Errorf("in a terminal, by its path: %q", got)
+	}
+
+	// In the transcript: written once, shown by its URL.
+	setSeenDir(filepath.Join(uploads, "seen"))
+	t.Cleanup(func() { setSeenDir("") })
+	line := `{"type":"user","timestamp":"2026-12-08T10:00:00Z","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + base64.StdEncoding.EncodeToString(png) + `"}},{"type":"text","text":"this one"}]}}`
+	items := parseTranscriptLine([]byte(line))
+	if len(items) != 2 || items[0].Kind != "image" || !strings.HasPrefix(items[0].Text, "/seen/") || items[1].Text != "this one" {
+		t.Fatalf("items: %+v", items)
+	}
+	if code, img := r.c.do("GET", items[0].Text, nil, nil); code != 200 || img != string(png) {
+		t.Errorf("served: %d", code)
 	}
 }

@@ -46,6 +46,25 @@ type OutMessage struct {
 	Error       string  `json:"error,omitempty"`
 	CreatedAt   string  `json:"created_at"`
 	DeliveredAt string  `json:"delivered_at,omitempty"`
+	// Files are attached to it: paths in the server's uploads folder.
+	Files []string `json:"files,omitempty"`
+}
+
+// typed is the message as text for an agent that cannot take a file with it:
+// each file by its path, which the agent can read.
+func (m OutMessage) typed() string {
+	if len(m.Files) == 0 {
+		return m.Text
+	}
+	var b strings.Builder
+	b.WriteString(cmp.Or(strings.TrimSpace(m.Text), "See the attached files."))
+	for _, f := range m.Files {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString("Attached: " + f)
+	}
+	return b.String()
 }
 
 // First is the message's first line, for a list.
@@ -63,13 +82,14 @@ type MessageFilter struct {
 	DeliveredSince string
 }
 
-const messageCols = "m.id, m.session_id, m.text, m.question_ids, m.state, m.error, m.created_at, coalesce(m.delivered_at, '')"
+const messageCols = "m.id, m.session_id, m.text, m.question_ids, m.state, m.error, m.created_at, coalesce(m.delivered_at, ''), m.files"
 
 func scanMessage(rows interface{ Scan(...any) error }) (OutMessage, error) {
 	var m OutMessage
-	var ids string
-	err := rows.Scan(&m.ID, &m.SessionID, &m.Text, &ids, &m.State, &m.Error, &m.CreatedAt, &m.DeliveredAt)
+	var ids, files string
+	err := rows.Scan(&m.ID, &m.SessionID, &m.Text, &ids, &m.State, &m.Error, &m.CreatedAt, &m.DeliveredAt, &files)
 	_ = json.Unmarshal([]byte(ids), &m.QuestionIDs)
+	_ = json.Unmarshal([]byte(files), &m.Files)
 	return m, err
 }
 
@@ -131,14 +151,21 @@ func (s *Store) message(ctx context.Context, id int64) (OutMessage, error) {
 
 // AddMessage records a message to a session, waiting to be typed into it.
 func (s *Store) AddMessage(ctx context.Context, sessionID, text string, questionIDs []int64) (OutMessage, error) {
+	return s.addMessage(ctx, sessionID, text, questionIDs, nil)
+}
+
+func (s *Store) addMessage(ctx context.Context, sessionID, text string, questionIDs []int64, files []string) (OutMessage, error) {
+	if files == nil {
+		files = []string{}
+	}
 	projectID, taskID, err := s.sessionScope(ctx, sessionID)
 	if err != nil {
 		return OutMessage{}, err
 	}
 	var id int64
 	err = s.tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `INSERT INTO session_messages(session_id, text, question_ids, created_at) VALUES(?,?,?,?)`,
-			sessionID, text, marshalJSON(questionIDs), s.at())
+		res, err := tx.ExecContext(ctx, `INSERT INTO session_messages(session_id, text, question_ids, created_at, files) VALUES(?,?,?,?,?)`,
+			sessionID, text, marshalJSON(questionIDs), s.at(), marshalJSON(files))
 		if err != nil {
 			return err
 		}
@@ -404,7 +431,7 @@ func (s *Server) typeMessage(ctx context.Context, t deliveryTarget, m OutMessage
 		if check && !s.heldAlive(t.ID) {
 			return notRunning(t)
 		}
-		return s.holdCall(ctx, t.ID, holdIn{Type: "message", Text: m.Text})
+		return s.holdCall(ctx, t.ID, holdIn{Type: "message", Text: m.Text, Files: m.Files})
 	}
 	start := time.Now()
 	var err error
@@ -412,6 +439,7 @@ func (s *Server) typeMessage(ctx context.Context, t deliveryTarget, m OutMessage
 		err = s.checkPane(ctx, t)
 	}
 	if err == nil {
+		m.Text = m.typed()
 		err = s.paste(ctx, t.Pane, m)
 	}
 	run := ToolRun{Tool: "tmux", Op: "deliver answer " + targetName(t), Started: start}
@@ -515,7 +543,7 @@ const maxMessageText = 20000
 // answer it goes at once even while the agent works, unless after: the agent
 // CLIs take typed input mid-turn and read it at their next step, which is what
 // steering needs. A *refusal is a request turned down with nothing recorded.
-func (s *Server) sendMessage(ctx context.Context, sessionID, text string, after bool) (OutMessage, error) {
+func (s *Server) sendMessage(ctx context.Context, sessionID, text string, after bool, files ...string) (OutMessage, error) {
 	s.answerMu.Lock()
 	defer s.answerMu.Unlock()
 	ts, err := s.store.deliveryTargets(ctx, sessionID)
@@ -535,7 +563,7 @@ func (s *Server) sendMessage(ctx context.Context, sessionID, text string, after 
 	if err := s.checkPane(ctx, t); err != nil {
 		return OutMessage{}, err
 	}
-	m, err := s.store.AddMessage(ctx, sessionID, text, nil)
+	m, err := s.store.addMessage(ctx, sessionID, text, nil, files)
 	if err != nil {
 		return m, err
 	}
@@ -559,15 +587,20 @@ func (s *Server) uiSessionMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	text := cleanAnswer(r.FormValue("text"))
+	files, err := s.attached(r.PathValue("id"), r.Form["file"])
+	if err != nil {
+		refuse(w, r, http.StatusBadRequest, err.Error(), "/")
+		return
+	}
 	switch {
-	case text == "":
+	case text == "" && len(files) == 0:
 		refuse(w, r, http.StatusBadRequest, "Type a message first.", "/")
 		return
 	case len([]rune(text)) > maxMessageText:
 		refuse(w, r, http.StatusBadRequest, fmt.Sprintf("A message is at most %d characters.", maxMessageText), "/")
 		return
 	}
-	m, err := s.sendMessage(r.Context(), r.PathValue("id"), text, r.FormValue("after") != "")
+	m, err := s.sendMessage(r.Context(), r.PathValue("id"), text, r.FormValue("after") != "", files...)
 	var ref *refusal
 	switch {
 	case errors.As(err, &ref):

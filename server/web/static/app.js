@@ -1907,7 +1907,7 @@
     var t = e.target;
     if (!t.closest || !t.closest("form.msgbox") || t.tagName !== "TEXTAREA" || e.key !== "Enter" || e.shiftKey || e.isComposing) return;
     e.preventDefault();
-    if (t.value.trim() && t.form.requestSubmit) t.form.requestSubmit();
+    if ((t.value.trim() || t.form.querySelector('input[name="file"]')) && t.form.requestSubmit) t.form.requestSubmit();
   });
   document.addEventListener("input", function (e) {
     var t = e.target;
@@ -1921,5 +1921,83 @@
     var t = f.querySelector("textarea");
     t.value = "";
     t.style.height = "";
+    var files = f.querySelector(".msg-files");
+    if (files) files.innerHTML = "";
+  });
+
+  // Files: chosen, pasted or dropped. Each is kept by the server at once and
+  // goes with the message as its path.
+  function attach(form, list) {
+    var box = form.querySelector(".msg-files");
+    var action = form.getAttribute("action").replace(/\/message$/, "/upload");
+    Array.prototype.forEach.call(list, function (file) {
+      var chip = document.createElement("span");
+      chip.className = "msg-file busy";
+      chip.textContent = file.name || "pasted image";
+      box.appendChild(chip);
+      var data = new FormData();
+      data.append("file", file, file.name || "pasted.png");
+      fetch(action, { method: "POST", body: data, credentials: "same-origin" }).then(function (r) {
+        if (!r.ok) return r.text().then(function (t) { throw new Error(t || r.statusText); });
+        return r.json();
+      }).then(function (j) {
+        chip.className = "msg-file";
+        chip.textContent = "";
+        if (j.image) {
+          var img = document.createElement("img");
+          img.src = j.url;
+          img.alt = j.name;
+          chip.appendChild(img);
+        } else {
+          chip.appendChild(document.createTextNode(j.name));
+        }
+        var input = document.createElement("input");
+        input.type = "hidden";
+        input.name = "file";
+        input.value = j.path;
+        var x = document.createElement("button");
+        x.type = "button";
+        x.className = "msg-file-x";
+        x.title = "Remove";
+        x.textContent = "×";
+        x.addEventListener("click", function () { chip.remove(); });
+        chip.append(input, x);
+      }).catch(function (err) {
+        chip.className = "msg-file failed";
+        chip.textContent = (file.name || "image") + ": " + err.message;
+        setTimeout(function () { chip.remove(); }, 6000);
+      });
+    });
+  }
+  document.addEventListener("change", function (e) {
+    var t = e.target;
+    if (!t.matches || !t.matches("form.msgbox input.msg-pick")) return;
+    attach(t.form, t.files);
+    t.value = "";
+  });
+  document.addEventListener("paste", function (e) {
+    var f = e.target.closest && e.target.closest("form.msgbox");
+    var items = e.clipboardData && e.clipboardData.files;
+    if (!f || !items || !items.length) return;
+    e.preventDefault();
+    attach(f, items);
+  });
+  document.addEventListener("dragover", function (e) {
+    var f = e.target.closest && e.target.closest("form.msgbox");
+    if (f && e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types, "Files") >= 0) {
+      e.preventDefault();
+      f.classList.add("drop");
+    }
+  });
+  document.addEventListener("dragleave", function (e) {
+    var f = e.target.closest && e.target.closest("form.msgbox");
+    if (f && !f.contains(e.relatedTarget)) f.classList.remove("drop");
+  });
+  document.addEventListener("drop", function (e) {
+    var f = e.target.closest && e.target.closest("form.msgbox");
+    if (!f || !e.dataTransfer || !e.dataTransfer.files.length) return;
+    e.preventDefault();
+    f.classList.remove("drop");
+    attach(f, e.dataTransfer.files);
   });
 })();

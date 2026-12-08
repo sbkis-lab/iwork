@@ -214,7 +214,9 @@
 {{/* Writing to a session: typed into its agent's window, at once even mid-turn (the agent reads it at its next step), or after the turn. */}}
 {{define "msgbox"}}{{if ne .State "ended"}}<form class="msgbox" method="post" action="/s/{{.ID}}/message" hx-post="/s/{{.ID}}/message" hx-swap="none">
   <textarea name="text" rows="2" maxlength="20000" placeholder="Message {{if eq .Role "master"}}the master{{with .ProjectName}} of {{.}}{{end}}{{else if .TaskName}}{{.TaskName}}{{else}}this session{{end}}: Enter sends, Shift+Enter is a new line" aria-label="Message to {{if eq .Role "master"}}the master{{else if .TaskName}}{{.TaskName}}{{else}}the session{{end}}"></textarea>
+  <div class="msg-files" aria-live="polite"></div>
   <div class="msg-side">
+    <label class="mini quiet msg-attach" title="Attach a screenshot or a file; you can also paste or drop one here"><input type="file" class="msg-pick" multiple hidden>Attach</label>
     <span class="msg-to small muted">to {{if eq .Role "master"}}the master{{with .ProjectName}} of {{.}}{{end}}{{else if .TaskName}}{{.TaskName}}{{else}}this session{{end}}</span>
     <button>Send</button>
     <label class="small muted" title="Wait until the agent's current turn ends instead of steering it now"><input type="checkbox" name="after" value="1"> after this turn</label>
@@ -267,6 +269,7 @@
 {{/* Messages show in full; each run of tool calls between them is one line that opens to the calls. */}}
 {{define "tileparts"}}{{range .}}{{with .Item}}{{if eq .Kind "assistant"}}<div class="ti assistant prose">{{md .Text}}</div>
 {{else if eq .Kind "user"}}<div class="ti user"><div class="clamp6">{{.Text}}</div></div>
+{{else if eq .Kind "image"}}<div class="ti user ti-img">{{if .Text}}<a href="{{.Text}}" target="_blank" rel="noopener"><img src="{{.Text}}" alt="An image you sent" loading="lazy"></a>{{else}}<span class="muted">an image</span>{{end}}</div>
 {{else if eq .Kind "peer"}}<div class="ti user peer"><div class="peer-from">from {{.From}}</div><div class="clamp6">{{.Text}}</div></div>
 {{else}}<details class="ti compact"><summary>context compacted (earlier conversation summarised)</summary><div class="summary">{{.Text}}</div></details>
 {{end}}{{else}}<details class="ti calls" data-key="{{.Key}}"{{if .Open}} open{{end}}><summary title="{{.Tally}}">{{.Tally}}{{with .Failed}} <span class="cf">· {{.}} failed</span>{{end}}{{with .Exited}} <span class="ce">· {{.}} non-zero exit</span>{{end}}</summary>

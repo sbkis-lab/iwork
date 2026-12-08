@@ -3,12 +3,14 @@ package main
 import (
 	"bufio"
 	"cmp"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -31,6 +33,8 @@ type holdIn struct {
 	Text  string `json:"text,omitempty"`
 	ID    string `json:"id,omitempty"`
 	Allow bool   `json:"allow,omitempty"`
+	// Files go with a message: images as images, others by their path.
+	Files []string `json:"files,omitempty"`
 	// Always takes Claude's own suggestion with the yes, such as accepting
 	// edits for the rest of the session.
 	Always  bool   `json:"always,omitempty"`
@@ -69,7 +73,7 @@ type holder struct {
 	// thread is Codex's id for the conversation, known after its first turn;
 	// queue holds the messages that came while a Codex turn ran.
 	thread string
-	queue  []string
+	queue  []queued
 	// turning is a Codex turn running or about to; stopping is the holder on
 	// its way out, which starts no more.
 	turning, stopping bool
@@ -280,9 +284,69 @@ func (h *holder) write(v any) error {
 	return err
 }
 
-func (h *holder) send(text string) error {
+// queued is a message that waits for a Codex turn to end.
+type queued struct {
+	text  string
+	files []string
+}
+
+// content is a message for Claude: its images as image blocks, then the text,
+// with any other file named by its path.
+func content(text string, files []string) (any, error) {
+	if len(files) == 0 {
+		return text, nil
+	}
+	var blocks []map[string]any
+	for _, f := range files {
+		t, b, err := sendableImage(f)
+		if err != nil {
+			return nil, err
+		}
+		if t == "" {
+			text += "\nAttached: " + f
+			continue
+		}
+		blocks = append(blocks, map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": t, "data": base64.StdEncoding.EncodeToString(b)}})
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		text = "See the attached files."
+	}
+	return append(blocks, map[string]any{"type": "text", "text": text}), nil
+}
+
+// maxImageSend is the largest image Claude takes in a message; a bigger one
+// goes by its path, for the agent to read.
+const maxImageSend = 5 << 20
+
+// sendableImage is a file's image type and bytes when it can go to an agent
+// as an image: what its bytes are, not its name, and small enough.
+func sendableImage(path string) (string, []byte, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return "", nil, fmt.Errorf("an attached file is gone: %s", filepath.Base(path))
+	}
+	if imageType(path) == "" || fi.Size() > maxImageSend {
+		return "", nil, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", nil, err
+	}
+	t := http.DetectContentType(b)
+	if _, ok := imageExt[t]; !ok {
+		return "", nil, nil
+	}
+	return t, b, nil
+}
+
+func (h *holder) send(text string, files ...string) error {
 	if h.agent == "codex" {
-		return h.sendCodex(text)
+		return h.sendCodex(queued{text, files})
+	}
+	body, err := content(text, files)
+	if err != nil {
+		return err
 	}
 	// startMu also keeps the idle stop from ending Claude under this message.
 	h.startMu.Lock()
@@ -298,7 +362,7 @@ func (h *holder) send(text string) error {
 	h.mu.Lock()
 	h.active = time.Now()
 	h.mu.Unlock()
-	err := h.write(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}, "parent_tool_use_id": nil, "session_id": h.session})
+	err = h.write(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": body}, "parent_tool_use_id": nil, "session_id": h.session})
 	if err == nil {
 		h.mu.Lock()
 		h.working = true
@@ -549,7 +613,7 @@ func (h *holder) serve(c net.Conn, ln net.Listener) {
 		var err error
 		switch in.Type {
 		case "message":
-			err = h.send(in.Text)
+			err = h.send(in.Text, in.Files...)
 		case "interrupt":
 			err = h.interrupt()
 		case "permission":
@@ -576,20 +640,20 @@ func (h *holder) serve(c net.Conn, ln net.Listener) {
 
 // sendCodex runs a Codex turn for the message, or queues it behind the one
 // that runs: 'codex exec' takes nothing more once a turn has started.
-func (h *holder) sendCodex(text string) error {
+func (h *holder) sendCodex(m queued) error {
 	h.mu.Lock()
 	if h.stopping {
 		h.mu.Unlock()
 		return errors.New("the agent is stopping")
 	}
 	if h.turning {
-		h.queue = append(h.queue, text)
+		h.queue = append(h.queue, m)
 		h.mu.Unlock()
 		return nil
 	}
 	h.turning = true
 	h.mu.Unlock()
-	if err := h.turnCodex(text); err != nil {
+	if err := h.turnCodex(m); err != nil {
 		h.mu.Lock()
 		h.turning = false
 		h.mu.Unlock()
@@ -601,15 +665,29 @@ func (h *holder) sendCodex(text string) error {
 // turnCodex runs one turn; turning is set. Nothing is asked of the operator:
 // Codex runs in the sandbox iwork gives it and never stops for an approval,
 // as it cannot show one here.
-func (h *holder) turnCodex(text string) error {
+func (h *holder) turnCodex(m queued) error {
 	args := append([]string{"exec", "--json", "--skip-git-repo-check", "-c", `approval_policy="never"`}, h.args...)
+	text := m.text
+	var images []string
+	for _, f := range m.files {
+		if t, _, _ := sendableImage(f); t != "" {
+			// One value each: -i takes as many as follow it.
+			images = append(images, "--image="+f)
+		} else {
+			text += "\nAttached: " + f
+		}
+	}
 	h.mu.Lock()
 	thread := h.thread
 	h.mu.Unlock()
+	if strings.TrimSpace(text) == "" {
+		text = "See the attached files."
+	}
 	if thread != "" {
 		args = append(args, "resume", thread)
 	}
-	cmd := exec.Command(h.bin, append(args, "-")...)
+	args = append(append(args, images...), "-")
+	cmd := exec.Command(h.bin, args...)
 	cmd.Dir = h.dir
 	cmd.Env = append(os.Environ(), "IWORK_HELD="+h.session, "IWORK_HELD_AGENT=codex")
 	cmd.Stdin = strings.NewReader(text)

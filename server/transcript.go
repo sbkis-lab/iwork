@@ -31,7 +31,7 @@ const (
 )
 
 type TranscriptItem struct {
-	Kind string // user, peer (another session's message), assistant, tool, result, compact
+	Kind string // user, peer (another session's message), assistant, tool, result, compact, image (Text is its URL, or empty)
 	Text string
 	At   string
 	Err  bool
@@ -318,7 +318,13 @@ type transcriptLine struct {
 }
 
 type transcriptBlock struct {
-	Type    string          `json:"type"`
+	Type string `json:"type"`
+	// Source is an image's, sent inline.
+	Source struct {
+		Type      string `json:"type"`
+		MediaType string `json:"media_type"`
+		Data      string `json:"data"`
+	} `json:"source"`
 	Text    string          `json:"text"`
 	Name    string          `json:"name"`
 	Input   json.RawMessage `json:"input"`
@@ -371,6 +377,10 @@ func parseTranscriptLine(line []byte) []TranscriptItem {
 		case "text":
 			if it, ok := promptItem(l.Type, b.Text, l.Timestamp, l.IsSummary); ok {
 				items = append(items, it)
+			}
+		case "image":
+			if l.Type == "user" {
+				items = append(items, TranscriptItem{Kind: "image", Text: seenImage(b.Source.MediaType, b.Source.Data), At: l.Timestamp})
 			}
 		case "tool_use":
 			items = append(items, TranscriptItem{Kind: "tool", Text: toolLine(b.Name, b.Input), At: l.Timestamp})
