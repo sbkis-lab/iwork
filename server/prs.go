@@ -64,11 +64,26 @@ type PullRequest struct {
 	// database is shared, so whose review is waiting is nothing the sync stores.
 	WaitingForYou bool        `json:"waiting_for_you,omitempty"`
 	Yours         *PRReviewer `json:"you,omitempty"`
+	// Asks are who asked whom, as a sync saw it; not stored.
+	Asks []PRAsk `json:"-"`
 	// Set on the lists of a task's or a project's PRs.
 	TaskID   string `json:"task_id,omitempty"`
 	TaskName string `json:"task,omitempty"`
 	LinkedBy string `json:"linked_by,omitempty"`
 	LinkedAt string `json:"linked_at,omitempty"`
+}
+
+// PRAsk is someone asking a login for a review, or assigning it.
+type PRAsk struct{ Kind, Login, By, At string }
+
+// ask is the newest one of a kind for login.
+func (p PullRequest) ask(kind, login string) PRAsk {
+	for _, a := range slices.Backward(p.Asks) {
+		if a.Kind == kind && strings.EqualFold(a.Login, login) {
+			return a
+		}
+	}
+	return PRAsk{}
 }
 
 // PRCheck is a check run or status that fails (State failure) or has not
@@ -149,6 +164,7 @@ func (p PullRequest) RequestedAt(login string) string {
 // worked out on reading.
 func (p PullRequest) same(o PullRequest) bool {
 	a, b := p, o
+	a.Asks, b.Asks = nil, nil
 	a.Reviewers, b.Reviewers, a.WaitingForYou, b.WaitingForYou, a.Yours, b.Yours = nil, nil, false, false, nil, nil
 	return reflect.DeepEqual(a, b) && slices.Equal(p.Reviewers, o.Reviewers)
 }
@@ -531,7 +547,9 @@ func (s *Store) ProjectPRs(ctx context.Context, projectID string) ([]PullRequest
 func (s *Store) UpsertPRs(ctx context.Context, prs []PullRequest) (int, error) {
 	changed := 0
 	now := s.at()
+	me, bots := s.ghAccounts(ctx), s.PRSettings(ctx).botSet()
 	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var notices []Notice
 		for _, p := range prs {
 			if p.Repo == "" || p.Number <= 0 {
 				continue
@@ -550,6 +568,7 @@ func (s *Store) UpsertPRs(ctx context.Context, prs []PullRequest) (int, error) {
 				}
 				old.Reviewers = by[strings.ToLower(p.Ref().String())]
 			}
+			notices = append(notices, prNotices(old, err == nil, p, me, bots, s.now())...)
 			if err == nil && old.same(p) {
 				if _, err := tx.ExecContext(ctx, `UPDATE pull_requests SET synced_at = ? WHERE repo = ? AND number = ?`, now, p.Repo, p.Number); err != nil {
 					return err
@@ -592,6 +611,9 @@ func (s *Store) UpsertPRs(ctx context.Context, prs []PullRequest) (int, error) {
 		}
 		if changed == 0 {
 			return nil
+		}
+		if err := s.addNotices(ctx, tx, notices); err != nil {
+			return err
 		}
 		return s.change(ctx, tx, "pr", "", "")
 	})

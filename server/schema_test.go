@@ -505,6 +505,11 @@ func TestWriteSchemaFixture(t *testing.T) {
 	writePendingBriefs(t, s)
 	writeAgentTypes(t, s)
 	writeAccounts(t, s)
+	if err := s.tx(ctx, func(tx *sql.Tx) error {
+		return s.addNotices(ctx, tx, []Notice{{Kind: "approved", Login: "fixture", Key: "approved example/api#12", Title: "someone approved api#12", Body: "Cursor pagination", URL: "https://github.com/example/api/pull/12"}})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.SetSessionState(ctx, "sess-9", "waiting"); err != nil {
 		t.Fatal(err)
 	}

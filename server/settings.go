@@ -50,14 +50,32 @@ const (
 	settingCodeReviewCap    = "code_review_cap"
 	settingCleanupDays      = "cleanup_days"
 	settingRunAgents        = "run_agents"
+	settingNotifyApproved   = "notify_approved"
+	settingNotifyChanges    = "notify_changes_requested"
+	settingNotifyComments   = "notify_commented"
+	settingNotifyReview     = "notify_review_requested"
+	settingNotifyAssigned   = "notify_assigned"
+	settingNotifyStay       = "notify_stay"
 
 	defaultClassifierModel = "claude-haiku-5-5"
 )
 
+// notifyGroup also holds the row that turns notifications on in this browser.
+const notifyGroup = "Browser notifications"
+
 // settingGroups is the order the form shows its sections in.
-var settingGroups = []string{"Agents", "Pull requests", "PR comment triage", "Code reviews", "Clean up", "Search"}
+var settingGroups = []string{notifyGroup, "Agents", "Pull requests", "PR comment triage", "Code reviews", "Clean up", "Search"}
 
 var settingDefs = []SettingDef{
+	{Group: notifyGroup, Key: settingNotifyApproved, Label: "Someone approves your PR", Kind: "bool", Default: "on",
+		Help: "Bots never count, here or below."},
+	{Group: notifyGroup, Key: settingNotifyChanges, Label: "Someone requests changes on your PR", Kind: "bool", Default: "on"},
+	{Group: notifyGroup, Key: settingNotifyComments, Label: "Someone reviews your PR with only comments", Kind: "bool", Default: "off"},
+	{Group: notifyGroup, Key: settingNotifyReview, Label: "Someone asks for your review", Kind: "bool", Default: "on",
+		Help: "Asked of you by name, not of a team. A draft counts once it is ready."},
+	{Group: notifyGroup, Key: settingNotifyAssigned, Label: "Someone assigns you to a PR", Kind: "bool", Default: "on"},
+	{Group: notifyGroup, Key: settingNotifyStay, Label: "Keep them on screen until you close them", Kind: "bool", Default: "off",
+		Help: "Not every browser and system does."},
 	{Group: "Agents", Key: settingRunAgents, Label: "Run new agents", Kind: "choice", Options: []string{"tmux", "iwork"}, Default: "tmux",
 		Help: "tmux: each agent gets a window to work in. iwork: no terminal; you follow and answer it here. On one machine, IWORK_RUN_AGENTS in its iwork config wins."},
 	{Group: "Agents", Key: settingClassifyTurns, Label: "Tell questions from reports", Kind: "bool", Default: "on",
@@ -232,6 +250,15 @@ func (s *Store) Settings(ctx context.Context) []Setting {
 			v = d.Default
 		}
 		out = append(out, Setting{SettingDef: d, Value: v, IsDefault: v == d.Default})
+	}
+	return out
+}
+
+// settingsOn are the keys of the bool settings that are on.
+func (s *Store) settingsOn(ctx context.Context) map[string]bool {
+	out := map[string]bool{}
+	for _, st := range s.Settings(ctx) {
+		out[st.Key] = st.Kind == "bool" && st.Value == "on"
 	}
 	return out
 }

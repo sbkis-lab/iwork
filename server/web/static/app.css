@@ -791,6 +791,7 @@ details.older > summary { cursor: pointer; list-style: none; }
 .set-sec h2 + .set-row { border-top: 0; }
 .set-what label { font-weight: 600; display: block; }
 .set-help { margin: 2px 0 0; max-width: 62ch; }
+.set-in [hidden] { display: none; }
 .set-in { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .set-in input:not([type=number]) { width: 100%; }
 .set-in input[type=number] { width: 6em; }

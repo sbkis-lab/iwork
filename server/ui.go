@@ -632,6 +632,7 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("GET /prs", s.uiPRs)
 	m.HandleFunc("POST /prs/{owner}/{repo}/{number}/{action}", s.uiPRAction)
 	m.HandleFunc("GET /settings", s.uiSettings)
+	m.HandleFunc("GET /notices", s.uiNotices)
 	s.agentsUIRoutes(m)
 	m.HandleFunc("POST /settings", s.uiSaveSettings)
 	m.HandleFunc("GET /api/switch", s.apiSwitch)

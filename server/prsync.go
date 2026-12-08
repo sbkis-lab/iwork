@@ -222,6 +222,7 @@ func (p *prSyncer) round(ctx context.Context) error {
 		{op: "search PRs", query: "is:pr author:@me updated:>=" + from},
 		{op: "search PRs asking for a review", query: "is:pr is:open user-review-requested:@me"},
 		{op: "search PRs reviewed", query: "is:pr reviewed-by:@me updated:>=" + from},
+		{op: "search PRs assigned", query: "is:pr is:open assignee:@me updated:>=" + from},
 	}, extra)
 	if !answered {
 		return p.failed(err)
@@ -283,7 +284,8 @@ const ghPRFields = `number title url isDraft state createdAt updatedAt mergedAt 
 	reviewRequests(first: 30) { nodes { requestedReviewer { ... on User { login } } } }
 	assignees(first: 10) { nodes { login } }
 	latestReviews(first: 30) { nodes { author { login __typename } state submittedAt commit { oid } } }
-	timelineItems(last: 30, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt requestedReviewer { ... on User { login } } } } }`
+	timelineItems(last: 30, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt actor { login } requestedReviewer { ... on User { login } } } } }
+	assignedItems: timelineItems(last: 10, itemTypes: [ASSIGNED_EVENT]) { nodes { ... on AssignedEvent { createdAt actor { login } assignee { ... on User { login } } } } }`
 
 // Aliased lookups per query: GitHub caps a query's cost, and a few dozen
 // stays far below it.
@@ -384,9 +386,17 @@ type ghPR struct {
 	TimelineItems struct {
 		Nodes []struct {
 			CreatedAt         string   `json:"createdAt"`
+			Actor             *ghLogin `json:"actor"`
 			RequestedReviewer *ghLogin `json:"requestedReviewer"`
 		} `json:"nodes"`
 	} `json:"timelineItems"`
+	AssignedItems struct {
+		Nodes []struct {
+			CreatedAt string   `json:"createdAt"`
+			Actor     *ghLogin `json:"actor"`
+			Assignee  *ghLogin `json:"assignee"`
+		} `json:"nodes"`
+	} `json:"assignedItems"`
 	Commits struct {
 		Nodes []struct {
 			Commit struct {
@@ -564,7 +574,7 @@ func (g ghPR) pullRequest() (PullRequest, bool) {
 			p.Review = r
 		}
 	}
-	p.Reviewers = g.reviewers()
+	p.Reviewers, p.Asks = g.reviewers(), g.asks()
 	p.HeadOID, p.QueueRequired = g.HeadRefOid, g.IsMergeQueueEnabled
 	for _, a := range g.Assignees.Nodes {
 		if a.Login != "" {
@@ -611,6 +621,27 @@ func (g ghPR) pullRequest() (PullRequest, bool) {
 		}
 	}
 	return p, true
+}
+
+func (g ghPR) asks() []PRAsk {
+	var out []PRAsk
+	add := func(kind, at string, by, whom *ghLogin) {
+		if whom == nil || whom.Login == "" {
+			return
+		}
+		a := PRAsk{Kind: kind, Login: whom.Login, At: at}
+		if by != nil {
+			a.By = by.Login
+		}
+		out = append(out, a)
+	}
+	for _, n := range g.TimelineItems.Nodes {
+		add("review", n.CreatedAt, n.Actor, n.RequestedReviewer)
+	}
+	for _, n := range g.AssignedItems.Nodes {
+		add("assigned", n.CreatedAt, n.Actor, n.Assignee)
+	}
+	return out
 }
 
 // reviewers merges who is asked, when, and each reviewer's latest verdict.

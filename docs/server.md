@@ -200,10 +200,11 @@ from the sidebar).
 ## Pull requests and todo gates
 
 - **The sync.** Every `IWORK_PR_SYNC_INTERVAL`, iworkd runs `gh api graphql`
-  as whoever `gh` is logged in as on its machine: three searches, each paged
+  as whoever `gh` is logged in as on its machine: four searches, each paged
   and one query a page (the PRs that account opened in the last
   `IWORK_PR_SYNC_DAYS` days, the open ones with `user-review-requested:@me`, and
-  those `reviewed-by:@me` updated in the window), then the PRs a live task
+  those `reviewed-by:@me` and the open ones with `assignee:@me` updated in the
+  window), then the PRs a live task
   links or a waiting todo names that no search found, by alias, forty to a
   query, and one more search for the PRs merged lately (below). The own-PR
   search reaches back `IWORK_PR_SYNC_DAYS` days, or the PR window of Settings
@@ -676,6 +677,15 @@ session as waiting.
   (default none), whether to classify finished turns with Claude (on) and the
   model that does (`claude-haiku-5-5`), and how many days to keep the search
   log (90; 0 turns it off). A value at its default is stored as no row.
+- **Browser notifications.** The sync compares each PR with what was known of
+  it and records in `notices` what someone else did: approved, requested
+  changes or commented on a PR of the operator's, asked for their review, or
+  assigned them. Bots and the operator's own actions are left out, and an event
+  is recorded once however many machines see it. A browser that has them turned
+  on (Settings, in each browser) asks `/notices` for those after the last it
+  showed, when a `notice` change arrives and when it reconnects; its tabs take
+  turns, so each is shown once. Which kinds are shown is in Settings. They need
+  the panel open in a tab: there is no push service.
 - **Agents** (`/agents`). The agent types and task templates (above): lists,
   an edit page for each (a type's every field, its instructions in a text
   area; a template's executor and companions, added, removed and reordered by

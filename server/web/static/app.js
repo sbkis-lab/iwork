@@ -20,6 +20,7 @@
     if (source) return;
     source = new EventSource("/api/events");
     source.onopen = function () {
+      checkNotices();
       live.textContent = "live";
       live.classList.add("on");
     };
@@ -38,6 +39,7 @@
         if (location.pathname === "/tools") htmx.trigger(document.body, "iwork:changed");
         return;
       }
+      if (ev.kind === "notice") return checkNotices();
       // A code review is read line by line, so only its own news (and its PRs')
       // redraws it; nobody else needs to hear an agent turn a page.
       var reading = document.getElementById("cr");
@@ -1860,6 +1862,77 @@
       go(next ? next.getAttribute("href") : "/next?from=" + encodeURIComponent(here().here || location.pathname));
     }
   });
+
+  // Notifications: each browser is turned on by itself, and remembers the last
+  // notice it showed. The lock makes its tabs take turns, so one shows each.
+  var noteKey = "iwork.notify", noteLast = "iwork.notify.last";
+  function stored(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }
+  function store(k, v) { try { localStorage.setItem(k, v); } catch (_) {} }
+  function notifying() {
+    return "Notification" in window && Notification.permission === "granted" && stored(noteKey) === "on";
+  }
+  function notify(title, opts, click) {
+    var n;
+    // Some browsers, such as Chrome on Android, have it and refuse to make one.
+    try { n = new Notification(title, opts); } catch (_) { return false; }
+    n.onclick = function () { n.close(); click(); };
+    return true;
+  }
+  function fetchNotices() {
+    var last = stored(noteLast);
+    return fetch("/notices" + (last === null ? "" : "?after=" + encodeURIComponent(last))).then(function (r) {
+      if (!r.ok) throw new Error(r.status);
+      return r.json();
+    }).then(function (d) {
+      store(noteLast, d.last);
+      if (!notifying()) return;
+      if (d.notices.length > 4) {
+        notify(d.notices.length + " updates on pull requests", { body: d.notices.map(function (n) { return n.title; }).join("\n"), tag: "iwork-" + d.last, requireInteraction: d.stay },
+          function () { window.focus(); go("/prs"); });
+        return;
+      }
+      d.notices.forEach(function (n) {
+        notify(n.title, { body: n.body, tag: "iwork-" + n.id, requireInteraction: d.stay }, function () { window.open(n.url, "_blank", "noopener"); });
+      });
+    }).catch(function () {}); // the next event or reconnect asks again
+  }
+  function checkNotices() {
+    if (!notifying()) return;
+    if (navigator.locks) navigator.locks.request("iwork-notices", fetchNotices);
+    else fetchNotices();
+  }
+  function drawNotify() {
+    var row = document.getElementById("notify-here");
+    if (!row) return;
+    var on = notifying(), can = "Notification" in window && window.isSecureContext, denied = can && Notification.permission === "denied";
+    row.querySelector('[data-notify="on"]').hidden = on || !can || denied;
+    row.querySelector('[data-notify="off"]').hidden = row.querySelector('[data-notify="test"]').hidden = !on;
+    row.querySelector("[data-notify-state]").textContent = on ? "on" : !can ? "This browser cannot show them for this address." :
+      denied ? "Blocked: allow notifications for this address in the browser's site settings, then reload." : "off";
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest && e.target.closest("[data-notify]");
+    if (!b) return;
+    if (b.dataset.notify === "test") {
+      var sent = notify("Notifications from iwork work", { body: "This is the test you asked for.", tag: "iwork-test" }, function () { window.focus(); });
+      say(toast, !sent ? "This browser refuses to show notifications from a page." : "Sent. If nothing shows, allow notifications for this browser in your system's settings, and check Do Not Disturb.", 9000);
+    } else if (b.dataset.notify === "off") {
+      store(noteKey, "off");
+      drawNotify();
+    } else {
+      Notification.requestPermission().then(function (p) {
+        if (p === "granted") {
+          // Start from now, not from when it was last on.
+          try { localStorage.removeItem(noteLast); } catch (_) {}
+          store(noteKey, "on");
+          checkNotices();
+        }
+        drawNotify();
+      });
+    }
+  });
+  document.addEventListener("htmx:afterSettle", drawNotify);
+  drawNotify();
 
   connect();
 })();
