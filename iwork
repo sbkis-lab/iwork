@@ -8370,7 +8370,8 @@ hook_agent_pid() {
   fi
   while (( depth < 6 )) && [[ "$pid" =~ ^[0-9]+$ ]] && (( pid > 1 )); do
     comm="$(ps -p "$pid" -o comm= 2>/dev/null || true)"
-    if [[ "$(basename "$comm")" == codex* ]]; then
+    # A login shell is "-zsh", which basename would take for an option.
+    if [[ "$(basename -- "$comm")" == codex* ]]; then
       printf '%s' "$pid"
       return 0
     fi
