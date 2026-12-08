@@ -462,6 +462,34 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 	for _, x := range o.Behaviour {
 		behaviour = append(behaviour, behaviourView{x, s.codeView(ctx, c, x.Code, "")})
 	}
+	type stepView struct {
+		PathStep
+		View *codeView
+	}
+	type storyView struct {
+		Story
+		Seq          *seqDiagram
+		Steps        []stepView
+		View         *codeView
+		Breaks, Open bool
+	}
+	type actorGroup struct {
+		Actor   string
+		Stories []storyView
+	}
+	var stories []actorGroup
+	for i, x := range o.Stories {
+		v := storyView{Story: x, Seq: storyDiagram(x, i), View: s.codeView(ctx, c, x.Code, ""), Open: i == 0}
+		for _, st := range x.Path {
+			v.Steps = append(v.Steps, stepView{st, s.codeView(ctx, c, st.Code, "")})
+			v.Breaks = v.Breaks || st.Status == "breaks"
+		}
+		k := slices.IndexFunc(stories, func(g actorGroup) bool { return g.Actor == x.Actor })
+		if k < 0 {
+			stories, k = append(stories, actorGroup{Actor: x.Actor}), len(stories)
+		}
+		stories[k].Stories = append(stories[k].Stories, v)
+	}
 	type otherView struct {
 		RepoEffect
 		View *codeView
@@ -492,7 +520,7 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 			ready++
 		}
 	}
-	for k, v := range map[string]any{"PRs": prs, "Findings": findings, "Picked": picked, "Bar": bar, "Total": total, "Rest": rest, "Folded": folded, "O": o, "Claims": claims, "Behaviour": behaviour, "Others": others,
+	for k, v := range map[string]any{"PRs": prs, "Findings": findings, "Picked": picked, "Bar": bar, "Total": total, "Rest": rest, "Folded": folded, "O": o, "Claims": claims, "Behaviour": behaviour, "Stories": stories, "Others": others,
 		"Changed": changed, "Diagram": tableDiagram(o), "Moved": moved, "Groups": groupFindings(findings), "Due": due, "Again": again, "AllSent": c.allSent(), "Settling": c.State == "ready" && open, "SentN": sentN, "OpenN": len(c.PRs) - sentN, "ReadyPRs": ready, "Sending": sending, "Chat": s.reviewChat(ctx, c)} {
 		d[k] = v
 	}
@@ -898,9 +926,9 @@ func (s *Server) addOwnComment(ctx context.Context, c CodeReview, r *http.Reques
 }
 
 type diagramBox struct {
-	X, Y, W, H   int
-	Name, Status string
-	Rows         []diagramRow
+	X, Y, W, H         int
+	Name, Full, Status string
+	Rows               []diagramRow
 }
 
 func (b *diagramBox) Right() int { return b.X + b.W }
@@ -958,7 +986,7 @@ func tableDiagram(o ReviewOverview) *diagram {
 		}
 		y := 8
 		for _, t := range ts {
-			b := &diagramBox{X: x, W: boxW, Name: cutRunes(t.Name, 26), Status: t.Status}
+			b := &diagramBox{X: x, W: boxW, Name: cutRunes(t.Name, 26), Full: t.Name, Status: t.Status}
 			for _, l := range o.Links {
 				other := l.From
 				if other == t.Name {
@@ -1027,6 +1055,106 @@ func tableDiagram(o ReviewOverview) *diagram {
 		}
 		d.Lines = append(d.Lines, line)
 	}
+	return d
+}
+
+type seqLane struct {
+	X, W, CX         int
+	Repo, Name, Full string
+	Actor            bool
+}
+
+type seqStep struct {
+	Path, Status, Anchor string
+	LX, LY               int
+	Label, Full, Refs    string
+}
+
+type seqDiagram struct {
+	ID, W, H, Top int
+	Lanes         []seqLane
+	Steps         []seqStep
+}
+
+func (d *seqDiagram) Bottom() int { return d.H - 8 }
+
+func (d *seqDiagram) Kinds() []string { return []string{"new", "changed", "same", "removed", "breaks"} }
+
+// storyDiagram draws a story's path as a sequence diagram: a lane for each
+// participant in the order it first appears, and an arrow for each step. Lanes
+// next to each other move apart until the labels between them fit.
+func storyDiagram(s Story, id int) *seqDiagram {
+	if len(s.Path) == 0 {
+		return nil
+	}
+	const charW, pad, headH, stepH, minGap, maxLabel = 6.6, 8, 46, 40, 24, 44
+	d := &seqDiagram{ID: id, Top: pad + headH}
+	idx := map[string]int{}
+	lane := func(name string) int {
+		if i, ok := idx[name]; ok {
+			return i
+		}
+		repo, part, found := strings.Cut(name, ": ")
+		if !found {
+			repo, part = "", name
+		}
+		l := seqLane{Repo: cutRunes(repo, 26), Name: cutRunes(part, 24), Full: name, Actor: len(d.Lanes) == 0}
+		l.W = min(max(96, 20+int(charW*float64(max(len([]rune(l.Name)), len([]rune(l.Repo)))))), 180)
+		idx[name] = len(d.Lanes)
+		d.Lanes = append(d.Lanes, l)
+		return idx[name]
+	}
+	for _, st := range s.Path {
+		lane(st.From)
+		lane(st.To)
+	}
+	labels := make([]string, len(s.Path))
+	gaps := make([]int, len(d.Lanes))
+	for i := range gaps {
+		gaps[i] = minGap
+	}
+	for i, st := range s.Path {
+		a, b := idx[st.From], idx[st.To]
+		labels[i] = cutRunes(fmt.Sprintf("%d. %s", i+1, st.Action), maxLabel)
+		width := int(charW * float64(len([]rune(labels[i]))+len(strings.Join(st.Findings, " "))+1))
+		if a > b {
+			a, b = b, a
+		}
+		switch {
+		case a == b && a+1 < len(d.Lanes):
+			// Drawn to the right of its own lifeline, before the next one.
+			gaps[a] = max(gaps[a], 38+width+8-(d.Lanes[a].W+d.Lanes[a+1].W)/2)
+		case b == a+1:
+			gaps[a] = max(gaps[a], width+16-(d.Lanes[a].W+d.Lanes[b].W)/2)
+		}
+	}
+	x := pad
+	for i := range d.Lanes {
+		d.Lanes[i].X, d.Lanes[i].CX = x, x+d.Lanes[i].W/2
+		x += d.Lanes[i].W + gaps[i]
+	}
+	d.W = x - gaps[len(d.Lanes)-1] + pad
+	y := d.Top + 34
+	for i, st := range s.Path {
+		a, b := d.Lanes[idx[st.From]], d.Lanes[idx[st.To]]
+		step := seqStep{Status: st.Status, Label: labels[i], Full: st.Action, Refs: strings.Join(st.Findings, " ")}
+		if a.CX == b.CX {
+			step.Path = fmt.Sprintf("M%d %dh30v16h-26", a.CX, y-8)
+			step.LX, step.LY, step.Anchor = a.CX+38, y+4, "start"
+			d.W = max(d.W, step.LX+int(charW*float64(len([]rune(step.Label))+len(step.Refs)+1))+pad)
+			y += 14
+		} else {
+			end := b.CX - 4
+			if b.CX < a.CX {
+				end = b.CX + 4
+			}
+			step.Path = fmt.Sprintf("M%d %dH%d", a.CX, y, end)
+			step.LX, step.LY, step.Anchor = (a.CX+b.CX)/2, y-7, "middle"
+		}
+		d.Steps = append(d.Steps, step)
+		y += stepH
+	}
+	d.H = y
 	return d
 }
 

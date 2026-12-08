@@ -253,7 +253,10 @@ func (r *crig) script() {
 		toolCall("set_overview", M{"title": "Refunds", "summary": "Refunds deposits.", "new_or_changed": answer, "foundation": answer, "behind_a_flag": answer, "does_what_it_says": answer,
 			"claims": []M{{"text": "Deposits are refunded when a lease ends. Nothing else changes.", "pr": "api#7", "holds": "yes", "actual": "It does."}}}))
 	r.calls("check", toolCall("add_finding", finding("Still reads the column", "foundation", "app/report.py", 1, 2, "lease.paid_at", 10)))
-	r.calls("gaps", toolCall("set_overview", M{"tables": []M{{"name": "Lease", "pr": "api", "status": "changed", "columns": []M{{"name": "paid_at", "type": "date", "change": "removed", "existing_rows": "Lost.", "found_in": "The report."}}}}}))
+	r.calls("gaps", toolCall("set_overview", M{"tables": []M{{"name": "Lease", "pr": "api", "status": "changed", "columns": []M{{"name": "paid_at", "type": "date", "change": "removed", "existing_rows": "Lost.", "found_in": "The report."}}}},
+		"stories": []M{{"actor": "Tenant", "title": "Get the deposit back", "status": "changed", "before": "Staff refund it by hand.", "after": "It is refunded when the lease ends.", "said": "yes", "tables": []string{"Lease"},
+			"path": []M{{"from": "Tenant", "to": "web: Lease page", "action": "ends the lease", "status": "same"}, {"from": "web: Lease page", "to": "api: POST /leases/end", "action": "POST with lease_id", "status": "changed"},
+				{"from": "api: POST /leases/end", "to": "api: POST /leases/end", "action": "refund(lease)", "status": "new", "findings": []string{"F1"}}}}}}))
 	writeFiles(r.t, r.stub, map[string]string{"text-gaps": "Look at F2 first."})
 }
 
@@ -341,7 +344,7 @@ func TestCodeReviewFromStartToGitHub(t *testing.T) {
 	}
 
 	html := r.page("/review/1")
-	for _, want := range []string{"Still reads the column", "data-line=\"10\"", "paid_at", "not changed", "Deposits are refunded when a lease ends"} {
+	for _, want := range []string{"What changes, for whom", "Get the deposit back", "api: POST /leases/end", "3. refund(lease)", "data-table=\"Lease\"", "Still reads the column", "data-line=\"10\"", "paid_at", "not changed", "Deposits are refunded when a lease ends"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("the page does not show %q", want)
 		}

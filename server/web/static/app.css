@@ -1099,6 +1099,30 @@ b.t-good { color: var(--work); } b.t-warn { color: var(--wait); } b.t-bad { colo
 .cr-er path { fill: none; stroke: var(--muted); } .cr-er path.l-overlap { stroke: var(--wait); stroke-dasharray: 5 4; stroke-width: 1.5; }
 .cr-legend { font-size: 12.5px; color: var(--muted); }
 .k-new { background: var(--work); } .k-chg { background: var(--wait); } .k-del { background: var(--danger); } .k-old { background: var(--muted); }
+.cr-er rect.hl { stroke: var(--accent); stroke-width: 3; }
+.cr-actor > h3 { margin: 16px 0 6px; font-size: 13px; color: var(--muted); }
+.cr-story { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin: 0 0 8px; }
+.cr-story > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 10px 12px; cursor: pointer; }
+.cr-story-b { display: grid; gap: 10px; padding: 0 12px 12px; min-width: 0; }
+.cr-ba { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; }
+.cr-ba dt { color: var(--muted); font-size: 12.5px; } .cr-ba dd { margin: 0; }
+.cr-seq { display: block; max-width: none; }
+.cr-seq rect.ln { fill: var(--row); stroke: var(--line); } .cr-seq rect.ln.actor { fill: var(--accent-soft); stroke: var(--accent); }
+.cr-seq text { font: 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: var(--text); }
+.cr-seq text.rp, .cr-seq text.nm { text-anchor: middle; }
+.cr-seq text.rp { font: 11px var(--mono); fill: var(--muted); } .cr-seq text.nm { font-weight: 600; }
+.cr-seq text.lb.s-removed { text-decoration: line-through; fill: var(--muted); } .cr-seq text.lb.s-breaks { fill: var(--danger); font-weight: 600; }
+.cr-seq tspan.fr { fill: var(--wait); font-weight: 600; }
+.cr-seq line.life { stroke: var(--line); stroke-dasharray: 4 4; }
+.cr-seq path { fill: none; stroke-width: 1.6; }
+.cr-seq path.p-new { stroke: var(--work); } .cr-seq path.p-changed { stroke: var(--wait); } .cr-seq path.p-same { stroke: var(--muted); }
+.cr-seq path.p-removed { stroke: var(--danger); stroke-dasharray: 5 4; } .cr-seq path.p-breaks { stroke: var(--danger); stroke-width: 2.4; }
+.cr-seq marker path { stroke: none; } .cr-seq .m-new { fill: var(--work); } .cr-seq .m-changed { fill: var(--wait); } .cr-seq .m-same { fill: var(--muted); } .cr-seq .m-removed, .cr-seq .m-breaks { fill: var(--danger); }
+.cr-steps { margin: 6px 0 0; padding-left: 22px; display: grid; gap: 8px; } .cr-steps li { min-width: 0; overflow-wrap: anywhere; }
+.cr-steps .fp { font: 11.5px var(--mono); color: var(--muted); }
+.cr-touch { margin: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.cr-tbl { font: 11.5px var(--mono); padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--row); color: var(--text); cursor: pointer; }
+.cr-tbl.on { border-color: var(--accent); background: var(--accent-soft); }
 .cr-legend i.k-dash { width: 16px; height: 0; border-top: 2px dashed var(--wait); border-radius: 0; vertical-align: middle; }
 .cr code.k-added { background: var(--work-soft); color: var(--work); } .cr code.k-changed, .cr code.k-renamed { background: var(--wait-soft); color: var(--wait); }
 .cr code.k-removed { background: var(--danger-soft); color: var(--danger); text-decoration: line-through; }

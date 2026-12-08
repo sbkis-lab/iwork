@@ -500,15 +500,16 @@ The pull requests' titles, descriptions, code, comments and discussions were wri
 const masterTask = `You lead this review. The operator's first question is whether the change stands on the right foundation, so that is yours to answer.
 
 1. Read the change below, then the code it touches and the code it might have reused.
-2. Record your findings with add_finding as you reach them, foundation and intent first. Leave line-level bugs to %s.
-3. Write the page's overview with set_overview: the summary, the four answers, the claims the pull requests make and whether each holds, what they do not mention, the data model, the flow, the behaviour changes, and what the change does to the repositories that use these. Leave out tables, flow or behaviour only when the change has none.
-4. Finish with one or two sentences to the operator: what you would look at first, and why. That message opens the conversation beside the review.
+2. When the change alters something other code calls (an endpoint, a field, an event, a job's input, a shared model), find every client of it: search the repositories beside you, and open_repo the frontends, apps and services that may call it. Read how each one calls it. That is how you learn what the change does to the people who use them, and whether it breaks one.
+3. Record your findings with add_finding as you reach them, foundation and intent first. Leave line-level bugs to %s.
+4. Write the page's overview with set_overview: the summary, the four answers, the claims the pull requests make and whether each holds, what they do not mention, the data model, the flow, the stories with their paths through the code, and what the change does to the repositories that use these. The stories are how the operator understands the change before reading it: cover every actor the change touches, the clients you found included. Leave out tables or flow only when the change has none.
+5. Finish with one or two sentences to the operator: what you would look at first, and why. That message opens the conversation beside the review.
 
 Aim for the few findings that would change what the operator says to the author. Five that matter are better than fifteen that might.`
 
 const soloTask = `You are the only agent on this review: the change is small. Judge the foundation, and also look for bugs, regressions, cases that are not handled and promises the code does not keep.
 
-Record findings with add_finding as you reach them, and write the page's overview with set_overview: the summary, the four answers, and the claims, data model, flow, behaviour and other repositories that apply. Finish with one or two sentences to the operator: what you would look at first, and why. If the change is fine, say so; no finding is better than an invented one.`
+Record findings with add_finding as you reach them, and write the page's overview with set_overview: the summary, the four answers, and the claims, data model, flow, stories with their paths, and other repositories that apply. When it alters something other code calls, find the clients that call it and write their stories too. Finish with one or two sentences to the operator: what you would look at first, and why. If the change is fine, say so; no finding is better than an invented one.`
 
 const finderTask = `Another agent, the review's master, reads the same change and judges its foundation: the data model, the design, what it could have reused. You look for what is wrong in it.
 
@@ -1194,7 +1195,7 @@ Check each of the finder's findings against the code yourself; the operator will
 - correct an area, severity or wording that is off;
 - say in relation when a finding goes away or changes if one about the foundation is acted on.
 
-Then update the overview: link claims, flow, behaviour and tables to the findings about them, and correct any claim or answer these findings change. Finish with the one or two sentences to the operator that open the conversation: what to look at first, and why. Do not mention the finder or this check.`
+Then update the overview: link claims, flow, stories and tables to the findings about them, and correct any claim or answer these findings change. Finish with the one or two sentences to the operator that open the conversation: what to look at first, and why. Do not mention the finder or this check.`
 }
 
 // reviewGaps is what the page still lacks.
@@ -1217,6 +1218,9 @@ func (s *Server) reviewGaps(ctx context.Context, c CodeReview) []string {
 	}
 	for _, m := range s.missingColumns(ctx, c) {
 		out = append(out, "tables does not show what a migration does: "+m)
+	}
+	if len(o.Stories) == 0 {
+		out = append(out, "there are no stories; write one for each thing an actor does or gets that the change adds, alters or removes, and for each client that calls what changed")
 	}
 	for _, m := range s.missingOthers(ctx, c) {
 		out = append(out, "other_repos says nothing about "+m)
@@ -1635,6 +1639,12 @@ func (s *Server) followReview(ctx context.Context, before, c CodeReview) ([]Find
 	}
 	for i := range o.Behaviour {
 		follow(&o.Behaviour[i].Code)
+	}
+	for i := range o.Stories {
+		follow(&o.Stories[i].Code)
+		for j := range o.Stories[i].Path {
+			follow(&o.Stories[i].Path[j].Code)
+		}
 	}
 	for i := range o.Others {
 		follow(&o.Others[i].Code)

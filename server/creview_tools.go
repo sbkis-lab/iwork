@@ -208,9 +208,20 @@ func init() {
 					"kind": schemaEnum("relation: a foreign key; overlap: they do the same job.", []string{"relation", "overlap"}), "label": schemaString("For an overlap, in a few words: 7 of 9 fields match.")})),
 				"flow":      schemaFlow("How it works, as 2 to 6 steps from what the user does to its last effect, across the repositories."),
 				"also_runs": schemaFlow("What else the change adds or alters that runs outside that flow: jobs, hooks, other entry points."),
-				"behaviour": schemaList("What users or other systems experience today, and after the change. Changed and deleted test assertions are a good source.", schemaObject([]string{"before", "after", "said"}, map[string]any{
-					"before": schemaString("Today, in one short sentence."), "after": schemaString("After the change, in one short sentence."),
-					"said": schemaEnum("Whether a pull request says so.", []string{"yes", "partly", "no"}), "note": schemaString("A few words more, such as: decided against in api#88."), "findings": schemaRefs, "code": schemaCode("The code or test that shows it, when no finding does.")})),
+				"stories": schemaList("What changes for the people and systems that use this: one story for each thing an actor does or gets, with the request's path through the code. New, changed and removed stories, and same for one that works as before through code the change alters. A change with no screen has stories too: their actors are the screens, apps, services and jobs that call it, so find those clients and write a story for each way they use it. Changed and deleted test assertions are a good source. At most 12, the ones that matter to users first.", schemaObject([]string{"actor", "title", "status", "said", "path"}, map[string]any{
+					"actor":  schemaString("Who: a kind of user, such as Finance staff or Tenant, or a system, such as Nightly billing job or finance-frontend."),
+					"title":  schemaString("What they do or get, in at most 8 words, starting with a verb: Approve a blacklist proposal."),
+					"status": schemaEnum("What the change does to it. same: it works as before, through code the change alters.", []string{"new", "changed", "removed", "same"}),
+					"before": schemaString("For changed and removed: what happens today, in one short sentence."),
+					"after":  schemaString("For new and changed: what happens after the change, in one short sentence."),
+					"said":   schemaEnum("Whether a pull request says so.", []string{"yes", "partly", "no"}),
+					"path": schemaList("The request's path in order, 2 to 10 steps from the actor to the last effect: each a call, message or write from one participant to the next. Name each participant as repo: part, the same way every time: finance-frontend: Blacklist page, rent-api: POST /api/blacklist/proposals, accounting-api: BlacklistService, accounting-api: database. The first step is from the actor, written as in actor.", schemaObject([]string{"from", "to", "action", "status"}, map[string]any{
+						"from": schemaString("The participant that calls."), "to": schemaString("The participant called; the same as from for work inside one."),
+						"action":   schemaString("What is sent or done, in at most 8 words: POST with entity_id; writes blacklist_entry."),
+						"status":   schemaEnum("What the change does to this step. breaks: a client still does it the old way and now fails or gets something else.", []string{"new", "changed", "same", "removed", "breaks"}),
+						"findings": schemaRefs, "code": schemaCode("Where it happens.")})),
+					"tables":   schemaList("The names from tables that this story reads or writes.", map[string]any{"type": "string"}),
+					"findings": schemaRefs, "code": schemaCode("The code or test that shows it, when no finding does.")})),
 				"other_repos": schemaList("What the change does to the repositories outside it: one entry for each that uses a changed one.", schemaObject([]string{"repo", "effect", "text"}, map[string]any{
 					"repo":   schemaString("The repository's name."),
 					"effect": schemaEnum("breaks: something in it stops working, or works differently; works: it uses what changed and still works; unaffected: it uses nothing that changed.", []string{"breaks", "works", "unaffected"}),
@@ -694,7 +705,7 @@ func reviewSetOverview(s *Server, r *http.Request, raw json.RawMessage) (string,
 		return "", err
 	}
 	for k, dst := range map[string]func(){"claims": func() { o.Claims = nil }, "not_mentioned": func() { o.Unsaid = nil }, "tables": func() { o.Tables = nil }, "table_links": func() { o.Links = nil },
-		"flow": func() { o.Flow = nil }, "also_runs": func() { o.AlsoRuns = nil }, "behaviour": func() { o.Behaviour = nil }, "other_repos": func() { o.Others = nil }} {
+		"flow": func() { o.Flow = nil }, "also_runs": func() { o.AlsoRuns = nil }, "stories": func() { o.Stories, o.Behaviour = nil, nil }, "other_repos": func() { o.Others = nil }} {
 		if _, ok := given[k]; ok {
 			dst()
 		}
@@ -702,8 +713,8 @@ func reviewSetOverview(s *Server, r *http.Request, raw json.RawMessage) (string,
 	if err := decodeArgs(raw, &o); err != nil {
 		return "", err
 	}
-	if len(o.Claims) > 12 || len(o.Unsaid) > 12 || len(o.Tables) > 16 || len(o.Flow) > 8 || len(o.AlsoRuns) > 12 || len(o.Behaviour) > 16 {
-		return "", invalidf("that is more than anyone reads at the top of a page: at most 8 claims, 16 tables, 8 steps and 16 behaviours")
+	if len(o.Claims) > 12 || len(o.Unsaid) > 12 || len(o.Tables) > 16 || len(o.Flow) > 8 || len(o.AlsoRuns) > 12 || len(o.Behaviour) > 16 || len(o.Stories) > 12 {
+		return "", invalidf("that is more than anyone reads at the top of a page: at most 8 claims, 16 tables, 8 steps and 12 stories")
 	}
 	var dropped []string
 	refs := func(list []string) []string {
@@ -793,6 +804,50 @@ func reviewSetOverview(s *Server, r *http.Request, raw json.RawMessage) (string,
 		x := &o.Behaviour[i]
 		x.Before, x.After, x.Note, x.Findings = tidy(x.Before, 240), tidy(x.After, 240), tidy(x.Note, 120), refs(x.Findings)
 	}
+	for i := range o.Stories {
+		x := &o.Stories[i]
+		x.Actor, x.Title, x.Before, x.After, x.Findings = tidy(oneline(x.Actor), 60), tidy(oneline(x.Title), 80), tidy(x.Before, 240), tidy(x.After, 240), refs(x.Findings)
+		name := cmp.Or(x.Title, fmt.Sprintf("story %d", i+1))
+		switch {
+		case x.Actor == "" || x.Title == "":
+			return "", invalidf("story %d needs an actor and a title", i+1)
+		case !slices.Contains([]string{"new", "changed", "removed", "same"}, x.Status):
+			return "", invalidf("%s: status is new, changed, removed or same", name)
+		case !slices.Contains([]string{"yes", "partly", "no"}, x.Said):
+			return "", invalidf("%s: said is yes, partly or no", name)
+		case x.Status == "changed" && (x.Before == "" || x.After == ""):
+			return "", invalidf("%s changed: say what happens before and after", name)
+		case x.Status == "removed" && x.Before == "":
+			return "", invalidf("%s is removed: say in before what happens today", name)
+		case len(x.Path) == 0 || len(x.Path) > 12:
+			return "", invalidf("%s: give its path, 1 to 12 steps", name)
+		}
+		for j := range x.Path {
+			st := &x.Path[j]
+			st.From, st.To, st.Action, st.Findings = tidy(oneline(st.From), 80), tidy(oneline(st.To), 80), tidy(oneline(st.Action), 100), refs(st.Findings)
+			if st.From == "" || st.To == "" || st.Action == "" {
+				return "", invalidf("%s, step %d: give from, to and action", name, j+1)
+			}
+			if !slices.Contains([]string{"new", "changed", "same", "removed", "breaks"}, st.Status) {
+				return "", invalidf("%s, step %d: status is new, changed, same, removed or breaks", name, j+1)
+			}
+			if st.Status == "breaks" && len(st.Findings) == 0 && st.Code == nil {
+				return "", invalidf("%s, step %d breaks: give the finding that shows it, or the code", name, j+1)
+			}
+		}
+		var tables []string
+		for _, t := range x.Tables {
+			t = strings.TrimSpace(t)
+			switch {
+			case t == "" || slices.Contains(tables, t):
+			case slices.ContainsFunc(o.Tables, func(tc TableChange) bool { return tc.Name == t }):
+				tables = append(tables, t)
+			case given["stories"] != nil:
+				return "", invalidf("%s names the table %s, which is not in tables; add it there, or leave it out", name, t)
+			}
+		}
+		x.Tables = tables
+	}
 	if len(o.Others) > 12 {
 		return "", invalidf("at most 12 other repositories; keep those the change matters to")
 	}
@@ -856,6 +911,12 @@ func overviewCode(o *ReviewOverview) []*CodeRef {
 	}
 	for i := range o.Behaviour {
 		add(o.Behaviour[i].Code)
+	}
+	for i := range o.Stories {
+		add(o.Stories[i].Code)
+		for j := range o.Stories[i].Path {
+			add(o.Stories[i].Path[j].Code)
+		}
 	}
 	for i := range o.Others {
 		add(o.Others[i].Code)

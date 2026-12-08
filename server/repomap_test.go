@@ -199,8 +199,9 @@ func TestAReviewReadsTheRepositoriesAroundIt(t *testing.T) {
 	f["evidence"] = append(f["evidence"].([]M), M{"kind": "code", "code": inWeb})
 	r.calls("master", toolCall("add_finding", f),
 		toolCall("set_overview", M{"title": "Refunds", "summary": "Refunds deposits.", "new_or_changed": answer, "foundation": answer, "behind_a_flag": answer, "does_what_it_says": answer,
-			"claims": []M{{"text": "Deposits are refunded when a lease ends.", "pr": "api#7", "holds": "yes", "actual": "It does."}},
-			"tables": []M{{"name": "Lease", "pr": "api", "status": "changed", "columns": []M{{"name": "paid_at", "type": "date", "change": "removed", "existing_rows": "Lost.", "found_in": "The report."}}}}}))
+			"claims":  []M{{"text": "Deposits are refunded when a lease ends.", "pr": "api#7", "holds": "yes", "actual": "It does."}},
+			"tables":  []M{{"name": "Lease", "pr": "api", "status": "changed", "columns": []M{{"name": "paid_at", "type": "date", "change": "removed", "existing_rows": "Lost.", "found_in": "The report."}}}},
+			"stories": []M{{"actor": "Tenant", "title": "Get the deposit back", "status": "new", "after": "It is refunded.", "said": "yes", "path": []M{{"from": "Tenant", "to": "api: leases", "action": "ends the lease", "status": "new"}}}}}))
 	r.calls("gaps", toolCall("set_overview", M{"other_repos": []M{{"repo": "web", "effect": "breaks", "text": "It reads it."}}}),
 		toolCall("set_overview", M{"other_repos": []M{{"repo": "web", "effect": "breaks", "text": "It reads it.", "findings": []string{"F1"}, "code": inWeb}}}))
 	if code, body := r.post("/review", url.Values{"pr": {"acme/api#7"}}); code != 204 {

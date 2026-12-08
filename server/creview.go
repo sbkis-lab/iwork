@@ -254,6 +254,30 @@ type BehaviourChange struct {
 	Code     *CodeRef `json:"code,omitempty"`
 }
 
+// Story is something an actor does or gets, and what the change does to it. Its
+// path is the request through the code, drawn as a sequence diagram.
+type Story struct {
+	Actor    string     `json:"actor"`
+	Title    string     `json:"title"`
+	Status   string     `json:"status"`
+	Before   string     `json:"before,omitempty"`
+	After    string     `json:"after,omitempty"`
+	Said     string     `json:"said"`
+	Path     []PathStep `json:"path,omitempty"`
+	Tables   []string   `json:"tables,omitempty"`
+	Findings []string   `json:"findings,omitempty"`
+	Code     *CodeRef   `json:"code,omitempty"`
+}
+
+type PathStep struct {
+	From     string   `json:"from"`
+	To       string   `json:"to"`
+	Action   string   `json:"action"`
+	Status   string   `json:"status"`
+	Findings []string `json:"findings,omitempty"`
+	Code     *CodeRef `json:"code,omitempty"`
+}
+
 // RepoEffect is what the change does to a repository outside it.
 type RepoEffect struct {
 	Repo     string   `json:"repo"`
@@ -279,6 +303,7 @@ type ReviewOverview struct {
 	Flow       []FlowStep        `json:"flow,omitempty"`
 	AlsoRuns   []FlowStep        `json:"also_runs,omitempty"`
 	Behaviour  []BehaviourChange `json:"behaviour,omitempty"`
+	Stories    []Story           `json:"stories,omitempty"`
 	Others     []RepoEffect      `json:"other_repos,omitempty"`
 }
 
@@ -1014,6 +1039,15 @@ func (o *ReviewOverview) rewriteRefs(refs map[string]string) {
 	for i := range o.Behaviour {
 		text(&o.Behaviour[i].Before, &o.Behaviour[i].After, &o.Behaviour[i].Note)
 		list(&o.Behaviour[i].Findings)
+	}
+	for i := range o.Stories {
+		x := &o.Stories[i]
+		text(&x.Before, &x.After)
+		list(&x.Findings)
+		for j := range x.Path {
+			text(&x.Path[j].Action)
+			list(&x.Path[j].Findings)
+		}
 	}
 	for i := range o.Others {
 		text(&o.Others[i].Text)

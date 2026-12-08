@@ -1415,6 +1415,20 @@
       lineForm(n);
       return;
     }
+    var tb = e.target.closest(".cr-tbl");
+    if (tb) {
+      var on = !tb.classList.contains("on");
+      document.querySelectorAll(".cr-tbl.on, .cr-er .hl").forEach(function (el) { el.classList.remove("on", "hl"); });
+      var hit = null;
+      if (on) {
+        tb.classList.add("on");
+        document.querySelectorAll(".cr-er rect[data-table]").forEach(function (r) {
+          if (r.getAttribute("data-table") === tb.dataset.table) { r.classList.add("hl"); hit = hit || r; }
+        });
+      }
+      if (hit) hit.scrollIntoView({ block: "center", behavior: "smooth" });
+      return;
+    }
     var a = e.target.closest("[data-askabout]");
     var box = document.getElementById("cr-askbox");
     if (a && box) {
