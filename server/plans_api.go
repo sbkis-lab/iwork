@@ -18,6 +18,12 @@ func (s *Server) planRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/plans/{id}/unlink", s.apiPlanLink(false))
 	m.HandleFunc("GET /api/plans/{id}/sections/{kind}", s.apiPlanSection)
 	m.HandleFunc("PUT /api/plans/{id}/sections/{kind}", s.apiPutPlanSection)
+	m.HandleFunc("PUT /api/plans/{id}/parts/{kind}", s.apiPutPlanPart)
+	m.HandleFunc("POST /api/plans/{id}/parts/{kind}", s.apiAddPlanPart)
+	m.HandleFunc("POST /api/plans/{id}/parts/{kind}/{ref}", s.apiEditPlanPart)
+	m.HandleFunc("DELETE /api/plans/{id}/parts/{kind}/{ref}", s.apiRemovePlanPart)
+	m.HandleFunc("POST /api/plans/{id}/parts/model/{ref}/fields", s.apiPlanField)
+	m.HandleFunc("POST /api/plans/{id}/parts/flow/{ref}/steps", s.apiFlowStep)
 	m.HandleFunc("POST /api/plans/{id}/{items}", s.apiAddPlanItem)
 	m.HandleFunc("POST /api/plans/{id}/{items}/{n}", s.apiEditPlanItem)
 	m.HandleFunc("DELETE /api/plans/{id}/{items}/{n}", s.apiRemovePlanItem)
@@ -139,7 +145,7 @@ func (s *Server) apiEditPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, err := s.store.EditPlan(r.Context(), p.ID, PlanEdit{Title: formField(r, "title"), State: formField(r, "state")})
+	p, err := s.store.EditPlan(r.Context(), p.ID, PlanEdit{Title: formField(r, "title"), Summary: formField(r, "summary"), State: formField(r, "state")})
 	if err != nil {
 		fail(w, err, "plan")
 		return
@@ -361,4 +367,123 @@ func criterionEdit(r *http.Request, pos *int) (CriterionEdit, error) {
 func stepEdit(r *http.Request, pos *int) StepEdit {
 	return StepEdit{Title: formField(r, "title"), Brief: formField(r, "brief"), Repos: formField(r, "repos"), DoD: formField(r, "dod"),
 		Size: formField(r, "size"), AgentType: formField(r, "agent_type"), Model: formField(r, "model"), Position: pos}
+}
+
+func (s *Server) apiPutPlanPart(w http.ResponseWriter, r *http.Request) {
+	p, _, ok := s.planRef(w, r)
+	if !ok {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 256<<10))
+	if err != nil {
+		writeText(w, http.StatusBadRequest, "could not read the part")
+		return
+	}
+	var n int64
+	if v := r.URL.Query().Get("n"); v != "" {
+		if n, err = strconv.ParseInt(v, 10, 64); err != nil || n < 1 {
+			writeText(w, http.StatusBadRequest, "'"+v+"' is not a part number")
+			return
+		}
+	}
+	id, err := s.store.PutPlanPart(r.Context(), p.ID, r.PathValue("kind"), body, n)
+	if err != nil {
+		fail(w, err, "plan "+p.Ref())
+		return
+	}
+	writeText(w, http.StatusOK, strconv.FormatInt(id, 10))
+}
+
+func partEdit(r *http.Request, pos *int) PartEdit {
+	return PartEdit{Name: formField(r, "name"), Status: formField(r, "status"), Repo: formField(r, "repo"), Note: formField(r, "note"),
+		Before: formField(r, "before"), After: formField(r, "after"), Effect: formField(r, "effect"), Text: formField(r, "text"),
+		Holds: formField(r, "holds"), Actual: formField(r, "actual"), Source: formField(r, "source"), Position: pos}
+}
+
+func (s *Server) apiAddPlanPart(w http.ResponseWriter, r *http.Request) {
+	p, _, ok := s.planRef(w, r)
+	if !ok {
+		return
+	}
+	pos, err := formPosition(r)
+	if err != nil {
+		fail(w, err, "position")
+		return
+	}
+	id, err := s.store.AddPlanPart(r.Context(), p.ID, r.PathValue("kind"), partEdit(r, pos))
+	if err != nil {
+		fail(w, err, "plan "+p.Ref())
+		return
+	}
+	writeText(w, http.StatusCreated, strconv.FormatInt(id, 10))
+}
+
+func (s *Server) apiEditPlanPart(w http.ResponseWriter, r *http.Request) {
+	p, _, ok := s.planRef(w, r)
+	if !ok {
+		return
+	}
+	pos, err := formPosition(r)
+	if err != nil {
+		fail(w, err, "position")
+		return
+	}
+	if err := s.store.EditPlanPart(r.Context(), p.ID, r.PathValue("kind"), r.PathValue("ref"), partEdit(r, pos)); err != nil {
+		fail(w, err, "plan "+p.Ref())
+		return
+	}
+	writeText(w, http.StatusOK, r.PathValue("ref"))
+}
+
+func (s *Server) apiRemovePlanPart(w http.ResponseWriter, r *http.Request) {
+	p, _, ok := s.planRef(w, r)
+	if !ok {
+		return
+	}
+	if err := s.store.RemovePlanPart(r.Context(), p.ID, r.PathValue("kind"), r.PathValue("ref")); err != nil {
+		fail(w, err, "plan "+p.Ref())
+		return
+	}
+	writeText(w, http.StatusOK, "removed")
+}
+
+func (s *Server) apiPlanField(w http.ResponseWriter, r *http.Request) {
+	p, _, ok := s.planRef(w, r)
+	if !ok {
+		return
+	}
+	pos, err := formPosition(r)
+	if err != nil {
+		fail(w, err, "position")
+		return
+	}
+	e := FieldEdit{Change: formField(r, "change"), Type: formField(r, "type"), Choices: formField(r, "choices"), Detail: formField(r, "detail"),
+		Existing: formField(r, "existing_rows"), References: formField(r, "references"), Status: formField(r, "status"), Repo: formField(r, "repo"),
+		Position: pos, Remove: r.FormValue("rm") == "1"}
+	id, err := s.store.SetPlanField(r.Context(), p.ID, r.PathValue("ref"), r.FormValue("field"), e)
+	if err != nil {
+		fail(w, err, "plan "+p.Ref())
+		return
+	}
+	writeText(w, http.StatusOK, strconv.FormatInt(id, 10))
+}
+
+func (s *Server) apiFlowStep(w http.ResponseWriter, r *http.Request) {
+	p, _, ok := s.planRef(w, r)
+	if !ok {
+		return
+	}
+	pos, err := formPosition(r)
+	if err != nil {
+		fail(w, err, "position")
+		return
+	}
+	e := FlowStepEdit{Repo: formField(r, "repo"), Detail: formField(r, "detail"), Status: formField(r, "status"), Gate: formField(r, "gate"),
+		Position: pos, Remove: r.FormValue("rm") == "1"}
+	id, err := s.store.SetFlowStep(r.Context(), p.ID, r.PathValue("ref"), r.FormValue("title"), e)
+	if err != nil {
+		fail(w, err, "plan "+p.Ref())
+		return
+	}
+	writeText(w, http.StatusOK, strconv.FormatInt(id, 10))
 }

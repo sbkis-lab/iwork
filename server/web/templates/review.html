@@ -22,30 +22,21 @@
 {{if .Sizing}}<p class="cr-wait">Sorting the changed files…</p>{{end}}
 {{if .Bar}}<section class="cr-size" aria-label="What the change is made of"><div class="cr-bar">{{range .Bar}}<i class="b-{{.Class}}" style="flex-grow:{{.Lines}}"></i>{{end}}</div><ul>{{range .Bar}}<li><i class="b-{{.Class}}"></i>{{.Lines}} {{.Label}}</li>{{end}}</ul></section>{{end}}
 
-{{if or .Claims .O.Unsaid}}<section class="cr-sec"><h2>What the PRs say, and what the code does</h2><div class="cr-panel">
-{{if .Claims}}<table class="cr-t"><thead><tr><th class="w40">The PR says</th><th>Holds?</th><th>What the code does</th></tr></thead><tbody>
-{{range .Claims}}<tr><td>{{if .Inferred}}{{rt .Text}}<small>inferred from the code in {{.PR}}</small>{{else}}“{{qt .Text}}”<small>{{.PR}}</small>{{end}}</td><td>{{if eq .Holds "yes"}}<span class="cr-chip t-good">yes</span>{{else if eq .Holds "some"}}<span class="cr-chip t-warn">in some cases</span>{{else}}<span class="cr-chip t-bad">no</span>{{end}}</td><td>{{rt .Actual}} {{template "crrefs" .Findings}}{{with .View}}<details class="cr-show"><summary>Show the code</summary>{{template "crcode" .}}</details>{{end}}</td></tr>{{end}}</tbody></table>{{end}}
-{{with .O.Unsaid}}<div class="cr-unsaid"><h3>Done, but not mentioned in any PR</h3><ul>{{range .}}<li>{{rt .Text}} {{template "crrefs" .Findings}}</li>{{end}}</ul></div>{{end}}
-</div></section>{{end}}
+{{with .Outline}}{{if or .Claims $.O.Unsaid}}<section class="cr-sec"><h2>What the PRs say, and what the code does</h2><div class="cr-panel">
+{{if .Claims}}{{template "crclaims" .}}{{end}}
+{{with $.O.Unsaid}}<div class="cr-unsaid"><h3>Done, but not mentioned in any PR</h3><ul>{{range .}}<li>{{rt .Text}} {{template "crrefs" .Findings}}</li>{{end}}</ul></div>{{end}}
+</div></section>{{end}}{{end}}
 
 {{if .Stories}}<section class="cr-sec" id="stories"><h2>What changes, for whom</h2>
 {{range .Stories}}<div class="cr-actor"><h3>{{.Actor}}</h3>{{range .Stories}}{{template "crstory" .}}{{end}}</div>{{end}}</section>{{end}}
 
-{{if .Diagram}}<section class="cr-sec" id="data-model"><h2>Data model</h2><div class="cr-panel">{{with .Diagram}}<div class="cr-scroll"><svg class="cr-er" viewBox="0 0 {{.W}} {{.H}}" width="{{.W}}" height="{{.H}}" role="img" aria-label="The tables this change touches and how they relate">
-{{range .Lines}}<path class="l-{{.Class}}" d="{{.Path}}"/>{{end}}
-{{range $b := .Boxes}}<rect class="b-{{.Status}}" data-table="{{.Full}}" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}" rx="5"/><text class="nm" x="{{.X}}" y="{{.Y}}" dx="12" dy="22">{{.Name}}</text>{{range $r := .Rows}}<text class="c-{{.Class}}{{if eq $b.Status "new"}} c-new{{end}}" x="{{$b.X}}" y="{{.Y}}" dx="12">{{.Text}}</text>{{with .Type}}<text class="ty" x="{{$b.Right}}" y="{{$r.Y}}" dx="-12">{{with $r.Full}}<title>{{.}}</title>{{end}}{{.}}</text>{{end}}{{end}}{{end}}</svg></div>
-<ul class="cr-legend"><li><i class="k-new"></i>new</li><li><i class="k-chg"></i>changed</li><li><i class="k-del"></i>removed</li><li><i class="k-old"></i>already exists</li>{{with .Overlap}}<li><i class="k-dash"></i>{{.}}</li>{{end}}</ul>{{end}}</div>
-{{range .Changed}}<div class="cr-panel"><h3>{{if eq .Status "removed"}}Removed table: {{else}}Changes to an existing table: {{end}}{{.Name}}</h3><div class="cr-scroll"><table class="cr-t"><thead><tr><th>Column</th><th>Type</th><th>Change</th><th>Rows that already exist</th><th>Found in</th></tr></thead><tbody>
-{{range .Columns}}{{if ne .Change "same"}}<tr><td><code class="k-{{.Change}}">{{if eq .Change "added"}}+ {{else if eq .Change "removed"}}− {{else}}~ {{end}}{{.Name}}</code></td><td class="ty">{{.Type}}</td><td>{{title .Change}}{{with .Detail}}. {{rt .}}{{end}}</td><td>{{rt .Existing}}</td><td>{{rt .UsedBy}} {{template "crrefs" .Findings}}</td></tr>{{end}}{{end}}</tbody></table></div>{{with .View}}{{template "crcode" .}}{{end}}</div>{{end}}</section>{{end}}
+{{with .Outline}}{{if .Diagram}}<section class="cr-sec" id="data-model"><h2>Data model</h2>{{template "crmodel" .}}</section>{{end}}{{end}}
 
-{{if .O.Flow}}<section class="cr-sec"><h2>How it works</h2><ol class="cr-flow">{{range .O.Flow}}<li>{{template "crstep" .}}</li>{{end}}</ol>
-{{with .O.AlsoRuns}}<h3>Also runs</h3><ul class="cr-flow also">{{range .}}<li>{{template "crstep" .}}</li>{{end}}</ul>{{end}}</section>{{end}}
+{{with .Outline}}{{if .Flows}}<section class="cr-sec"><h2>How it works</h2>{{template "crflows" .}}</section>{{end}}{{end}}
 
-{{if .Behaviour}}<section class="cr-sec"><h2>Behaviour</h2><div class="cr-panel"><table class="cr-t"><thead><tr><th>Today</th><th>After this change</th><th>Does a PR say so?</th></tr></thead><tbody>
-{{range .Behaviour}}<tr><td class="muted">{{rt .Before}}</td><td>{{rt .After}}{{with .View}}<details class="cr-show"><summary>Show the code</summary>{{template "crcode" .}}</details>{{end}}</td><td><span class="cr-chip {{if eq .Said "yes"}}t-good{{else}}t-warn{{end}}">{{.Said}}</span> {{with .Note}}<span class="muted">{{rt .}}</span> {{end}}{{template "crrefs" .Findings}}</td></tr>{{end}}</tbody></table></div></section>{{end}}
+{{with .Outline}}{{if .Behaviour}}<section class="cr-sec"><h2>Behaviour</h2>{{template "crbehaviour" .}}</section>{{end}}{{end}}
 
-{{if .Others}}<section class="cr-sec"><h2>Other repositories</h2><div class="cr-panel"><table class="cr-t"><thead><tr><th>Repository</th><th>Effect</th><th>What happens to it</th></tr></thead><tbody>
-{{range .Others}}<tr><td><code class="k-repo">{{.Repo}}</code></td><td>{{if eq .Effect "breaks"}}<span class="cr-chip t-bad">breaks</span>{{else if eq .Effect "works"}}<span class="cr-chip t-good">still works</span>{{else}}<span class="cr-chip t-plain">unaffected</span>{{end}}</td><td>{{rt .Text}} {{template "crrefs" .Findings}}{{with .View}}<details class="cr-show"><summary>Show the code</summary>{{template "crcode" .}}</details>{{end}}</td></tr>{{end}}</tbody></table></div></section>{{end}}
+{{with .Outline}}{{if .Others}}<section class="cr-sec"><h2>Other repositories</h2>{{template "crothers" .}}</section>{{end}}{{end}}
 
 <section class="cr-sec" id="findings"><h2>Findings <span class="count">{{len .Findings}}</span></h2>
 {{if .Findings}}<p class="muted">Foundation first. Tick what you want to raise. To add a comment of your own, click a line number in any changed code.</p>{{else if not $c.Busy}}<p class="muted">{{if eq $c.State "failed"}}None yet.{{else}}The agents found nothing to raise.{{end}}</p>{{end}}
@@ -76,8 +67,6 @@
 
 {{define "cranswer"}}{{with .B}}<div><span>{{$.A}}</span><b class="t-{{.Tone}}">{{.Label}}</b><p>{{rt .Text}}</p></div>{{end}}{{end}}
 
-{{define "crtone"}}{{if or (eq . "removed") (eq . "breaks")}}bad{{else if eq . "new"}}good{{else if eq . "changed"}}warn{{else}}plain{{end}}{{end}}
-
 {{define "crstory"}}<details class="cr-story"{{if .Open}} open{{end}}><summary><span class="cr-chip t-{{template "crtone" .Status}}">{{.Status}}</span><b>{{.Title}}</b>{{if .Breaks}}<span class="cr-chip t-bad">breaks a client</span>{{end}}<span class="cr-chip t-{{if eq .Said "yes"}}plain{{else}}warn{{end}}">{{if eq .Said "yes"}}a PR says so{{else if eq .Said "partly"}}a PR says part of it{{else}}no PR says so{{end}}</span>{{template "crrefs" .Findings}}</summary><div class="cr-story-b">
 {{if or .Before .After}}<dl class="cr-ba">{{with .Before}}<dt>Today</dt><dd class="muted">{{rt .}}</dd>{{end}}{{with .After}}<dt>After</dt><dd>{{rt .}}</dd>{{end}}</dl>{{end}}
 {{with .Seq}}{{$d := .}}<div class="cr-scroll"><svg class="cr-seq" viewBox="0 0 {{.W}} {{.H}}" width="{{.W}}" height="{{.H}}" role="img" aria-label="The request's path through the code, step by step"><defs>{{range $k := .Kinds}}<marker id="ar{{$d.ID}}-{{$k}}" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="m-{{$k}}" d="M0 0L10 5L0 10z"/></marker>{{end}}</defs>
@@ -88,10 +77,6 @@
 {{with .Tables}}<p class="cr-touch"><span class="muted">Tables it reads or writes:</span> {{range .}}<button type="button" class="cr-tbl" data-table="{{.}}">{{.}}</button> {{end}}</p>{{end}}
 {{with .View}}<details class="cr-show"><summary>Show the code</summary>{{template "crcode" .}}</details>{{end}}
 </div></details>{{end}}
-
-{{define "crrefs"}}{{range .}}<a class="cr-ref" href="#{{.}}" data-go="{{.}}">{{.}}</a> {{end}}{{end}}
-
-{{define "crstep"}}<span class="rp">{{.PR}}</span><b>{{.Title}}</b>{{with .Detail}}<span class="dt">{{rt .}}</span>{{end}}<span class="cr-tags"><span class="cr-chip t-{{if eq .Status "removed"}}bad{{else if eq .Status "existing"}}plain{{else if eq .Status "new"}}good{{else}}warn{{end}}">{{.Status}}</span>{{if eq .Gate "flag"}}<span class="cr-chip t-good">behind a flag</span>{{else if eq .Gate "none"}}{{if ne .Status "existing"}}<span class="cr-chip t-bad">no flag</span>{{end}}{{else if eq .Gate "upstream"}}<span class="cr-chip t-plain">runs when called</span>{{end}}{{template "crrefs" .Findings}}</span>{{end}}
 
 {{define "crtags"}}{{if .Outcome}}<span class="cr-chip t-{{.OutcomeTone}}">{{.OutcomeLabel}}</span>{{end}}{{if .New}}<span class="cr-chip t-warn">new</span>{{end}}{{if eq .Source "operator"}}<span class="cr-chip t-good">yours</span>{{else}}<span class="cr-chip {{if eq .Severity "blocking"}}t-bad{{else if eq .Severity "should_fix"}}t-warn{{else}}t-plain{{end}}">{{.SeverityLabel}}</span><span class="cr-chip t-area">{{.Area}}</span>{{range .Tags}}<span class="cr-chip t-plain">{{.}}</span>{{end}}{{end}}{{end}}
 
@@ -112,10 +97,6 @@
 {{define "crshow"}}{{range .}}{{if .Pair}}<div class="cr-pair">{{template "crevidence" .}}{{template "crevidence" .Pair}}</div>{{else}}{{template "crevidence" .}}{{end}}{{end}}{{end}}
 
 {{define "crevidence"}}{{if .View}}{{template "crcode" .View}}{{else if .Options}}<div class="cr-opts">{{range .Options}}<div{{if .Better}} class="better"{{end}}><h4>{{.Title}}</h4><ul>{{range .Points}}<li>{{rt .}}</li>{{end}}</ul></div>{{end}}</div>{{else if eq .Kind "output"}}<div class="cr-quote out"><span class="src">{{.Label}}{{with .Source}} · {{.}}{{end}}</span><pre>{{.Text}}</pre></div>{{else}}<blockquote class="cr-quote"><span class="src">{{with .Label}}{{.}} · {{end}}{{.Source}}{{if not .Checked}} · iwork could not check this quote{{end}}</span>{{qt .Text}}</blockquote>{{end}}{{end}}
-
-{{define "crcode"}}<figure class="cr-code"{{if .Commentable}} data-pr="{{.PR}}" data-path="{{.Path}}" data-head="{{.Head}}"{{with .OldPath}} data-oldpath="{{.}}"{{end}}{{end}}><figcaption><span class="fp">{{.Repo}} · {{.Path}}</span>{{with .At}} <span class="cr-chip t-plain" title="The code as it was at this commit">at {{.}}</span>{{end}}{{with .Chip}} <span class="cr-chip t-{{if eq . "new file"}}good{{else if eq . "deleted"}}bad{{else}}plain{{end}}">{{.}}</span>{{end}}{{with .Label}} <span class="lb">{{.}}</span>{{end}}</figcaption>{{if .Err}}<p class="quiet-line">{{.Err}}</p>{{else}}{{template "crlines" .}}{{end}}</figure>{{end}}
-
-{{define "crlines"}}{{$v := .}}<div class="cr-lines">{{range .Lines}}<div class="ln{{with .Kind}} {{.}}{{end}}{{if .Key}} key{{end}}">{{if and $v.Commentable .Kind}}<button type="button" class="no" data-line="{{.Num}}"{{if eq .Kind "del"}} data-old="1"{{end}} aria-label="Comment on {{if eq .Kind "del"}}removed{{else}}added{{end}} line {{.Num}}">{{.Num}}</button>{{else}}<span class="no">{{.Num}}</span>{{end}}<span class="sg">{{.Sign}}</span><span class="tx">{{.HTML}}</span></div>{{end}}</div>{{end}}
 
 {{define "crfilerow"}}<details class="cr-file" id="{{.DomID}}" data-src="{{.URL}}"><summary><span class="fp">{{.F.PR}} · {{.F.Path}}</span>{{with .F.Note}}<span class="muted">{{.}}</span>{{end}}{{with .F.Finding}}<a class="cr-ref" href="#{{.}}" data-go="{{.}}">{{.}}</a>{{end}}<span class="n">{{.F.Lines}} lines</span></summary><div class="cr-hunks" id="{{.DomID}}-h"><p class="quiet-line">Loading…</p></div></details>{{end}}
 

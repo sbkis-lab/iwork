@@ -587,6 +587,35 @@ func writePlans(t *testing.T, s *Store, p Project) {
 		}
 	}
 	writePlanTemplates(t, s, p)
+	writePlanParts(t, s, pl)
+}
+
+// writePlanParts fills what schema v37 added: a plan's summary and one design
+// part of each kind.
+func writePlanParts(t *testing.T, s *Store, pl Plan) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := s.EditPlan(ctx, pl.ID, PlanEdit{Summary: ptr("Tenants pay by card.")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetPlanField(ctx, pl.ID, "Invoice", "state", FieldEdit{Type: ptr("text"), Choices: ptr("draft|paid"), References: ptr("Customer"), Repo: ptr("api")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetFlowStep(ctx, pl.ID, "Pay", "Tenant pays", FlowStepEdit{Repo: ptr("web"), Gate: ptr("flag")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		kind string
+		e    PartEdit
+	}{
+		{"behaviour", PartEdit{Before: ptr("by transfer"), After: ptr("by card")}},
+		{"repo", PartEdit{Repo: ptr("web"), Effect: ptr("works"), Text: ptr("reads the state")}},
+		{"claim", PartEdit{Text: ptr("No card payments today"), Holds: ptr("yes"), Source: ptr("plan analyzer")}},
+	} {
+		if _, err := s.AddPlanPart(ctx, pl.ID, x.kind, x.e); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // writePlanTemplates fills what schema v36 added: an edit of the built-in

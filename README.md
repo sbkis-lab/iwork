@@ -901,14 +901,38 @@ holds that, in the server, and a plan's **lead** writes it with you.
 
 The lead is a Claude session in the project's workspace, in its own window
 (`plan-<id>`) or held by iwork, beside the master but never the master: the
-master is busy running tasks, and the lead is told not to involve it. It picks
-the sections the feature needs (why, today, data-model, behaviour, contracts,
-flows, risk, prior-art, dod), adds stories, criteria and steps with `iwork
-plan`, and records its decisions and open questions with `iwork decided` and
-`iwork todo --decide`, which are filed under the plan. `iwork plan show`
-prints it all, with a "Ready to execute?" check: every story has criteria, no
-open question or todo blocks a step, and every step has a brief, a definition of done
-and its dependencies.
+master is busy running tasks, and the lead is told not to involve it. It adds
+stories, criteria and steps with `iwork plan`, and records its decisions and
+open questions with `iwork decided` and `iwork todo --decide`, which are filed
+under the plan. `iwork plan show` prints it all, with a "Ready to execute?"
+check: every story has criteria, no open question or todo blocks a step, and
+every step has a brief, a definition of done and its dependencies.
+
+The design is structured, in the shapes a code review's overview uses, so the
+plan's page draws it with the review's components and a review of what was
+built can later be set beside it:
+
+```bash
+iwork plan model field Invoice state --type text --choices "draft|paid" --repo rent-api
+iwork plan flow step "Pay an invoice" "Tenant pays" --repo web --gate flag
+iwork plan behaviour add --before "pays by transfer" --after "pays by card"
+iwork plan repo add finance-frontend --effect works "reads the invoice state"
+iwork plan claim add --holds some --actual "old invoices have one" --source "plan analyzer" "Invoices have no state"
+```
+
+Each is also written whole as JSON with `put -f -` (`iwork plan -h` shows the
+shapes). Prose sections stay for what has no shape: why, today, risk,
+prior-art and dod, and data-model, behaviour, contracts and flows as notes on
+what the design cannot hold. `iwork plan summary` sets the one line that
+opens the page.
+
+The plan's page puts what needs you first: the summary, counts, the ready
+check, and **Needs your decision**, the open questions with the lead's
+recommendation and the steps each one blocks, answered from there to the lead.
+Tabs hold the rest, compact until opened: the design, stories by actor, steps
+with their dependencies as chips, decisions one line each, the sections as an
+outline, and the consults. The tab is in the address, so a link or a refresh
+keeps it.
 
 A plan is made from a **plan template** (`--template <slug>`; the panel's
 Agents page lists, edits and makes them): the agent type the lead runs as,

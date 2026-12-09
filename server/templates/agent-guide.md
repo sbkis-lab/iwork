@@ -225,12 +225,24 @@ decided` and `iwork todo --decide` are recorded as the plan's:
 
 ```bash
 iwork plan show                              # the plan, and what it still lacks
-iwork plan section put data-model -f -       # a section, markdown, from stdin
+iwork plan summary "Tenants pay by card"     # the outcome, in one line
+iwork plan section put why -f -              # a section, markdown, from stdin
 iwork plan story add --actor Tenant --change new "pays by card"
 iwork plan criterion add --story 1 "Given a card, when paying, then it is charged"
 iwork plan step add "schema" --brief-file brief.md --dod "migrated" --repos "api" --size small
 iwork plan link step:2 depends_on step:1     # also covers story:N, builds_on section:<kind>
+iwork plan model field Invoice state --type text --choices "draft|paid"
+iwork plan flow step "Pay an invoice" "Tenant pays" --repo web --gate flag
+iwork plan behaviour add --before "by transfer" --after "by card"
+iwork plan repo add web --effect works "reads the state"
+iwork plan claim add --holds yes --source "plan analyzer" "Invoices have no state today"
 ```
+
+The data model, flows, behaviour, other repositories and checked claims are
+structured, in the shapes a code review uses, and the plan's page draws them as
+one; prose sections are for why, today, risk, prior art and the definition of
+done, and notes the design cannot hold. Put your recommendation in a `--decide`
+question after "Recommend:", so the page shows it apart.
 
 A plan is made from a plan template, which names the companions its lead may
 consult (the plan analyzer, by default). Ask one with `iwork consult <slug>

@@ -24,6 +24,7 @@ type Plan struct {
 	TaskID      string `json:"task_id,omitempty"`
 	TaskName    string `json:"task,omitempty"`
 	Title       string `json:"title"`
+	Summary     string `json:"summary,omitempty"`
 	State       string `json:"state"`
 	Template    string `json:"template"`
 	CreatedAt   string `json:"created_at"`
@@ -119,10 +120,10 @@ type PlanSectionKind struct {
 var PlanSections = []PlanSectionKind{
 	{"why", "Why", "the problem, who has it, the outcome, how we will know it worked, and the non-goals"},
 	{"today", "Today", "how it works now, with evidence: code paths, screens, data"},
-	{"data-model", "Data model", "entities, fields, constraints and indexes before and after, an ER diagram, migrations and backfills on production data"},
-	{"behaviour", "Behaviour", "state machines: states, transitions, retries, failures, idempotency, and where a record is in its lifecycle"},
+	{"data-model", "Data model", "notes beyond the model parts: constraints and indexes, migrations and backfills on production data"},
+	{"behaviour", "Behaviour", "notes beyond the behaviour parts: state machines, retries, failures, idempotency, where a record is in its lifecycle"},
 	{"contracts", "Contracts", "API endpoints, events, webhooks and contracts between repos, and how old clients keep working"},
-	{"flows", "Flows", "screens and flows, with their empty, loading, error and permission states"},
+	{"flows", "Flows", "notes beyond the flow parts: screens, with their empty, loading, error and permission states"},
 	{"risk", "Risk", "permissions and tenancy, money, security, performance, observability, rollout and rollback"},
 	{"prior-art", "Prior art", "what already exists in our repos to reuse, and how others solve it"},
 	{"dod", "Definition of done", "required tests, the reviews and sign-offs that must pass, docs, the deploy and how it is verified"},
@@ -149,14 +150,14 @@ func planID(ref string) (int64, error) {
 	return id, nil
 }
 
-const planCols = `l.id, l.project_id, coalesce(p.name, ''), coalesce(l.task_id, ''), coalesce(t.name, ''), l.title, l.state, l.template,
+const planCols = `l.id, l.project_id, coalesce(p.name, ''), coalesce(l.task_id, ''), coalesce(t.name, ''), l.title, l.summary, l.state, l.template,
 	l.created_at, l.updated_at, coalesce(l.approved_at, ''), l.approved_by`
 
 const planFrom = ` FROM plans l LEFT JOIN projects p ON p.id = l.project_id LEFT JOIN tasks t ON t.id = l.task_id `
 
 func scanPlan(row interface{ Scan(...any) error }) (Plan, error) {
 	var p Plan
-	err := row.Scan(&p.ID, &p.ProjectID, &p.ProjectName, &p.TaskID, &p.TaskName, &p.Title, &p.State, &p.Template, &p.CreatedAt, &p.UpdatedAt, &p.ApprovedAt, &p.ApprovedBy)
+	err := row.Scan(&p.ID, &p.ProjectID, &p.ProjectName, &p.TaskID, &p.TaskName, &p.Title, &p.Summary, &p.State, &p.Template, &p.CreatedAt, &p.UpdatedAt, &p.ApprovedAt, &p.ApprovedBy)
 	return p, err
 }
 
@@ -239,14 +240,13 @@ func (s *Store) CreatePlan(ctx context.Context, sc Scope, title, template string
 }
 
 type PlanEdit struct {
-	Title *string
-	State *string
+	Title   *string
+	Summary *string
+	State   *string
 }
 
-// EditPlan renames a plan or moves it between drafting and dropped; approving
-// one waits on its ready check.
-// EditPlan renames a plan, or moves it between drafting and dropped; the
-// other states come with approving and executing it.
+// EditPlan renames a plan, sets its summary, or moves it between drafting and
+// dropped; the other states come with approving and executing it.
 func (s *Store) EditPlan(ctx context.Context, id int64, e PlanEdit) (Plan, error) {
 	var to string
 	if e.State != nil {
@@ -271,13 +271,16 @@ func (s *Store) EditPlan(ctx context.Context, id int64, e PlanEdit) (Plan, error
 				return invalidf("a plan needs a title")
 			}
 		}
+		if e.Summary != nil {
+			p.Summary = tidy(oneline(*e.Summary), 240)
+		}
 		if to != "" && to != p.State {
 			if p.State != "drafting" && p.State != "dropped" {
 				return conflictf("plan %s is %s; only a drafting or dropped plan changes state by hand", p.Ref(), p.State)
 			}
 			p.State = to
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE plans SET title = ?, state = ?, updated_at = ? WHERE id = ?`, p.Title, p.State, s.at(), id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE plans SET title = ?, summary = ?, state = ?, updated_at = ? WHERE id = ?`, p.Title, p.Summary, p.State, s.at(), id); err != nil {
 			return err
 		}
 		return s.change(ctx, tx, "plan", p.ProjectID, p.TaskID)
@@ -311,12 +314,14 @@ func (s *Store) planWrite(ctx context.Context, planID int64, fn func(tx *sql.Tx,
 	})
 }
 
-// A plan's stories, criteria and steps are each kept in an order of their
-// own: a criterion among those of its story, or of the feature.
+// A plan's stories, criteria, steps and parts are each kept in an order of
+// their own: a criterion among those of its story, or of the feature; a part
+// among those of its kind.
 type planItems struct {
 	table string
 	what  string
-	// groupCol is the column a criterion is ordered within; empty for the rest.
+	// groupCol is the column an item is ordered within; empty when the plan
+	// has one order of them.
 	groupCol string
 }
 
@@ -326,17 +331,18 @@ var (
 	stepItems      = planItems{"plan_steps", "step", ""}
 )
 
-func (k planItems) groupWhere(group int64) (string, []any) {
+// groupWhere reads a group of 0 as none: a criterion of the feature.
+func (k planItems) groupWhere(group any) (string, []any) {
 	if k.groupCol == "" {
 		return "", nil
 	}
-	if group == 0 {
+	if group == int64(0) || group == 0 {
 		return " AND " + k.groupCol + " IS NULL", nil
 	}
 	return " AND " + k.groupCol + " = ?", []any{group}
 }
 
-func (k planItems) next(ctx context.Context, tx *sql.Tx, planID, group int64) (int, error) {
+func (k planItems) next(ctx context.Context, tx *sql.Tx, planID int64, group any) (int, error) {
 	where, args := k.groupWhere(group)
 	var n int
 	err := tx.QueryRowContext(ctx, "SELECT coalesce(max(position), 0) + 1 FROM "+k.table+" WHERE plan_id = ?"+where, append([]any{planID}, args...)...).Scan(&n)
@@ -360,7 +366,7 @@ func (k planItems) group(ctx context.Context, tx *sql.Tx, planID, id int64) (int
 
 // place puts an item at a position (1-based; past the end is the end) among
 // its group, and numbers the group from 1 again.
-func (k planItems) place(ctx context.Context, tx *sql.Tx, planID, group, id int64, at int) error {
+func (k planItems) place(ctx context.Context, tx *sql.Tx, planID int64, group any, id int64, at int) error {
 	where, args := k.groupWhere(group)
 	rows, err := tx.QueryContext(ctx, "SELECT id FROM "+k.table+" WHERE plan_id = ? AND id != ?"+where+" ORDER BY position, id", append([]any{planID, id}, args...)...)
 	if err != nil {
@@ -390,7 +396,7 @@ func (k planItems) place(ctx context.Context, tx *sql.Tx, planID, group, id int6
 }
 
 // renumber closes the gap an item left in its group.
-func (k planItems) renumber(ctx context.Context, tx *sql.Tx, planID, group int64) error {
+func (k planItems) renumber(ctx context.Context, tx *sql.Tx, planID int64, group any) error {
 	where, args := k.groupWhere(group)
 	rows, err := tx.QueryContext(ctx, "SELECT id FROM "+k.table+" WHERE plan_id = ?"+where+" ORDER BY position, id", append([]any{planID}, args...)...)
 	if err != nil {
@@ -1006,6 +1012,7 @@ type PlanView struct {
 	Steps     []PlanStep        `json:"steps"`
 	Decisions []LogEntry        `json:"decisions"`
 	Questions []PlanQuestion    `json:"questions"`
+	Design    PlanDesign        `json:"design"`
 	Lead      *Session          `json:"lead,omitempty"`
 	Ready     []ReadyItem       `json:"ready"`
 	PanelURL  string            `json:"url,omitempty"`
@@ -1137,6 +1144,9 @@ func (s *Store) planView(ctx context.Context, id int64, answers bool) (PlanView,
 		}
 	}
 	if v.Steps, err = s.planSteps(ctx, p, v.Stories); err != nil {
+		return v, err
+	}
+	if v.Design, err = s.planDesign(ctx, p.ID); err != nil {
 		return v, err
 	}
 	if v.Decisions, err = s.Log(ctx, LogFilter{PlanID: p.ID, Kind: "decision", Asc: true}); err != nil {
@@ -1378,6 +1388,9 @@ func (v PlanView) Text() string {
 		fmt.Fprintf(&b, ", task %s", v.TaskName)
 	}
 	b.WriteString(")\n")
+	if v.Summary != "" {
+		fmt.Fprintf(&b, "Summary: %s\n", v.Summary)
+	}
 	if v.Lead != nil {
 		fmt.Fprintf(&b, "Lead: live on %s%s, session %s\n", v.Lead.ServerName, unknownMark(*v.Lead), v.Lead.ID)
 	} else {
@@ -1467,6 +1480,7 @@ func (v PlanView) Text() string {
 			fmt.Fprintf(&b, "    %s: %s\n", l.label, strings.Join(names, "; "))
 		}
 	}
+	writeDesign(&b, v.Design)
 	if len(v.Decisions) > 0 {
 		b.WriteString("\nDecisions:\n")
 		for _, e := range v.Decisions {

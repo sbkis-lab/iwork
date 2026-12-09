@@ -6,6 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -28,9 +32,10 @@ func (s *Server) uiPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := pageData{"Title": v.Title, "Project": v.ProjectID, "Here": fmt.Sprintf("/plans/%d", v.ID),
-		"V": v, "Actors": v.Actors(), "Doing": s.doingNow(planJob(v.Plan))}
+		"V": v, "G": planGlance(v), "Actors": v.Actors(), "Doing": s.doingNow(planJob(v.Plan))}
 	if v.Lead != nil {
 		data["LeadTile"] = s.newTile(ctx, *v.Lead, "")
+		data["LeadID"] = v.Lead.ID
 	}
 	s.render(w, r, "plan", data)
 }
@@ -108,4 +113,218 @@ func (s *Server) uiStartPlanLead(w http.ResponseWriter, r *http.Request) {
 	}
 	flash(w, r, cmp.Or(lastLine(out), "Started the lead of "+p.Ref()+"."))
 	back(w, r, to)
+}
+
+// planPage is the plan as its page reads: what needs the operator first, and
+// each part compact, opening to its detail.
+type planPage struct {
+	Outcome   string
+	Criteria  int
+	Met       int
+	Asks      []planAsk
+	Failing   []ReadyItem
+	Steps     []planStepRow
+	Sections  []planSectionRow
+	Unwritten []PlanSectionView
+	Notes     []PlanSectionView
+	Decisions []planDecision
+	Design    outlineView
+	Tabs      []planTab
+}
+
+type planTab struct {
+	Key, Label string
+	N          int
+}
+
+// planAsk is an open question of the plan, with the lead's recommendation
+// taken out of its text when the text gives one.
+type planAsk struct {
+	PlanQuestion
+	Ask, Rec string
+}
+
+type planChip struct {
+	Label, Tip, Href, Tone string
+}
+
+type planStepRow struct {
+	PlanStep
+	After, Covers, Builds []planChip
+}
+
+type planSectionRow struct {
+	PlanSectionView
+	Headings []string
+	Shown    string
+}
+
+type planDecision struct {
+	LogEntry
+	Head string
+	More bool
+}
+
+var (
+	recommendRe = regexp.MustCompile(`(?i)[\s(—–;,.-]*\b(?:(?:the )?lead )?(?:recommend(?:s|ed|ation)?|lean(?:s|ing)?(?: towards?)?)(?:\s*:|\s+[—–-]\s)\s*`)
+	headingRe   = regexp.MustCompile(`^(#{1,6})\s+(.+?)\s*#*\s*$`)
+	sentenceRe  = regexp.MustCompile(`[.!?;](\s|$)`)
+)
+
+func splitRecommendation(text string) (ask, rec string) {
+	loc := recommendRe.FindStringIndex(text)
+	if loc == nil || loc[0] == 0 {
+		return text, ""
+	}
+	return strings.TrimSpace(text[:loc[0]]), strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text[loc[1]:]), ")"))
+}
+
+// sectionOutline drops a section's opening heading, which only repeats its
+// title, and lists the headings under it.
+func sectionOutline(body string) (headings []string, shown string) {
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	if len(lines) > 0 && headingRe.MatchString(lines[0]) {
+		lines = lines[1:]
+	}
+	fence := false
+	for _, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "```") {
+			fence = !fence
+			continue
+		}
+		if m := headingRe.FindStringSubmatch(l); m != nil && !fence && len(m[1]) <= 3 {
+			headings = append(headings, m[2])
+		}
+	}
+	return headings, strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+// firstParagraph is the first prose of a section, as one line.
+func firstParagraph(body string) string {
+	_, shown := sectionOutline(body)
+	for _, p := range strings.Split(shown, "\n\n") {
+		p = strings.TrimSpace(p)
+		if p != "" && !headingRe.MatchString(p) && !strings.HasPrefix(p, "```") {
+			return tidy(strings.NewReplacer("**", "", "__", "", "`", "").Replace(p), 280)
+		}
+	}
+	return ""
+}
+
+func firstSentence(s string) string {
+	s = oneline(s)
+	if loc := sentenceRe.FindStringIndex(s); loc != nil && loc[0] >= 8 {
+		s = s[:loc[0]+1]
+	}
+	return tidy(s, 160)
+}
+
+// asked holds the open questions the page has an anchor for (#q-ID); another
+// todo is linked to its project's todos.
+func dependencyChip(e LinkEnd, projectID string, asked map[string]bool) planChip {
+	c := planChip{Tip: e.Label, Tone: "plain"}
+	switch {
+	case e.Gone:
+		c.Label, c.Tone = e.Ref+" removed", "bad"
+	case e.Kind == "step":
+		c.Label, c.Href = "after step "+e.ID, "#step-"+e.ID
+	case e.Kind == "todo":
+		handle := strings.TrimPrefix(e.Ref, "todo:")
+		_, text, _ := strings.Cut(e.Label, ") ")
+		c.Label, c.Href = "after "+handle, "/todos?project="+url.QueryEscape(projectID)+"&status=closed&q="+url.QueryEscape(text)
+		if e.Open {
+			c.Label, c.Href, c.Tone = "blocked by "+handle, "/todos?project="+url.QueryEscape(projectID)+"&q="+url.QueryEscape(text), "bad"
+			if asked[e.ID] {
+				c.Href = "#q-" + e.ID
+			}
+		}
+	case e.Kind == "task":
+		c.Label, c.Href = "after "+e.Label, "/t/"+e.ID
+		if e.Open {
+			c.Tone = "warn"
+		}
+	case e.Kind == "plan":
+		c.Label, c.Href = "after "+strings.TrimPrefix(e.Ref, "plan:"), "/plans/"+e.ID
+		if e.Open {
+			c.Tone = "warn"
+		}
+	default:
+		c.Label = e.Label
+	}
+	return c
+}
+
+func planGlance(v PlanView) planPage {
+	g := planPage{Outcome: v.Summary, Design: planOutline(v.Design)}
+	for _, sv := range v.Sections {
+		if !sv.Written {
+			g.Unwritten = append(g.Unwritten, sv)
+			continue
+		}
+		row := planSectionRow{PlanSectionView: sv}
+		row.Headings, row.Shown = sectionOutline(sv.Body)
+		g.Sections = append(g.Sections, row)
+		switch sv.Kind {
+		case "why":
+			if g.Outcome == "" {
+				g.Outcome = firstParagraph(sv.Body)
+			}
+		case "data-model", "behaviour", "contracts", "flows":
+			g.Notes = append(g.Notes, sv)
+		}
+	}
+	for _, st := range v.Stories {
+		for _, c := range st.Criteria {
+			g.Criteria++
+			g.Met += b2i(c.State == "met")
+		}
+	}
+	for _, c := range v.DoD {
+		g.Criteria++
+		g.Met += b2i(c.State == "met")
+	}
+	for _, q := range v.Questions {
+		if q.Status == "open" {
+			a := planAsk{PlanQuestion: q}
+			a.Ask, a.Rec = splitRecommendation(q.Text)
+			g.Asks = append(g.Asks, a)
+		}
+	}
+	// What holds steps back comes first.
+	slices.SortStableFunc(g.Asks, func(a, b planAsk) int { return b2i(len(b.Blocks) > 0) - b2i(len(a.Blocks) > 0) })
+	asked := map[string]bool{}
+	for _, a := range g.Asks {
+		asked[strconv.FormatInt(a.ID, 10)] = true
+	}
+	for _, r := range v.Ready {
+		if !r.OK {
+			g.Failing = append(g.Failing, r)
+		}
+	}
+	for _, st := range v.Steps {
+		row := planStepRow{PlanStep: st}
+		for _, e := range st.DependsOn {
+			row.After = append(row.After, dependencyChip(e, v.ProjectID, asked))
+		}
+		for _, e := range st.Covers {
+			row.Covers = append(row.Covers, planChip{Label: "story " + e.ID, Tip: e.Label, Href: "#story-" + e.ID, Tone: map[bool]string{true: "bad", false: "plain"}[e.Gone]})
+		}
+		for _, e := range st.BuildsOn {
+			c := planChip{Label: e.Label, Tip: e.Ref, Tone: "plain"}
+			if kind, ok := strings.CutPrefix(e.Ref, "section:"); ok {
+				c.Href = "#sec-" + kind
+			} else if path, ok := strings.CutPrefix(e.Ref, "doc:"); ok {
+				c.Href = "/doc?project=" + url.QueryEscape(v.ProjectID) + "&path=" + url.QueryEscape(path)
+			}
+			row.Builds = append(row.Builds, c)
+		}
+		g.Steps = append(g.Steps, row)
+	}
+	for _, d := range v.Decisions {
+		head := firstSentence(d.Text)
+		g.Decisions = append(g.Decisions, planDecision{LogEntry: d, Head: head, More: head != oneline(d.Text)})
+	}
+	g.Tabs = []planTab{{"overview", "Overview", 0}, {"design", "Design", v.Design.Count()}, {"stories", "Stories", len(v.Stories)}, {"steps", "Steps", len(v.Steps)},
+		{"decisions", "Decisions", len(v.Decisions)}, {"sections", "Sections", len(g.Sections)}, {"consults", "Consults", len(v.Consults)}}
+	return g
 }

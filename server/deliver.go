@@ -711,6 +711,11 @@ func (s *Server) uiSessionMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	text := cleanAnswer(r.FormValue("text"))
+	// re names what the message answers, for a form beside it (a plan's open
+	// question) rather than in the session's own box.
+	if re := tidy(r.FormValue("re"), 200); re != "" && text != "" {
+		text = "Re " + re + ":\n" + text
+	}
 	files, err := s.attached(r.PathValue("id"), r.Form["file"])
 	if err != nil {
 		refuse(w, r, http.StatusBadRequest, err.Error(), "/")

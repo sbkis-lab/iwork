@@ -21,6 +21,7 @@ tasks. Read what is in flight so the plan goes around it: 'iwork context', 'iwor
 
 Every 'iwork plan' verb here acts on this plan; you never type its id.
   iwork plan show [--json]                    the plan, and what it still lacks
+  iwork plan summary "<the outcome, in one line>"
   iwork plan section put <kind> -f <file|->   write a section (markdown; replaces it)
   iwork plan section cat <kind>
   iwork plan story add --actor <who> --change new|changed|removed|affected
@@ -35,12 +36,32 @@ Every 'iwork plan' verb here acts on this plan; you never type its id.
   iwork plan link step:<n> covers story:<n>
   iwork plan link step:<n> builds_on section:<kind>|doc:<path>
   iwork plan unlink <from> <relation> <to>
+Its design, in the shapes a code review uses; the page draws them as a review
+does, so the review of the plan's pull requests can set what was built beside it:
+  iwork plan model field <entity> <field> [--change added|changed|renamed|removed|same]
+      [--type "<type>"] [--choices "a|b"] [--detail "<what changes>"] [--existing-rows "<what happens to them>"]
+      [--references <entity>] [--status new|changed|removed|existing] [--repo <repo>]
+  iwork plan flow step <flow> "<title>" [--detail "<text>"] [--status new|changed|existing|removed]
+      [--gate flag|none|upstream] [--repo <repo>]
+  iwork plan behaviour add --before "<today>" --after "<after the change>" [--note "<why>"]
+  iwork plan repo add <repo> --effect breaks|works|unaffected "<what happens to it>"
+  iwork plan claim add --holds yes|some|no --actual "<what the code shows>" --source "<who checked>" "<claim>"
+  iwork plan model|flow|behaviour|repo|claim edit|rm <n|name>, or put -f - with JSON ('iwork plan -h');
+      an entity or a flow is found by its name first, by its number only when no name matches
   iwork decided "<what, the alternatives, and why>"   a decision of this plan
   iwork todo --decide "<question>"                    an open question of this plan;
       link each step it holds up: iwork plan link step:<n> depends_on todo:<id>
 
-Sections: pick the ones this feature needs. A small change needs few; none is
-required, and a section nobody will read is worse than none.
+Start with a one-line summary: the outcome, as the operator would say it. It
+opens the plan's page.
+
+Sections are prose for what has no shape: why, today, risk, prior art and the
+definition of done. Pick the ones this feature needs. A small change needs few;
+none is required, and a section nobody will read is worse than none. The data
+model, the flows, behaviour before and after, and what happens to other
+repositories go into the design above, not into prose; the data-model,
+behaviour, contracts and flows sections are only for what the design cannot
+hold, such as a migration's steps or an API contract.
 {{range .Sections}}  {{printf "%-11s" .Kind}} {{.About}}
 {{end}}
 Stories: one per actor and change (an operator, a tenant, staff, another
@@ -60,7 +81,8 @@ nothing; it remembers what you asked it before in this plan.
 {{range .}}  {{.Type.Slug}} ({{.Type.Name}}; {{.Used}} of {{.Max}} used): {{.Type.Description}}
 {{end}}Ask when a claim about today, the approach or the order of the steps is
 uncertain, and before you tell the operator the plan is ready. The answer is
-advice: you decide, and record in the plan what it changed.
+advice: you decide, and record in the plan what it changed. Record each claim
+it checked with 'iwork plan claim add', so the page shows what holds.
 {{end}}
 Ready to execute means: every story has acceptance criteria, no open question
 or todo blocks a step, and every step has a brief, a definition of done and
@@ -71,4 +93,8 @@ the operator; approving the plan is theirs.
 
 When you need the operator to answer or decide, record it with 'iwork ask
 "<question>"' (or 'iwork todo --decide' for a question the plan waits on)
-before you end your turn.
+before you end your turn. Put your recommendation in a --decide question's
+text, after "Recommend:"; the page shows it apart, and the operator can take
+it with one click. An answer from the page reaches you as a message starting
+"Re the open question (<id>)": record the decision with 'iwork decided' and
+close the question with 'iwork done <id>'.

@@ -182,6 +182,9 @@
   // seconds.
   var opened = {};
   var folded = {};
+  // Keyed by page as well: plans and reviews reuse ids like step-2, and the
+  // map outlives a boosted navigation.
+  function fk(d) { return location.pathname + "#" + d.id; }
 
   function markLong(root) {
     root.querySelectorAll(".clamp").forEach(function (c) {
@@ -189,7 +192,7 @@
       if (c.scrollHeight > c.clientHeight + 1 || c.scrollWidth > c.clientWidth + 1 || c.classList.contains("open")) c.classList.add("long");
     });
     root.querySelectorAll("details[id]").forEach(function (d) {
-      if (d.id in folded) d.open = folded[d.id];
+      if (fk(d) in folded) d.open = folded[fk(d)];
     });
     syncSel();
   }
@@ -206,7 +209,7 @@
   });
 
   document.addEventListener("toggle", function (e) {
-    if (e.target.tagName === "DETAILS" && e.target.id) folded[e.target.id] = e.target.open;
+    if (e.target.tagName === "DETAILS" && e.target.id) folded[fk(e.target)] = e.target.open;
   }, true);
 
   // A command an agent asks you to run is copied, never run for you.
@@ -317,6 +320,7 @@
   // the link named; one with a conversation on it ends at its newest line.
   function arrive() {
     setMenu(false);
+    planTabs(true);
     var at = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
     if (at) at.scrollIntoView();
     else window.scrollTo(0, document.querySelector(".fullbody") ? document.body.scrollHeight : 0);
@@ -365,6 +369,7 @@
 
   document.addEventListener("DOMContentLoaded", function () {
     enhance();
+    planTabs(true);
     if (document.querySelector(".fullbody")) window.scrollTo(0, document.body.scrollHeight);
   });
 
@@ -1043,7 +1048,7 @@
 
   function shut(pop) {
     pop.open = false;
-    folded[pop.id] = false;
+    folded[fk(pop)] = false;
   }
   // A menu fetches what it shows when it opens, not when it closes.
   document.addEventListener("htmx:beforeRequest", function (e) {
@@ -1085,7 +1090,7 @@
     });
     if (rec.close && !only) {
       rec.close.open = true;
-      folded[rec.close.id] = true;
+      folded[fk(rec.close)] = true;
     }
   }
 
@@ -1482,7 +1487,7 @@
     var d = document.getElementById("cr-findings");
     if (!d || !d.open) return;
     d.open = false;
-    folded[d.id] = false;
+    folded[fk(d)] = false;
     navState["f:" + d.id] = false;
     navSave();
   });
@@ -1527,7 +1532,7 @@
   });
   document.addEventListener("htmx:afterRequest", function (e) {
     var d = e.detail;
-    if (!d.requestConfig || d.requestConfig.verb !== "post" || !d.elt.closest || !d.elt.closest(".cr, table.repos")) return;
+    if (!d.requestConfig || d.requestConfig.verb !== "post" || !d.elt.closest || !d.elt.closest(".cr, .plan, table.repos")) return;
     if (d.successful) {
       if (d.elt.matches("form[data-reset]")) d.elt.querySelectorAll("[data-keep]").forEach(function (t) { delete typed[t.id]; });
       return;
@@ -1626,7 +1631,7 @@
     });
     root.querySelectorAll("details.fold[id]").forEach(function (d) {
       var k = "f:" + d.id;
-      if (!(d.id in folded) && k in navState && !d.querySelector(".on")) d.open = navState[k];
+      if (!(fk(d) in folded) && k in navState && !d.querySelector(".on")) d.open = navState[k];
     });
   }
 
@@ -1662,7 +1667,7 @@
     var d = c.closest("details.pc");
     if (d) {
       d.open = false;
-      folded[d.id] = false;
+      folded[fk(d)] = false;
     }
   });
 
@@ -1701,11 +1706,42 @@
       var d = document.getElementById("decisions-waiting");
       if (d) {
         d.open = true;
-        folded[d.id] = true;
+        folded[fk(d)] = true;
       }
     }
     applyFilter();
   });
+
+  // A plan's tabs: the open one is in the address (#steps), so a link or a
+  // reload lands on it, and the live refresh, which redraws every pane, keeps
+  // it. A link into a tab (#step-4) opens the tab and that row.
+  function planTabs(scroll) {
+    var bar = document.getElementById("plan-tabs");
+    if (!bar) return;
+    var h = location.hash.slice(1);
+    try { h = decodeURIComponent(h); } catch (e) { h = ""; }
+    var tab = h && bar.querySelector('[role=tab][data-tab="' + CSS.escape(h) + '"]') ? h : "";
+    var at = !tab && h ? document.getElementById(h) : null;
+    var pane = at && at.closest(".tabpane");
+    tab = tab || (pane ? pane.id.replace(/^pane-/, "") : "overview");
+    bar.querySelectorAll("[role=tab]").forEach(function (t) { t.setAttribute("aria-selected", t.dataset.tab === tab ? "true" : "false"); });
+    document.querySelectorAll(".plan .tabpane").forEach(function (p) { p.hidden = p.id !== "pane-" + tab; });
+    if (scroll && at) {
+      if (at.tagName === "DETAILS") {
+        at.open = true;
+        folded[fk(at)] = true;
+      }
+      at.scrollIntoView({ block: "start" });
+    }
+  }
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest && e.target.closest("#plan-tabs [role=tab]");
+    if (!t) return;
+    history.replaceState(history.state, "", location.pathname + location.search + "#" + t.dataset.tab);
+    planTabs(false);
+  });
+  window.addEventListener("hashchange", function () { planTabs(true); });
+  document.addEventListener("htmx:afterSwap", function () { planTabs(false); });
 
   var feedTab = null;
   function applyTab() {

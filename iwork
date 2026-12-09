@@ -2483,10 +2483,13 @@ _iwork() {
     plan)
       sub="${COMP_WORDS[cmd_i+1]:-}"
       if (( COMP_CWORD == cmd_i + 1 )); then
-        COMPREPLY=( $(compgen -W "new list show lead title state section story criterion step link unlink" -- "$cur") )
+        COMPREPLY=( $(compgen -W "new list show lead title summary state section story criterion step link unlink model flow behaviour repo claim" -- "$cur") )
       elif (( COMP_CWORD == cmd_i + 2 )); then
         case "$sub" in
           story|criterion|step) COMPREPLY=( $(compgen -W "add edit rm" -- "$cur") ) ;;
+          model) COMPREPLY=( $(compgen -W "field add edit rm put" -- "$cur") ) ;;
+          flow) COMPREPLY=( $(compgen -W "step add edit rm put" -- "$cur") ) ;;
+          behaviour|repo|claim) COMPREPLY=( $(compgen -W "add edit rm put" -- "$cur") ) ;;
           section) COMPREPLY=( $(compgen -W "put cat" -- "$cur") ) ;;
           state) COMPREPLY=( $(compgen -W "drafting dropped" -- "$cur") ) ;;
           link|unlink) COMPREPLY=( $(compgen -W "step:" -- "$cur") ) ;;
@@ -2498,8 +2501,20 @@ _iwork() {
         COMPREPLY=( $(compgen -W "why today data-model behaviour contracts flows risk prior-art dod" -- "$cur") )
       elif [[ "$sub" == link || "$sub" == unlink ]] && (( COMP_CWORD == cmd_i + 3 )); then
         COMPREPLY=( $(compgen -W "depends_on covers builds_on" -- "$cur") )
+      elif [[ "$prev" == --change && "$sub" == model ]]; then
+        COMPREPLY=( $(compgen -W "added changed renamed removed same" -- "$cur") )
       elif [[ "$prev" == --change ]]; then
         COMPREPLY=( $(compgen -W "new changed removed affected" -- "$cur") )
+      elif [[ "$prev" == --status && "$sub" == model ]]; then
+        COMPREPLY=( $(compgen -W "new changed removed existing" -- "$cur") )
+      elif [[ "$prev" == --status && "$sub" == flow ]]; then
+        COMPREPLY=( $(compgen -W "new changed existing removed" -- "$cur") )
+      elif [[ "$prev" == --gate ]]; then
+        COMPREPLY=( $(compgen -W "flag none upstream" -- "$cur") )
+      elif [[ "$prev" == --effect ]]; then
+        COMPREPLY=( $(compgen -W "breaks works unaffected" -- "$cur") )
+      elif [[ "$prev" == --holds ]]; then
+        COMPREPLY=( $(compgen -W "yes some no" -- "$cur") )
       elif [[ "$prev" == --size ]]; then
         COMPREPLY=( $(compgen -W "small medium large" -- "$cur") )
       else
@@ -2508,6 +2523,11 @@ _iwork() {
           criterion) COMPREPLY=( $(compgen -W "--story --text --position --plan" -- "$cur") ) ;;
           step) COMPREPLY=( $(compgen -W "--brief --brief-file --dod --repos --size --agent-type --model --title --position --plan" -- "$cur") ) ;;
           section) COMPREPLY=( $(compgen -W "-f --plan" -- "$cur") ) ;;
+          model) COMPREPLY=( $(compgen -W "--change --type --choices --detail --existing-rows --references --status --repo --note --name --position --rm -f --plan" -- "$cur") ) ;;
+          flow) COMPREPLY=( $(compgen -W "--detail --status --gate --repo --name --position --rm -f --plan" -- "$cur") ) ;;
+          behaviour) COMPREPLY=( $(compgen -W "--before --after --note --position -f --plan" -- "$cur") ) ;;
+          repo) COMPREPLY=( $(compgen -W "--effect --repo --text --position -f --plan" -- "$cur") ) ;;
+          claim) COMPREPLY=( $(compgen -W "--holds --actual --source --text --position -f --plan" -- "$cur") ) ;;
         esac
       fi
       return 0
@@ -2949,10 +2969,13 @@ _iwork() {
     plan)
       sub="${words[cmd_i+1]:-}"
       if (( CURRENT == cmd_i + 1 )); then
-        compadd -- new list show lead title state section story criterion step link unlink
+        compadd -- new list show lead title summary state section story criterion step link unlink model flow behaviour repo claim
       elif (( CURRENT == cmd_i + 2 )); then
         case "$sub" in
           story|criterion|step) compadd -- add edit rm ;;
+          model) compadd -- field add edit rm put ;;
+          flow) compadd -- step add edit rm put ;;
+          behaviour|repo|claim) compadd -- add edit rm put ;;
           section) compadd -- put cat ;;
           state) compadd -- drafting dropped ;;
           show) compadd -- --json --plan ;;
@@ -2969,6 +2992,11 @@ _iwork() {
           criterion) compadd -- --story --text --position --plan ;;
           step) compadd -- --brief --brief-file --dod --repos --size --agent-type --model --title --position --plan ;;
           section) compadd -- -f --plan ;;
+          model) compadd -- --change --type --choices --detail --existing-rows --references --status --repo --note --name --position --rm -f --plan ;;
+          flow) compadd -- --detail --status --gate --repo --name --position --rm -f --plan ;;
+          behaviour) compadd -- --before --after --note --position -f --plan ;;
+          repo) compadd -- --effect --repo --text --position -f --plan ;;
+          claim) compadd -- --holds --actual --source --text --position -f --plan ;;
         esac
       fi
       return 0
@@ -10440,6 +10468,7 @@ the operator; the project's master is not involved.
   iwork plan show [<plan>] [--json]            everything in it, and what it still lacks
   iwork plan lead [<plan>] [-m "<message>"]    start its lead, or go to the one running
   iwork plan title "<title>"
+  iwork plan summary "<the outcome, in one line>"   the first line of its page
   iwork plan state drafting|dropped
   iwork plan section put <kind> -f <file|->    write a section (markdown; replaces it)
   iwork plan section cat <kind>
@@ -10456,6 +10485,40 @@ the operator; the project's master is not involved.
                                                step:2 covers story:1
                                                step:2 builds_on section:<kind>|doc:<path>
   iwork plan unlink <from> <relation> <to>
+
+The design, in the shapes a code review's overview uses, drawn the same way
+on the plan's page. Each part has a number ('iwork plan show'); an entity or
+a flow is also named by its name.
+  iwork plan model field <entity> <field> [--change added|changed|renamed|removed|same]
+                       [--type "<type>"] [--choices "a|b|c"] [--detail "<what changes>"]
+                       [--existing-rows "<what happens to them>"] [--references <entity>]
+                       [--status new|changed|removed|existing] [--repo <repo>] [--position <n>]
+                       adds the field (and the entity, new unless --status says), or
+                       changes the field of that name; --rm removes it
+  iwork plan flow step <flow> "<title>" [--detail "<text>"] [--status new|changed|existing|removed]
+                       [--gate flag|none|upstream] [--repo <repo>] [--position <n>]
+                       adds the step (and the flow), or changes the step of that title;
+                       --rm removes it
+  iwork plan behaviour add --after "<after the change>" [--before "<today>"] [--note "<why>"]
+  iwork plan repo add <repo> --effect breaks|works|unaffected "<what happens to it>"
+  iwork plan claim add --holds yes|some|no [--actual "<what the code shows>"]
+                       [--source <who checked, like the plan analyzer>] "<what the plan says>"
+  iwork plan model add <entity> [--status ...] [--repo <repo>] [--note "<text>"]
+  iwork plan flow add <flow>
+  iwork plan model|flow|behaviour|repo|claim edit <n|name> [the same options] [--name <new name>]
+                       [--position <n>]
+  iwork plan model|flow|behaviour|repo|claim rm <n|name>
+                       an entity or a flow is found by its name first, by its number
+                       only when no name matches; the other kinds by number
+  iwork plan model|flow|behaviour|repo|claim put [<n>] -f <file|->
+                       the whole part as JSON; an entity or a flow replaces the one of
+                       its name, another kind replaces part n or is added:
+      model      {"name", "repo", "status", "note", "fields": [{"name", "type", "change",
+                  "choices": ["a", "b"], "detail", "existing_rows", "references"}]}
+      flow       {"name", "steps": [{"title", "detail", "repo", "status", "gate"}]}
+      behaviour  {"before", "after", "note"}
+      repo       {"repo", "effect", "text"}
+      claim      {"text", "holds", "actual", "source"}
 
 In a plan's lead the plan is implied, and 'iwork decided' and 'iwork todo
 --decide' are recorded as the plan's. Elsewhere name it with --plan <id>
@@ -10503,10 +10566,11 @@ cmd_plan() {
     list|ls) plan_list "$@" ;;
     show) plan_show "$@" ;;
     lead) plan_lead "$@" ;;
-    title|state) plan_set "$sub" "$@" ;;
+    title|state|summary) plan_set "$sub" "$@" ;;
     section) plan_section "$@" ;;
     story|criterion|step) plan_item "$sub" "$@" ;;
     link|unlink) plan_link "$sub" "$@" ;;
+    model|flow|behaviour|repo|claim) plan_part "$sub" "$@" ;;
     *) die "unknown plan command '$sub' (run 'iwork plan -h')" ;;
   esac
 }
@@ -10593,6 +10657,7 @@ plan_set() {
   local value="$*"
 
   [[ -n "$value" ]] || die "usage: iwork plan $what <$what>"
+  [[ "$what" != summary ]] || server_supports plan-parts || die_server_predates "plan summary"
   plan_ref
   server_post "/api/plans/$PLAN_REF" "$what=$(oneline "$value")" || die_server "could not change plan $PLAN_REF"
   echo "Plan $(field "$SERVER_BODY" 1) is $(field "$SERVER_BODY" 2): $(field "$SERVER_BODY" 3)"
@@ -10704,6 +10769,146 @@ plan_item_takes() {
     story:--actor|story:--change|story:--today|story:--planned|story:--title|story:--position) return 0 ;;
     criterion:--story|criterion:--text|criterion:--position) return 0 ;;
     step:--brief|step:--dod|step:--repos|step:--size|step:--agent-type|step:--model|step:--title|step:--position) return 0 ;;
+  esac
+  return 1
+}
+
+# A design part: field and step change one row of an entity or a flow, the
+# other verbs a whole part. Each option is one form field, sent only when
+# given, so an edit changes just what it names.
+plan_part() {
+  local kind="$1"
+  local verb="${2:-}"
+  local usage="usage: iwork plan $kind add|edit|rm|put ... (see 'iwork plan -h')"
+  local ref=""
+  local name=""
+  local words=()
+  local form=()
+  local file=""
+  local remove=""
+  local key=""
+  local n=""
+  local rest=""
+  local word=""
+
+  case "$kind:$verb" in
+    model:field) usage="usage: iwork plan model field <entity> <field> [options] [--rm]" ;;
+    flow:step) usage="usage: iwork plan flow step <flow> \"<title>\" [options] [--rm]" ;;
+    *:add|*:edit|*:rm|*:put) ;;
+    *) die "$usage" ;;
+  esac
+  shift 2
+  server_supports plan-parts || die_server_predates "plan $kind"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --rm)
+        [[ "$verb" == field || "$verb" == step ]] || die "$usage"
+        remove=1
+        shift
+        ;;
+      -f|--file)
+        [[ "$verb" == put ]] || die "$usage"
+        [[ $# -ge 2 ]] || die "-f needs a file, or - for stdin"
+        file="$2"
+        shift 2
+        ;;
+      --*)
+        [[ $# -ge 2 ]] || die "$1 needs a value"
+        plan_part_takes "$kind:$verb" "$1" || die "iwork plan $kind $verb takes no $1 (see 'iwork plan -h')"
+        key="${1#--}"
+        form+=("${key//-/_}=$2")
+        shift 2
+        ;;
+      -*) die "unknown option '$1' (run 'iwork plan -h')" ;;
+      *) words+=("$1"); shift ;;
+    esac
+  done
+  plan_ref
+  case "$verb" in
+    field|step)
+      [[ ${#words[@]} -eq 2 ]] || die "$usage"
+      ref="${words[0]}"
+      name="${words[1]}"
+      [[ -z "$remove" ]] || form+=("rm=1")
+      if [[ "$verb" == field ]]; then
+        server_post "/api/plans/$PLAN_REF/parts/model/$(urlencode "$ref")/fields" "field=$name" ${form[@]+"${form[@]}"} || die_server "could not set $ref.$name"
+      else
+        server_post "/api/plans/$PLAN_REF/parts/flow/$(urlencode "$ref")/steps" "title=$name" ${form[@]+"${form[@]}"} || die_server "could not set the step"
+      fi
+      if [[ -n "$remove" ]]; then
+        echo "Removed $name from $kind $SERVER_BODY ($ref) of plan $PLAN_REF"
+      else
+        echo "Set $name in $kind $SERVER_BODY ($ref) of plan $PLAN_REF"
+      fi
+      return 0
+      ;;
+    put)
+      [[ ${#words[@]} -le 1 ]] || die "usage: iwork plan $kind put [<n>] -f <file|->"
+      n="${words[0]:-}"
+      [[ -z "$n" || "$n" =~ ^[0-9]+$ ]] || die "usage: iwork plan $kind put [<n>] -f <file|->"
+      content_source "$file"
+      server_request PUT "/api/plans/$PLAN_REF/parts/$kind${n:+?n=$n}" -H "Content-Type: application/json" --data-binary "@$CONTENT_FILE" ||
+        { content_cleanup; die_server "could not store the $kind"; }
+      content_cleanup
+      echo "Stored $kind $SERVER_BODY of plan $PLAN_REF"
+      return 0
+      ;;
+    rm)
+      [[ ${#words[@]} -eq 1 ]] || die "usage: iwork plan $kind rm <n|name>"
+      server_request DELETE "/api/plans/$PLAN_REF/parts/$kind/$(urlencode "${words[0]}")" || die_server "could not remove $kind ${words[0]}"
+      echo "Removed $kind ${words[0]} from plan $PLAN_REF"
+      return 0
+      ;;
+    edit)
+      [[ ${#words[@]} -ge 1 ]] || die "usage: iwork plan $kind edit <n|name> [options]"
+      ref="${words[0]}"
+      words=("${words[@]:1}")
+      ;;
+  esac
+  # What is left of the words is the part's name or text, as each kind takes it.
+  for word in ${words[@]+"${words[@]}"}; do
+    case "$kind" in
+      repo)
+        if [[ "$verb" == add && -z "$name" ]]; then
+          name="$word"
+          form+=("repo=$word")
+          continue
+        fi
+        ;;
+    esac
+    rest="${rest:+$rest }$word"
+  done
+  if [[ -n "$rest" ]]; then
+    case "$kind:$verb" in
+      model:add|flow:add) form+=("name=$rest") ;;
+      repo:*|claim:*) form+=("text=$rest") ;;
+      *:edit) die "iwork plan $kind edit takes its changes as options, like --name (see 'iwork plan -h')" ;;
+      *) die "iwork plan $kind $verb takes its fields as options (see 'iwork plan -h')" ;;
+    esac
+  fi
+  if [[ "$verb" == add ]]; then
+    server_post "/api/plans/$PLAN_REF/parts/$kind" ${form[@]+"${form[@]}"} || die_server "could not add the $kind"
+    echo "Added $kind $SERVER_BODY to plan $PLAN_REF"
+    return 0
+  fi
+  (( ${#form[@]} > 0 )) || die "nothing to change: give the options to set (see 'iwork plan -h')"
+  server_post "/api/plans/$PLAN_REF/parts/$kind/$(urlencode "$ref")" "${form[@]}" || die_server "could not change $kind $ref"
+  echo "Changed $kind $ref of plan $PLAN_REF"
+}
+
+plan_part_takes() {
+  case "$1:$2" in
+    model:field:--change|model:field:--type|model:field:--choices|model:field:--detail|model:field:--existing-rows) return 0 ;;
+    model:field:--references|model:field:--status|model:field:--repo|model:field:--position) return 0 ;;
+    flow:step:--detail|flow:step:--status|flow:step:--gate|flow:step:--repo|flow:step:--position) return 0 ;;
+    model:add:--status|model:add:--repo|model:add:--note|model:add:--position) return 0 ;;
+    model:edit:--status|model:edit:--repo|model:edit:--note|model:edit:--name|model:edit:--position) return 0 ;;
+    flow:add:--position|flow:edit:--name|flow:edit:--position) return 0 ;;
+    behaviour:add:--before|behaviour:add:--after|behaviour:add:--note|behaviour:add:--position) return 0 ;;
+    behaviour:edit:--before|behaviour:edit:--after|behaviour:edit:--note|behaviour:edit:--position) return 0 ;;
+    repo:add:--effect|repo:add:--position|repo:edit:--repo|repo:edit:--effect|repo:edit:--text|repo:edit:--position) return 0 ;;
+    claim:add:--holds|claim:add:--actual|claim:add:--source|claim:add:--position) return 0 ;;
+    claim:edit:--holds|claim:edit:--actual|claim:edit:--source|claim:edit:--text|claim:edit:--position) return 0 ;;
   esac
   return 1
 }

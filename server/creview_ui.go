@@ -446,21 +446,18 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 		}
 	}
 	o := c.Overview
-	type claimView struct {
-		Claim
-		View *codeView
-	}
-	var claims []claimView
+	var out outlineView
 	for _, x := range o.Claims {
-		claims = append(claims, claimView{x, s.codeView(ctx, c, x.Code, "")})
+		out.Claims = append(out.Claims, claimView{x, s.codeView(ctx, c, x.Code, "")})
 	}
-	type behaviourView struct {
-		BehaviourChange
-		View *codeView
-	}
-	var behaviour []behaviourView
 	for _, x := range o.Behaviour {
-		behaviour = append(behaviour, behaviourView{x, s.codeView(ctx, c, x.Code, "")})
+		out.Behaviour = append(out.Behaviour, behaviourView{x, s.codeView(ctx, c, x.Code, "")})
+	}
+	if len(o.Flow) > 0 {
+		out.Flows = append(out.Flows, flowView{Steps: o.Flow})
+		if len(o.AlsoRuns) > 0 {
+			out.Flows = append(out.Flows, flowView{Name: "Also runs", Also: true, Steps: o.AlsoRuns})
+		}
 	}
 	type stepView struct {
 		PathStep
@@ -490,23 +487,15 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 		}
 		stories[k].Stories = append(stories[k].Stories, v)
 	}
-	type otherView struct {
-		RepoEffect
-		View *codeView
-	}
-	var others []otherView
 	for _, x := range o.Others {
-		others = append(others, otherView{x, s.codeView(ctx, c, x.Code, "")})
+		out.Others = append(out.Others, otherView{x, s.codeView(ctx, c, x.Code, "")})
 	}
-	type tableView struct {
-		TableChange
-		View *codeView
-	}
-	var changed []tableView
+	// The diagram draws the columns typeColumns reads from the code.
 	s.typeColumns(ctx, c, o.Tables)
+	out.Diagram = tableDiagram(o)
 	for _, t := range o.Tables {
 		if t.Status == "changed" || t.Status == "removed" {
-			changed = append(changed, tableView{t, s.codeView(ctx, c, t.Code, "")})
+			out.Tables = append(out.Tables, tableView{TableChange: t, View: s.codeView(ctx, c, t.Code, "")})
 		}
 	}
 	ready, sending, again, open, sentN := 0, false, false, false, 0
@@ -520,8 +509,8 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 			ready++
 		}
 	}
-	for k, v := range map[string]any{"PRs": prs, "Findings": findings, "Picked": picked, "Bar": bar, "Total": total, "Rest": rest, "Folded": folded, "O": o, "Claims": claims, "Behaviour": behaviour, "Stories": stories, "Others": others,
-		"Changed": changed, "Diagram": tableDiagram(o), "Moved": moved, "Groups": groupFindings(findings), "Due": due, "Again": again, "AllSent": c.allSent(), "Settling": c.State == "ready" && open, "SentN": sentN, "OpenN": len(c.PRs) - sentN, "ReadyPRs": ready, "Sending": sending, "Chat": s.reviewChat(ctx, c)} {
+	for k, v := range map[string]any{"PRs": prs, "Findings": findings, "Picked": picked, "Bar": bar, "Total": total, "Rest": rest, "Folded": folded, "O": o, "Outline": out, "Stories": stories,
+		"Moved": moved, "Groups": groupFindings(findings), "Due": due, "Again": again, "AllSent": c.allSent(), "Settling": c.State == "ready" && open, "SentN": sentN, "OpenN": len(c.PRs) - sentN, "ReadyPRs": ready, "Sending": sending, "Chat": s.reviewChat(ctx, c)} {
 		d[k] = v
 	}
 	if c.Overview.Title != "" {

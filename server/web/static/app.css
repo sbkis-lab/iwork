@@ -588,6 +588,9 @@ details.np input { width: 160px; }
   body.nav-open .side { display: flex; }
   main { padding: 10px 10px 40px; }
   .tools .age, .tools .on, .machine { display: none; }
+  .top { gap: 8px; }
+  .tools, .limits { min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .top > .live, .top > .menu, .top > .brand, .top > .jump, .top > .askbtn { flex-shrink: 0; }
   .page-head { flex-direction: column; gap: 6px; }
   .head-meta { flex-wrap: wrap; white-space: normal; }
 }
@@ -1070,7 +1073,7 @@ b.t-good { color: var(--work); } b.t-warn { color: var(--wait); } b.t-bad { colo
 .cr-ref { font: 600 11.5px/17px var(--mono); padding: 0 5px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); }
 .cr-tags { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
 .cr .where, .cr-t small { font: 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
-.cr code { background: var(--idle-soft); padding: 1px 4px; border-radius: 3px; overflow-wrap: anywhere; }
+.cr code, .plan-design code, .plan code.k-repo { background: var(--idle-soft); padding: 1px 4px; border-radius: 3px; overflow-wrap: anywhere; }
 .cr-size { display: grid; gap: 6px; margin: -12px 0 0; font-size: 12.5px; color: var(--muted); }
 .cr-bar { display: flex; gap: 2px; height: 6px; border-radius: 3px; overflow: hidden; }
 .cr-bar i { min-width: 3px; }
@@ -1140,8 +1143,8 @@ b.t-good { color: var(--work); } b.t-warn { color: var(--wait); } b.t-bad { colo
 .cr-tbl { font: 11.5px var(--mono); padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--row); color: var(--text); cursor: pointer; }
 .cr-tbl.on { border-color: var(--accent); background: var(--accent-soft); }
 .cr-legend i.k-dash { width: 16px; height: 0; border-top: 2px dashed var(--wait); border-radius: 0; vertical-align: middle; }
-.cr code.k-added { background: var(--work-soft); color: var(--work); } .cr code.k-changed, .cr code.k-renamed { background: var(--wait-soft); color: var(--wait); }
-.cr code.k-removed { background: var(--danger-soft); color: var(--danger); text-decoration: line-through; }
+.cr code.k-added, .plan code.k-added { background: var(--work-soft); color: var(--work); } .cr code.k-changed, .cr code.k-renamed, .plan code.k-changed, .plan code.k-renamed { background: var(--wait-soft); color: var(--wait); }
+.cr code.k-removed, .plan code.k-removed { background: var(--danger-soft); color: var(--danger); text-decoration: line-through; }
 .cr-flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 12px 24px; }
 .cr-flow.also { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
 .cr-flow li { position: relative; display: grid; gap: 3px; align-content: start; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-width: 0; overflow-wrap: anywhere; }
@@ -1240,4 +1243,54 @@ ol.cr-flow li:not(:last-child)::after { content: "→"; position: absolute; righ
 .plan-lead { grid-area: lead; position: sticky; top: 8px; min-width: 0; }
 .plan-lead .tile { height: calc(100vh - var(--top-h) - 40px); min-height: 420px; }
 .plan-lead .tile .tile-body { font-size: 13px; }
+.plan p { margin: 0; }
+.plan-top { display: grid; gap: 8px; margin-bottom: 12px; }
+.plan-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.plan-title h1 { margin: 0; font-size: 23px; line-height: 1.25; min-width: 0; overflow-wrap: anywhere; }
+.cr-state.s-drafting { background: var(--accent-soft); color: var(--accent); }
+.cr-state.s-approved, .cr-state.s-executing, .cr-state.s-done { background: var(--work-soft); color: var(--work); }
+.plan-outcome { font-size: 16px; max-width: 80ch; }
+.plan-counts { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; padding: 0; font-size: 13px; color: var(--muted); }
+.plan-counts a { color: inherit; } .plan-counts b { color: var(--text); font-variant-numeric: tabular-nums; } .plan-counts .warn, .plan-counts .warn b { color: var(--wait); }
+.plan-ready { font-size: 13px; overflow-wrap: anywhere; }
+.plan-check > summary { cursor: pointer; width: fit-content; max-width: 100%; }
+.plan-check ul { margin: 2px 0 4px; padding-left: 30px; display: grid; gap: 2px; color: var(--muted); }
+.plan .tabpane.plan-rows { gap: 6px; } .plan-rows > .cr-story { margin: 0; }
+.plan-tabs { display: flex; flex-wrap: wrap; gap: 2px 18px; border-bottom: 1px solid var(--line); margin: 0 0 14px; }
+.plan-tabs [role=tab] { font-size: 13.5px; padding: 6px 0; }
+.plan .tabpane { display: grid; gap: 18px; min-width: 0; }
+.plan .tabpane[hidden] { display: none; }
+.plan .cr-sec > h2, .plan-block > h2 { font-size: 15px; margin: 0; }
+.plan-block { display: grid; gap: 8px; }
+.plan-decide { display: grid; gap: 12px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: inset 3px 0 0 var(--wait); scroll-margin-top: 56px; }
+.plan-decide > h2 { font-size: 15px; color: var(--wait); margin: 0; }
+.plan-ask { display: grid; gap: 6px; min-width: 0; padding-top: 12px; border-top: 1px solid var(--line); scroll-margin-top: 56px; }
+.plan-ask:first-of-type { padding-top: 0; border-top: 0; }
+.plan-q { font-size: 14px; overflow-wrap: anywhere; } .plan-rec { font-size: 13.5px; overflow-wrap: anywhere; }
+.plan-acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.plan-acts form { display: flex; gap: 6px; align-items: center; margin: 0; }
+.plan-acts .plan-answer { flex: 1 1 240px; min-width: 0; } .plan-answer textarea { flex: 1; min-width: 0; resize: vertical; }
+.plan .sn { flex: none; min-width: 22px; text-align: center; font: 600 11.5px/18px var(--mono); color: var(--muted); background: var(--idle-soft); border-radius: 4px; padding: 0 4px; }
+.plan-steplist { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.plan-steplist li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 6px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
+.plan-steplist li > a:first-child { display: flex; gap: 8px; align-items: baseline; flex: 1 1 240px; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.plan .cr-story { scroll-margin-top: 56px; }
+.plan .cr-story > summary { list-style: none; } .plan .cr-story > summary::-webkit-details-marker { display: none; }
+.plan .cr-story > summary > b { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.plan .cr-story-b { font-size: 13.5px; }
+.plan code.k-repo { font: 11.5px var(--mono); color: var(--muted); }
+.plan-crit { margin: 0; padding-left: 20px; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.plan-decisions { list-style: none; margin: 0; padding: 0; }
+.plan-decisions > li { padding: 8px 2px; border-top: 1px solid var(--line); overflow-wrap: anywhere; } .plan-decisions > li:first-child { border-top: 0; }
+.plan-decisions summary { cursor: pointer; } .plan-decisions details > p { margin: 6px 0 2px; white-space: pre-wrap; }
+.plan-sec { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; scroll-margin-top: 56px; }
+.plan-sec > summary { list-style: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 10px 12px; cursor: pointer; }
+.plan-sec > summary::-webkit-details-marker { display: none; }
+.plan-sec > summary::before { content: "▸"; color: var(--muted); width: 10px; } .plan-sec[open] > summary::before { content: "▾"; }
+.plan-outline { flex: 1 1 240px; min-width: 0; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.plan-sec > .prose { padding: 4px 14px 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.plan-design ol.cr-flow { counter-reset: flowstep; }
+.plan-design ol.cr-flow > li { padding-left: 30px; }
+.plan-design ol.cr-flow > li::before { counter-increment: flowstep; content: counter(flowstep); position: absolute; left: 9px; top: 10px; font: 600 11.5px/18px var(--mono); color: var(--muted); }
+.plan-design .cr-sec h3 { margin-top: 4px; }
 @media (max-width: 1100px) { .plan-grid { grid-template-columns: 1fr; grid-template-areas: "lead" "main"; } .plan-lead { position: static; } .plan-lead .tile { height: 62vh; } }

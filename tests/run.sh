@@ -3256,6 +3256,36 @@ test_plan_new_story_show_and_a_leads_decisions() {
   assert_contains "and that it is not the master's" "do not take one over" "$out"
 }
 
+test_plan_design_parts_a_model_field_and_a_flow_step() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+
+  local out ws="$SB_PROJECTS/myproj"
+  iw_in "$ws" plan new "Paid plans" >/dev/null 2>&1
+  out="$(iw_in "$ws" plan model field Invoice state --plan p1 --type text --choices "draft|paid" --repo backend 2>&1)"
+  assert_contains "a field makes its entity" "Set state in model 1 (Invoice) of plan p1" "$out"
+  out="$(iw_in "$ws" plan model field invoice state --plan p1 --detail "where it is" 2>&1)"
+  assert_contains "the same field again changes it" "Set state in model 1 (invoice) of plan p1" "$out"
+  out="$(iw_in "$ws" plan flow step "Pay an invoice" "Tenant pays" --plan p1 --repo web --gate flag 2>&1)"
+  assert_contains "a step makes its flow" "Set Tenant pays in flow 2 (Pay an invoice) of plan p1" "$out"
+  out="$(iw_in "$ws" plan flow step "Pay an invoice" "Charge" --plan p1 --gate maybe 2>&1)"
+  assert_contains "a gate the review has no word for is refused" "a step's gate is flag, none or upstream" "$out"
+  out="$(iw_in "$ws" plan repo add web --effect works "reads the state" --plan p1 2>&1)"
+  assert_contains "a repository part" "Added repo 3 to plan p1" "$out"
+  out="$(printf '{"text":"Invoices have no state","holds":"yes"}' | iw_in "$ws" plan claim put -f - --plan p1 2>&1)"
+  assert_contains "a part as JSON" "Stored claim 4 of plan p1" "$out"
+  out="$(iw_in "$ws" plan summary --plan p1 "Tenants pay by card" 2>&1)"
+  assert_contains "a summary" "Plan p1 is drafting" "$out"
+
+  out="$(iw_in "$ws" plan show p1 2>&1)"
+  assert_contains "show has the summary" "Summary: Tenants pay by card" "$out"
+  assert_contains "the field" "+ state  text, one of draft | paid  (where it is)" "$out"
+  assert_contains "the step" "1. web: Tenant pays  [new, behind a flag]" "$out"
+  assert_contains "json has the design" '"design"' "$(iw_in "$ws" plan show p1 --json 2>&1)"
+  out="$(iw_in "$ws" plan model rm Invoice --plan p1 2>&1)"
+  assert_contains "an entity goes by its name" "Removed model Invoice from plan p1" "$out"
+}
+
 test_task_session_still_gets_the_task_brief() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1

@@ -34,7 +34,7 @@ var pages = map[string]*template.Template{}
 
 func init() {
 	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs", "settings", "search_log", "agents", "agent_type", "task_template", "review_template", "consults", "reviews", "archived", "cleanup", "review", "code_reviews", "repos", "plan", "plan_template"} {
-		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/nav.html", "web/templates/assistant.html", "web/templates/"+page+".html"))
+		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/nav.html", "web/templates/assistant.html", "web/templates/outline.html", "web/templates/"+page+".html"))
 	}
 }
 

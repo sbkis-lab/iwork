@@ -301,7 +301,7 @@ func TestPlansOverTheAPIAndThePanel(t *testing.T) {
 	}
 
 	for _, page := range []struct{ path, want string }{
-		{"/plans/1", "Ready to execute?"},
+		{"/plans/1", "Ready to execute"},
 		{"/plans/1", "sees prices"},
 		{"/plans/1", "Start it with <code>iwork plan lead p1</code>"},
 		{"/plans/1", "language-mermaid"},

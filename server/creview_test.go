@@ -681,3 +681,41 @@ func TestReviewTextIsEscaped(t *testing.T) {
 		t.Error(md)
 	}
 }
+
+func TestAReviewDrawsItsOverviewWithTheColumnsReadFromTheCode(t *testing.T) {
+	r := newCrig(t)
+	r.script()
+	r.api.git("checkout", "-q", "feat")
+	r.api.commit(map[string]string{"app/models.py": "class Refund(Base):\n    amount = models.DecimalField(max_digits=14, decimal_places=4)\n    reason = models.TextField(null=True)\n"})
+	r.api.git("update-ref", "refs/pull/7/head", "HEAD")
+	r.api.git("checkout", "-q", "main")
+	r.must("/review", url.Values{"pr": {"acme/api#7"}})
+	r.wait(1, "ready")
+	o := ReviewOverview{
+		Tables: []TableChange{
+			{Name: "Refund", PR: "api#7", Status: "new", Columns: []TableColumn{{Name: "amount", Change: "added"}}},
+			{Name: "Lease", PR: "api#7", Status: "changed", Columns: []TableColumn{{Name: "paid_at", Change: "removed", Existing: "dropped with the column"}}},
+		},
+		Flow:      []FlowStep{{PR: "api#7", Title: "Lease ends", Status: "existing"}, {PR: "api#7", Title: "Deposit refunded", Status: "new", Gate: "none"}},
+		Behaviour: []BehaviourChange{{After: "A refund is recorded.", Said: "yes"}},
+		Claims:    []Claim{{Text: "Nothing else changes", PR: "api#7", Holds: "some", Actual: "The report reads paid_at."}},
+	}
+	if err := r.store.SetOverview(context.Background(), 1, o); err != nil {
+		t.Fatal(err)
+	}
+	page := r.page("/review/1")
+	svg, _, _ := strings.Cut(page[strings.Index(page, `<svg class="cr-er"`)+1:], "</svg>")
+	for _, want := range []string{">Refund</text>", "amount", "decimal(14,4)", "reason", ">Lease</text>", "paid_at"} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("the diagram lacks %q, read from the code:\n%s", want, svg)
+		}
+	}
+	for _, want := range []string{"Changes to an existing table: Lease", "dropped with the column", "Found in",
+		`<ol class="cr-flow">`, "Deposit refunded", "no flag",
+		"The PR says", "Nothing else changes", "in some cases", "The report reads paid_at.",
+		`<td class="muted"></td><td>A refund is recorded.`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the review page lacks %q", want)
+		}
+	}
+}
