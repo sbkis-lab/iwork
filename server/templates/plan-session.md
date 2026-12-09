@@ -58,7 +58,10 @@ opens the plan's page.
 
 Designs: when a screen or a flow is easier to judge drawn than described, make
 it as a Claude artifact, from what the plan knows (its stories, flows and
-criteria) and the project's design system. After you publish one, record it
+criteria) and the project's design system. Draw it only once the flows and
+behaviour it shows are in the plan and the operator has agreed them: a
+drawing made first fixes the screens before anyone has agreed how they work,
+and the artifact is then a picture of the plan rather than a second plan. After you publish one, record it
 with 'iwork plan artifact add', naming the stories (--covers) and the flows
 (--flow) it shows; both must be in the plan already, and the page links the
 design from those rows. An artifact is private to the operator until they
