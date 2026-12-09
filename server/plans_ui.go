@@ -203,8 +203,12 @@ func sectionOutline(body string) (headings []string, shown string) {
 func firstParagraph(body string) string {
 	_, shown := sectionOutline(body)
 	for _, p := range strings.Split(shown, "\n\n") {
-		p = strings.TrimSpace(p)
-		if p != "" && !headingRe.MatchString(p) && !strings.HasPrefix(p, "```") {
+		lines := strings.Split(strings.TrimSpace(p), "\n")
+		for len(lines) > 0 && headingRe.MatchString(lines[0]) {
+			lines = lines[1:]
+		}
+		p = strings.TrimSpace(strings.Join(lines, "\n"))
+		if p != "" && !strings.HasPrefix(p, "```") {
 			return tidy(strings.NewReplacer("**", "", "__", "", "`", "").Replace(p), 280)
 		}
 	}

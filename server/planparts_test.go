@@ -172,6 +172,9 @@ func TestPlanTextParts(t *testing.T) {
 	if strings.Join(heads, "|") != "Outcome|Non-goals" || strings.HasPrefix(shown, "# Why") {
 		t.Errorf("outline %q, shown %q", heads, shown)
 	}
+	if got := firstParagraph("## The problem\nTenants pay by card.\n\nMore."); got != "Tenants pay by card." {
+		t.Errorf("a heading glued to its paragraph: %q", got)
+	}
 	if got := firstParagraph("# Why\n\nTenants **pay** by card.\n\nMore."); got != "Tenants pay by card." {
 		t.Errorf("outcome: %q", got)
 	}
