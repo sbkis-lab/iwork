@@ -113,6 +113,9 @@ func modelField(lines []string, at int, column string) string {
 	return ""
 }
 
+// Kind.choices, or Kind.choices() where a project's own base class has it.
+var choicesRe = regexp.MustCompile(`^(?:\w+\.)*(\w+)\.choices(?:\(\))?$`)
+
 var fieldLineRe = regexp.MustCompile(`^(\s+)(\w+)\s*(?::[^=]+)?=\s*((?:\w+\.)*\w+(?:Field|Key)\s*\(.*)$`)
 
 // modelFields are the fields a Django model's class defines, in order, with
@@ -186,8 +189,8 @@ func fieldType(code string) string {
 	case typ == "text" && named["max_length"] != "":
 		typ += "(" + named["max_length"] + ")"
 	}
-	if c, ok := strings.CutSuffix(named["choices"], ".choices"); ok && plainValueRe.MatchString(c) {
-		typ += ", one of " + c[strings.LastIndexByte(c, '.')+1:]
+	if m := choicesRe.FindStringSubmatch(named["choices"]); m != nil {
+		typ += ", one of " + m[1]
 	}
 	if named["null"] == "True" {
 		typ += ", may be empty"
@@ -301,7 +304,7 @@ func (s *Server) typeColumns(ctx context.Context, c CodeReview, tables []TableCh
 					typ = read(k.Name, false)
 				}
 				if typ != "" {
-					k.Type = typ
+					k.Type = tree.withChoices(ctx, typ, k.Change == "removed" || t.Status == "removed")
 				}
 			}
 		}
@@ -353,11 +356,58 @@ func columnKey(n string) string {
 	return strings.TrimSuffix(strings.ToLower(n), "_id")
 }
 
+var (
+	oneOfRe       = regexp.MustCompile(`one of (\w+)`)
+	choiceValueRe = regexp.MustCompile(`^(\s+)[A-Z][A-Z0-9_]*\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+)
+
+// withChoices names the values behind "one of Kind": the string constants
+// Kind's class defines, as Django's TextChoices and hand-made choice classes
+// both do.
+func (t *reviewTree) withChoices(ctx context.Context, typ string, old bool) string {
+	return oneOfRe.ReplaceAllStringFunc(typ, func(s string) string {
+		name := oneOfRe.FindStringSubmatch(s)[1]
+		at := t.classes(ctx, []string{name}, old)[name]
+		if len(at) != 1 {
+			return s
+		}
+		src, err := t.file(ctx, at[0].Path, old)
+		if err != nil {
+			return s
+		}
+		var values []string
+		indent := ""
+		for _, l := range src.Lines[min(at[0].Line, len(src.Lines)):] {
+			if l != "" && !strings.ContainsAny(l[:1], " \t\r#)") {
+				break
+			}
+			m := choiceValueRe.FindStringSubmatch(l)
+			if m == nil {
+				continue
+			}
+			if indent == "" {
+				indent = m[1]
+			}
+			if m[1] == indent {
+				values = append(values, m[2]+m[3])
+			}
+		}
+		if len(values) == 0 || len(values) > 20 {
+			return s
+		}
+		return "one of " + strings.Join(values, " | ")
+	})
+}
+
 // shortType is a type as the diagram has room for it: as it will be, without
-// its rules.
+// its rules, except the values it may take.
 func shortType(t string) string {
 	if i := strings.LastIndex(t, " → "); i >= 0 {
 		t = t[i+len(" → "):]
+	}
+	if _, v, ok := strings.Cut(t, "one of "); ok && strings.Contains(v, " | ") {
+		v, _, _ = strings.Cut(v, ", ")
+		return cutRunes(v, 30)
 	}
 	t, _, _ = strings.Cut(t, ", ")
 	return cutRunes(t, 22)

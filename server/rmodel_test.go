@@ -15,6 +15,7 @@ func TestFieldType(t *testing.T) {
 		`models.ForeignKey(to="self", on_delete=models.CASCADE)`:                                        "link to itself",
 		`models.ManyToManyField(Tag)`:                                                                   "links to many Tag",
 		`models.TextField(help_text="a, b) c", unique=True)`:                                            "text, unique",
+		`models.CharField(max_length=16, choices=config.OfferLineKind.choices())`:                       "text(16), one of OfferLineKind",
 		`models.JSONField(default=dict)`:                                                                "json, default dict",
 		`models.DateTimeField(default=lambda: now())`:                                                   "date and time",
 		`MoneyField(null=True)`:                                                                         "MoneyField, may be empty",
