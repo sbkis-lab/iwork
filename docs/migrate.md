@@ -137,6 +137,7 @@ Then check out the older commit and, per project, copy `LOG.md`, `TODO.md`,
 `~/iwork-export/<project>/` into `$IWORK_PROJECTS_DIR/<project>/`. Attach each
 task again with the older `iwork project add <project> <task>`, and put back the
 `CLAUDE.md` the older iwork wrote, which `migrate` replaced, from
-`$IWORK_PROJECTS_DIR/.before-server-*/_tasks/<task>/`. `iwork install-hooks`
-from the older checkout restores its hooks. What was written after the migration
+`$IWORK_PROJECTS_DIR/.before-server-*/_tasks/<task>/`. The older installer only
+adds hooks, so delete iwork's entries from `~/.claude/settings.json` first, then
+run `iwork install-hooks` from the older checkout. What was written after the migration
 is in the export; closed tasks come back without their repos.

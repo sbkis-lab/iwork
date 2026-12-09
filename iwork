@@ -6641,6 +6641,14 @@ handle_claude_hook() {
       head -1 || true)"
   fi
 
+  # This runs after every tool call, so it is done before anything else is read.
+  # No prompt starts the turns that follow an approval, a background task or a
+  # queued message: a finished tool call is how the agent is seen working again.
+  if [[ "$event" == "PostToolUse" ]]; then
+    hook_post_tool_use "$input" || true
+    ! hook_said_working_lately || exit 0
+  fi
+
   # The one field the environment does not carry. Same sed as the event above,
   # so the hook still needs no JSON parser.
   HOOK_TRANSCRIPT="$(printf '%s' "$input" |
@@ -6655,6 +6663,7 @@ handle_claude_hook() {
 
   case "$event" in
     SessionStart)
+      rm -f "$(hook_state_path)" 2>/dev/null || true
       hook_session_start || true
       exit 0
       ;;
@@ -6668,11 +6677,6 @@ handle_claude_hook() {
       exit 0
       ;;
     PostToolUse)
-      hook_post_tool_use "$input" || true
-      # No prompt starts the turns that follow an approval, a background task
-      # or a queued message: a finished tool call is how the agent is seen
-      # working again. Said once, not on every call.
-      [[ "$(hook_last_state)" != "working" ]] || exit 0
       event="UserPromptSubmit"
       ;;
   esac
@@ -6680,10 +6684,13 @@ handle_claude_hook() {
   # Codex says "permission requested" where Claude says "notification".
   [[ "$HOOK_AGENT:$event" != "codex:PermissionRequest" ]] || event="Notification"
 
-  hook_remember_state "$event"
   # tmux first: it is local and instant, the server report is neither.
   mark_task_window "$event" || true
-  hook_agent_state "$event" || true
+  if hook_agent_state "$event" && [[ "$event" == "UserPromptSubmit" ]]; then
+    hook_remember_working
+  else
+    rm -f "$(hook_state_path)" 2>/dev/null || true
+  fi
   exit 0
 }
 
@@ -7033,6 +7040,8 @@ hooks = data.setdefault("hooks", {})
 def ours(command):
     # By name, not path: an iwork reached once by its symlink and once by its
     # clone is still one iwork, and two sets of hooks run every event twice.
+    if command == cmd:
+        return True
     try:
         argv = shlex.split(command)
     except ValueError:
@@ -7047,20 +7056,26 @@ kept = set()
 for ev, entries in list(hooks.items()):
     if not isinstance(entries, list):
         continue
+    emptied = []
     for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+            continue
         matcher = entry.get("matcher")
-        for h in list(entry.get("hooks", [])):
-            c = h.get("command", "")
-            if not ours(c):
+        for h in list(entry["hooks"]):
+            c = h.get("command") if isinstance(h, dict) else None
+            if not isinstance(c, str) or not ours(c):
                 continue
             if (ev, matcher) in wanted and c == cmd and (ev, matcher) not in kept:
                 kept.add((ev, matcher))
                 continue
             entry["hooks"].remove(h)
             to_remove.append((ev, matcher, c))
-    hooks[ev] = [e for e in entries if e.get("hooks")]
-    if not hooks[ev]:
-        del hooks[ev]
+            if not entry["hooks"]:
+                emptied.append(entry)
+    if emptied:
+        hooks[ev] = [e for e in entries if not any(e is x for x in emptied)]
+        if not hooks[ev]:
+            del hooks[ev]
 to_add = [(ev, m) for ev, m in events if (ev, m) not in kept]
 
 if check:
@@ -8509,48 +8524,47 @@ hook_register_session() {
     ${scope:+"$scope"} "pid=$(hook_agent_pid)" "pane=${TMUX_PANE:-$(hook_held_pane)}" "transcript=$HOOK_TRANSCRIPT"
 }
 
-# The state this session last reported, so a tool call need not ask the
-# server whether it already said "working".
+# When the server last took "working" from this session, so a tool call need
+# not tell it again.
 hook_state_path() {
   [[ -n "$HOOK_SESSION_ID" ]] || return 1
   printf '%s/iwork/hook-state/%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}" "${HOOK_SESSION_ID//\//_}"
 }
 
-hook_last_state() {
+hook_remember_working() {
   local f=""
-  f="$(hook_state_path)" && [[ -f "$f" ]] || return 0
-  printf '%s' "$(<"$f")"
+  f="$(hook_state_path)" || return 0
+  { mkdir -p "${f%/*}" && date +%s >"$f"; } 2>/dev/null || true
 }
 
-hook_remember_state() {
-  local f="" state=""
-  case "$1" in
-    UserPromptSubmit) state="working" ;;
-    Stop|Notification) state="waiting" ;;
-    *) return 0 ;;
-  esac
-  f="$(hook_state_path)" || return 0
-  { mkdir -p "${f%/*}" && printf '%s\n' "$state" >"$f"; } 2>/dev/null || true
+# Two minutes spares the server a call per tool, and still puts right within
+# the turn a state it set since (an interrupt, a restart, a lost report).
+hook_said_working_lately() {
+  local f="" at=""
+  f="$(hook_state_path)" && [[ -f "$f" ]] || return 1
+  at="$(<"$f")"
+  [[ "$at" =~ ^[0-9]+$ ]] || return 1
+  (( $(date +%s) - at < 120 ))
 }
 
 hook_agent_state() {
   local state=""
 
-  [[ -n "$HOOK_SESSION_ID" ]] || return 0
+  [[ -n "$HOOK_SESSION_ID" ]] || return 1
   case "$1" in
     UserPromptSubmit) state="working" ;;
     Stop|Notification) state="waiting" ;;
-    *) return 0 ;;
+    *) return 1 ;;
   esac
-  hook_identify || return 0
+  hook_identify || return 1
   # Fires on every prompt and every stop; a status light is not worth a wait.
   SERVER_TIMEOUT=1
   server_post "/api/sessions/$(urlencode "$HOOK_SESSION_ID")/state" "state=$state" && return 0
   # A session that began before its task was registered (one running through
   # 'iwork migrate') has no row yet; its next prompt or stop makes one.
-  [[ "$SERVER_STATUS" == "404" ]] || return 0
+  [[ "$SERVER_STATUS" == "404" ]] || return 1
   hook_register_session &&
-    server_post "/api/sessions/$(urlencode "$HOOK_SESSION_ID")/state" "state=$state" || true
+    server_post "/api/sessions/$(urlencode "$HOOK_SESSION_ID")/state" "state=$state"
 }
 
 # Reads what PostToolUse needs from its payload: a PR URL when the command

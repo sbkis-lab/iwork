@@ -2204,7 +2204,7 @@ without creating a task in between:
 ```bash
 git -C /path/to/iwork pull
 iwork server build       # needs Go 1.26+; SQLite is compiled in
-iwork migrate --dry-run  # what would be imported; works on a copy, writes nothing
+iwork migrate --dry-run  # what would be imported, tried on a copy of the database
 iwork migrate            # import, verify, move the old files aside
 iwork install-hooks      # replaces the old hooks; Codex: also --agent codex
 iwork server install     # optional: start the server at login
