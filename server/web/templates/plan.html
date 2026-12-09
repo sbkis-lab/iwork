@@ -5,17 +5,19 @@
   <span class="muted small">made {{ago $v.CreatedAt}}{{if ne $v.UpdatedAt $v.CreatedAt}}, changed {{ago $v.UpdatedAt}}{{end}}{{with $v.TaskName}} · for task <a href="/t/{{$v.TaskID}}">{{.}}</a>{{end}}</span>
 </div>
 
-<section class="panel" id="lead">
-  <div class="head"><h2>Lead</h2>{{with $v.Lead}}{{template "sstate" .}} <a class="small" href="/s/{{.ID}}">session</a>{{if multi}} <span class="muted small">{{.ServerName}}</span>{{end}}{{end}}</div>
-  {{with $v.Lead}}{{template "msgbox" .}}
-  {{else}}{{if $.Doing}}<p class="quiet-line">{{$.Doing}}…</p>
+<div class="plan-grid">
+<aside class="plan-lead" id="lead">
+  {{with $.LeadTile}}{{template "tile" .}}
+  {{else}}<section class="panel"><div class="head"><h2>Lead</h2></div>
+  {{if $.Doing}}<p class="quiet-line">{{$.Doing}}…</p>
   {{else if $v.Open}}<p class="quiet-line">The lead is not running. It writes the plan with you, in the project's workspace; the master is not involved.</p>
   {{if $.Spawn}}<form method="post" action="/plans/{{$v.ID}}/lead" hx-post="/plans/{{$v.ID}}/lead" hx-push-url="true" hx-headers='{"X-Iwork-Nav":"1"}' class="stack">
     <textarea name="message" rows="3" placeholder="First message to the lead (optional)"></textarea>
     <button data-doing="Starting…">Start the lead</button>
   </form>{{else}}<p class="small muted">Start it with <code>iwork plan lead {{$v.Ref}}</code> in a terminal.</p>{{end}}
-  {{else}}<p class="quiet-line">This plan is {{$v.State}}.</p>{{end}}{{end}}
-</section>
+  {{else}}<p class="quiet-line">This plan is {{$v.State}}.</p>{{end}}</section>{{end}}
+</aside>
+<div class="plan-main">
 
 <section class="panel" id="ready">
   <div class="head"><h2>Ready to execute?</h2>{{if $v.IsReady}}<span class="badge done">yes</span>{{else}}<span class="badge">not yet</span>{{end}}</div>
@@ -70,6 +72,7 @@
     {{with .BuildsOn}}<p class="small">Builds on: {{template "planends" .}}</p>{{end}}
   </article>{{else}}<p class="quiet-line">No steps yet.</p>{{end}}
 </section>
+</div></div>
 {{end}}
 
 {{define "plancriteria"}}{{if .}}<ul class="rows small">{{range .}}<li><span class="muted">{{.ID}}</span> {{.Text}}{{if ne .State "open"}} <span class="badge">{{.State}}{{with .MetBy}} by {{.}}{{end}}</span>{{end}}</li>{{end}}</ul>{{else}}<p class="small warn">No acceptance criteria.</p>{{end}}{{end}}

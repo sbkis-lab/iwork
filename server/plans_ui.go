@@ -27,8 +27,12 @@ func (s *Server) uiPlan(w http.ResponseWriter, r *http.Request) {
 		s.uiStoreError(w, r, err)
 		return
 	}
-	s.render(w, r, "plan", pageData{"Title": v.Title, "Project": v.ProjectID, "Here": fmt.Sprintf("/plans/%d", v.ID),
-		"V": v, "Actors": v.Actors(), "Doing": s.doingNow(planJob(v.Plan))})
+	data := pageData{"Title": v.Title, "Project": v.ProjectID, "Here": fmt.Sprintf("/plans/%d", v.ID),
+		"V": v, "Actors": v.Actors(), "Doing": s.doingNow(planJob(v.Plan))}
+	if v.Lead != nil {
+		data["LeadTile"] = s.newTile(ctx, *v.Lead, "")
+	}
+	s.render(w, r, "plan", data)
 }
 
 func planJob(p Plan) string { return "plan-" + p.Ref() }
