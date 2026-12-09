@@ -236,6 +236,7 @@ iwork plan flow step "Pay an invoice" "Tenant pays" --repo web --gate flag
 iwork plan behaviour add --before "by transfer" --after "by card"
 iwork plan repo add web --effect works "reads the state"
 iwork plan claim add --holds yes --source "plan analyzer" "Invoices have no state today"
+iwork plan artifact add "<url>" --title "Pay an invoice" --covers 2,3 --flow "Pay an invoice"
 ```
 
 The data model, flows, behaviour, other repositories and checked claims are
@@ -243,6 +244,12 @@ structured, in the shapes a code review uses, and the plan's page draws them as
 one; prose sections are for why, today, risk, prior art and the definition of
 done, and notes the design cannot hold. Put your recommendation in a `--decide`
 question after "Recommend:", so the page shows it apart.
+
+A design is made as a Claude artifact, from what the plan knows and the
+project's design system. Once it is published, record it with `iwork plan
+artifact add`, naming the stories (`--covers`) and flows (`--flow`) it shows;
+the page links it from those rows. An artifact is private to the operator until
+they share it, so tell them where it is and leave sharing to them.
 
 A plan is made from a plan template, which names the companions its lead may
 consult (the plan analyzer, by default). Ask one with `iwork consult <slug>

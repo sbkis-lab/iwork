@@ -3286,6 +3286,41 @@ test_plan_design_parts_a_model_field_and_a_flow_step() {
   assert_contains "an entity goes by its name" "Removed model Invoice from plan p1" "$out"
 }
 
+test_plan_artifact_add_show_edit_and_rm() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+
+  local out ws="$SB_PROJECTS/myproj"
+  iw_in "$ws" plan new "Paid plans" >/dev/null 2>&1
+  iw_in "$ws" plan story add --plan p1 --actor Tenant --change new "pays by card" >/dev/null 2>&1
+  iw_in "$ws" plan flow step "Pay an invoice" "Tenant pays" --plan p1 >/dev/null 2>&1
+  out="$(iw_in "$ws" plan artifact add --plan p1 "https://claude.ai/artifacts/abc" --title "Pay, mobile" --covers 1 --flow "pay an invoice" --note "the card form" 2>&1)"
+  assert_contains "a design is added" "Added artifact 2 to plan p1" "$out"
+  out="$(iw_in "$ws" plan artifact add --plan p1 --url "https://claude.ai/artifacts/other" --title "Other" 2>&1)"
+  assert_contains "the link may be an option" "Added artifact 3 to plan p1" "$out"
+  out="$(iw_in "$ws" plan artifact add --plan p1 --url "https://claude.ai/artifacts/x" "https://claude.ai/artifacts/y" --title "Twice" 2>&1)"
+  assert_contains "but not both" "give the URL once" "$out"
+  iw_in "$ws" plan artifact rm Other --plan p1 >/dev/null 2>&1
+  out="$(iw_in "$ws" plan artifact add --plan p1 "javascript:alert(1)" --title "Bad" 2>&1)"
+  assert_contains "only http and https links" "an http or https link" "$out"
+  out="$(iw_in "$ws" plan artifact add --plan p1 "https://claude.ai/artifacts/x" --title "Bad" --covers 7 2>&1)"
+  assert_contains "a story that is not in the plan" "has no story 7" "$out"
+  out="$(iw_in "$ws" plan artifact add --plan p1 "https://claude.ai/artifacts/x" --title "Bad" --flow Checkout 2>&1)"
+  assert_contains "a flow that is not in the plan" "has no such flow" "$out"
+  out="$(iw_in "$ws" plan artifact add --plan p1 "https://claude.ai/artifacts/x" 2>&1)"
+  assert_contains "a title is needed" "needs a title" "$out"
+
+  out="$(iw_in "$ws" plan show p1 2>&1)"
+  assert_contains "show lists the design" "artifact 2  Pay, mobile  https://claude.ai/artifacts/abc" "$out"
+  assert_contains "with what it shows" "shows: story 1; flow Pay an invoice" "$out"
+  assert_contains "json has it" '"url": "https://claude.ai/artifacts/abc"' "$(iw_in "$ws" plan show p1 --json 2>&1)"
+  out="$(iw_in "$ws" plan artifact edit "pay, mobile" --plan p1 --url "https://claude.ai/artifacts/def" --note "v2" 2>&1)"
+  assert_contains "an edit finds it by its title" "Changed artifact pay, mobile of plan p1" "$out"
+  assert_contains "and changes the link" "https://claude.ai/artifacts/def" "$(iw_in "$ws" plan show p1 2>&1)"
+  out="$(iw_in "$ws" plan artifact rm "Pay, mobile" --plan p1 2>&1)"
+  assert_contains "removed by its title" "Removed artifact Pay, mobile from plan p1" "$out"
+}
+
 test_task_session_still_gets_the_task_brief() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1

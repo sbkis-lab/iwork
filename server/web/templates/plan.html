@@ -51,13 +51,17 @@
 </div>
 
 <div class="tabpane plan-design" id="pane-design" role="tabpanel" aria-labelledby="tab-design" hidden>
+  {{with $g.Designs}}<section class="cr-sec" id="designs"><h2>Designs</h2><div class="plan-designs">
+  {{range .}}<article id="design-{{.ID}}"><h3><a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Title}}</a></h3>{{with .Note}}<p class="muted">{{rt .}}</p>{{end}}
+    {{if or .Stories .Flows}}<div class="cr-tags">{{range .Stories}}{{template "planchip" .}}{{end}}{{range .Flows}}{{template "planchip" .}}{{end}}</div>{{end}}</article>{{end}}
+  </div></section>{{end}}
   {{with $g.Design}}{{if or .Diagram .Flows .Behaviour .Others .Claims}}
   {{if .Diagram}}<section class="cr-sec"><h2>Data model</h2>{{template "crmodel" .}}</section>{{end}}
   {{if .Flows}}<section class="cr-sec"><h2>How it works</h2>{{template "crflows" .}}</section>{{end}}
   {{if .Behaviour}}<section class="cr-sec"><h2>Behaviour</h2>{{template "crbehaviour" .}}</section>{{end}}
   {{if .Others}}<section class="cr-sec"><h2>Other repositories</h2>{{template "crothers" .}}</section>{{end}}
   {{if .Claims}}<section class="cr-sec"><h2>Checked against the code</h2><div class="cr-panel">{{template "crclaims" .}}</div></section>{{end}}
-  {{else}}<p class="quiet-line">No design yet. The lead writes the data model, flows, behaviour, other repositories and the checked claims with <code>iwork plan model|flow|behaviour|repo|claim</code>.</p>{{end}}{{end}}
+  {{else if not $g.Designs}}<p class="quiet-line">No design yet. The lead writes the data model, flows, behaviour, other repositories and the checked claims with <code>iwork plan model|flow|behaviour|repo|claim</code>, and records a design made as a Claude artifact with <code>iwork plan artifact add</code>.</p>{{end}}{{end}}
   {{with $g.Notes}}<p class="small muted">Also written as prose: {{range $i, $s := .}}{{if $i}}, {{end}}<a href="#sec-{{.Kind}}">{{.Title}}</a>{{end}}.</p>{{end}}
 </div>
 
@@ -95,7 +99,7 @@
 </div></div>
 {{end}}
 
-{{define "planstory"}}<details class="cr-story" id="story-{{.ID}}"><summary><span class="cr-chip t-{{template "crtone" .Change}}">{{.Change}}</span><b>{{.Title}}</b><span class="cr-chip t-{{if .Criteria}}plain{{else}}warn{{end}}">{{if .Criteria}}{{len .Criteria}} {{if eq (len .Criteria) 1}}criterion{{else}}criteria{{end}}{{else}}no criteria{{end}}</span><span class="muted small">story {{.ID}}</span></summary><div class="cr-story-b">
+{{define "planstory"}}<details class="cr-story" id="story-{{.ID}}"><summary><span class="cr-chip t-{{template "crtone" .Change}}">{{.Change}}</span><b>{{.Title}}</b><span class="cr-chip t-{{if .Criteria}}plain{{else}}warn{{end}}">{{if .Criteria}}{{len .Criteria}} {{if eq (len .Criteria) 1}}criterion{{else}}criteria{{end}}{{else}}no criteria{{end}}</span><span class="muted small">story {{.ID}}</span>{{range .Designs}}{{template "plandesign" .}}{{end}}</summary><div class="cr-story-b">
 {{if or .Today .Planned}}<dl class="cr-ba">{{with .Today}}<dt>Today</dt><dd class="muted prose">{{md .}}</dd>{{end}}{{with .Planned}}<dt>Planned</dt><dd class="prose">{{md .}}</dd>{{end}}</dl>{{end}}
 {{template "plancriteria" .Criteria}}</div></details>{{end}}
 

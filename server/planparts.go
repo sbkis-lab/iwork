@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,7 +22,7 @@ import (
 // them with the review's components, and a review of the plan's pull requests
 // can set what was built beside what was planned.
 
-var planPartKinds = []string{"model", "flow", "behaviour", "repo", "claim"}
+var planPartKinds = []string{"model", "flow", "behaviour", "repo", "claim", "artifact"}
 
 var (
 	entityStatuses = []string{"new", "changed", "removed", "existing"}
@@ -32,7 +33,10 @@ var (
 	claimHolds     = []string{"yes", "some", "no"}
 )
 
-const maxPartsOfAKind = 24
+const (
+	maxPartsOfAKind = 24
+	maxArtifactURL  = 2000
+)
 
 // PlanField is a field of an entity in the review's column words, with the
 // values it may take and the entity it points at; what a review finds in the
@@ -94,20 +98,49 @@ type PlanClaim struct {
 	Source string `json:"source,omitempty"`
 }
 
+// PlanArtifact is a design made as a Claude artifact: a link, with the
+// stories (by number) and the flows (by name) it shows. The title is its name.
+type PlanArtifact struct {
+	ID     int64    `json:"id,omitempty"`
+	Title  string   `json:"title"`
+	URL    string   `json:"url"`
+	Covers []int64  `json:"covers,omitempty"`
+	Flows  []string `json:"flows,omitempty"`
+	Note   string   `json:"note,omitempty"`
+}
+
 type PlanDesign struct {
 	Model     []PlanEntity    `json:"model"`
 	Flows     []PlanFlow      `json:"flows"`
 	Behaviour []PlanBehaviour `json:"behaviour"`
 	Repos     []PlanRepo      `json:"repos"`
 	Claims    []PlanClaim     `json:"claims"`
+	Artifacts []PlanArtifact  `json:"artifacts"`
 }
 
-func (d PlanDesign) Empty() bool {
-	return len(d.Model)+len(d.Flows)+len(d.Behaviour)+len(d.Repos)+len(d.Claims) == 0
+// withoutGone leaves out what an artifact names that is no longer in the plan.
+func (d *PlanDesign) withoutGone(stories []PlanStory) {
+	for i, a := range d.Artifacts {
+		var covers []int64
+		for _, n := range a.Covers {
+			if slices.ContainsFunc(stories, func(st PlanStory) bool { return st.ID == n }) {
+				covers = append(covers, n)
+			}
+		}
+		var flows []string
+		for _, f := range a.Flows {
+			if at := slices.IndexFunc(d.Flows, func(fl PlanFlow) bool { return strings.EqualFold(fl.Name, f) }); at >= 0 {
+				flows = append(flows, d.Flows[at].Name)
+			}
+		}
+		d.Artifacts[i].Covers, d.Artifacts[i].Flows = covers, flows
+	}
 }
+
+func (d PlanDesign) Empty() bool { return d.Count() == 0 }
 
 func (d PlanDesign) Count() int {
-	return len(d.Model) + len(d.Flows) + len(d.Behaviour) + len(d.Repos) + len(d.Claims)
+	return len(d.Model) + len(d.Flows) + len(d.Behaviour) + len(d.Repos) + len(d.Claims) + len(d.Artifacts)
 }
 
 // partBody is a part as stored; check tidies it and says what is wrong.
@@ -129,22 +162,26 @@ func newPartBody(kind string) (partBody, error) {
 		return &PlanRepo{}, nil
 	case "claim":
 		return &PlanClaim{}, nil
+	case "artifact":
+		return &PlanArtifact{}, nil
 	}
 	return nil, invalidf("a plan's parts are %s, not '%s'", strings.Join(planPartKinds, ", "), kind)
 }
 
-func (e *PlanEntity) partName() string  { return e.Name }
-func (f *PlanFlow) partName() string    { return f.Name }
-func (*PlanBehaviour) partName() string { return "" }
-func (*PlanRepo) partName() string      { return "" }
-func (*PlanClaim) partName() string     { return "" }
-func (e *PlanEntity) setID(id int64)    { e.ID = id }
-func (f *PlanFlow) setID(id int64)      { f.ID = id }
-func (b *PlanBehaviour) setID(id int64) { b.ID = id }
-func (r *PlanRepo) setID(id int64)      { r.ID = id }
-func (c *PlanClaim) setID(id int64)     { c.ID = id }
-func named(kind string) bool            { return kind == "model" || kind == "flow" }
-func lower(s string) string             { return strings.ToLower(strings.TrimSpace(s)) }
+func (e *PlanEntity) partName() string   { return e.Name }
+func (f *PlanFlow) partName() string     { return f.Name }
+func (*PlanBehaviour) partName() string  { return "" }
+func (*PlanRepo) partName() string       { return "" }
+func (*PlanClaim) partName() string      { return "" }
+func (e *PlanEntity) setID(id int64)     { e.ID = id }
+func (f *PlanFlow) setID(id int64)       { f.ID = id }
+func (b *PlanBehaviour) setID(id int64)  { b.ID = id }
+func (r *PlanRepo) setID(id int64)       { r.ID = id }
+func (c *PlanClaim) setID(id int64)      { c.ID = id }
+func (a *PlanArtifact) partName() string { return a.Title }
+func (a *PlanArtifact) setID(id int64)   { a.ID = id }
+func named(kind string) bool             { return kind == "model" || kind == "flow" || kind == "artifact" }
+func lower(s string) string              { return strings.ToLower(strings.TrimSpace(s)) }
 
 // fit tidies a text and refuses it, rather than cut it, when it is longer
 // than max; the first refusal is kept in *err.
@@ -308,13 +345,202 @@ func (c *PlanClaim) check() error {
 	return nil
 }
 
+func (a *PlanArtifact) check() error {
+	var err error
+	fit(&err, "an artifact's title", &a.Title, 80)
+	fit(&err, "an artifact's URL", &a.URL, maxArtifactURL)
+	fit(&err, a.Title+"'s note", &a.Note, 300)
+	slices.Sort(a.Covers)
+	a.Covers = slices.Compact(a.Covers)
+	var flows []string
+	for _, f := range a.Flows {
+		if f = partName(f); f != "" && !slices.ContainsFunc(flows, func(o string) bool { return strings.EqualFold(o, f) }) {
+			flows = append(flows, f)
+		}
+	}
+	a.Flows = flows
+	switch {
+	case err != nil:
+		return err
+	case a.Title == "":
+		return invalidf("an artifact needs a title: it names the design")
+	case a.URL == "":
+		return invalidf("%s: an artifact needs its URL", a.Title)
+	case len(a.Covers) > 20:
+		return invalidf("%s: at most 20 stories; a design that shows more is a design of the feature", a.Title)
+	case len(a.Flows) > 12:
+		return invalidf("%s: at most 12 flows", a.Title)
+	case slices.ContainsFunc(a.Covers, func(n int64) bool { return n < 1 }):
+		return invalidf("%s: a story is a number from 1", a.Title)
+	}
+	return checkArtifactURL(a.Title, a.URL)
+}
+
+// checkArtifactURL refuses what would not open as a page: the link is shown
+// to the operator as one, so a javascript: or data: URL must not get that far.
+func checkArtifactURL(title, raw string) error {
+	u, err := url.Parse(raw)
+	switch {
+	case strings.ContainsAny(raw, " \t"):
+		return invalidf("%s: a URL has no spaces", title)
+	case err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "":
+		return invalidf("%s: an artifact's URL is an http or https link, not '%s'", title, tidy(raw, 40))
+	case u.User != nil:
+		return invalidf("%s: leave the user and password out of the URL", title)
+	}
+	return nil
+}
+
+// column reads one column of a query, for a transaction that must not hold a
+// cursor open while it goes on.
+func column[T any](ctx context.Context, tx *sql.Tx, query string, args ...any) ([]T, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []T
+	for rows.Next() {
+		var v T
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// checkArtifactRefs needs the plan: the stories an artifact covers and the
+// flows it shows must be in it, and are kept as the flow is written. What the
+// stored artifact already named and has since gone (an older server can remove
+// a story or rename a flow) is dropped rather than refused, so its note can
+// still be edited.
+func checkArtifactRefs(ctx context.Context, tx *sql.Tx, planID, id int64, a *PlanArtifact) error {
+	var was PlanArtifact
+	if id != 0 {
+		var raw string
+		if err := tx.QueryRowContext(ctx, "SELECT body FROM plan_parts WHERE id = ?", id).Scan(&raw); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(raw), &was); err != nil {
+			return err
+		}
+	}
+	stories, err := column[int64](ctx, tx, "SELECT id FROM plan_stories WHERE plan_id = ?", planID)
+	if err != nil {
+		return err
+	}
+	names, err := column[string](ctx, tx, "SELECT name FROM plan_parts WHERE plan_id = ? AND kind = 'flow'", planID)
+	if err != nil {
+		return err
+	}
+	var covers []int64
+	for _, n := range a.Covers {
+		switch {
+		case slices.Contains(stories, n):
+			covers = append(covers, n)
+		case !slices.Contains(was.Covers, n):
+			return invalidf("%s covers story %d, but plan p%d has no story %d ('iwork plan show' lists the stories)", a.Title, n, planID, n)
+		}
+	}
+	var flows []string
+	for _, f := range a.Flows {
+		if at := slices.IndexFunc(names, func(n string) bool { return strings.EqualFold(n, f) }); at >= 0 {
+			flows = append(flows, names[at])
+		} else if !slices.ContainsFunc(was.Flows, func(w string) bool { return strings.EqualFold(w, f) }) {
+			return invalidf("%s shows the flow '%s', but plan p%d has no such flow: add it first, with 'iwork plan flow step' or 'iwork plan flow add'", a.Title, f, planID)
+		}
+	}
+	a.Covers, a.Flows = covers, flows
+	return nil
+}
+
+// rewriteParts stores the plan's parts of a kind, but the one except, that
+// change touches. The rows are read before any is written: the store has one
+// connection.
+func rewriteParts[T any](ctx context.Context, tx *sql.Tx, planID int64, kind string, except int64, change func(*T) bool) error {
+	rows, err := tx.QueryContext(ctx, "SELECT id, body FROM plan_parts WHERE plan_id = ? AND kind = ? AND id != ?", planID, kind, except)
+	if err != nil {
+		return err
+	}
+	raws := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		raws[id] = raw
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, raw := range raws {
+		var p T
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			return err
+		}
+		if !change(&p) {
+			continue
+		}
+		body, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE plan_parts SET body = ? WHERE id = ?", string(body), id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// followInArtifacts stores the plan's artifacts that change touches, so a
+// story or a flow that goes or is renamed leaves nothing pointing at it.
+func followInArtifacts(ctx context.Context, tx *sql.Tx, planID int64, change func(*PlanArtifact) bool) error {
+	return rewriteParts(ctx, tx, planID, "artifact", 0, change)
+}
+
+func withoutStory(n int64) func(*PlanArtifact) bool {
+	return func(a *PlanArtifact) bool {
+		was := len(a.Covers)
+		a.Covers = slices.DeleteFunc(a.Covers, func(c int64) bool { return c == n })
+		return len(a.Covers) != was
+	}
+}
+
+// followFlow renames a flow in the artifacts that show it, or takes it out
+// when to is empty.
+func followFlow(from, to string) func(*PlanArtifact) bool {
+	return func(a *PlanArtifact) bool {
+		var out []string
+		hit := false
+		for _, f := range a.Flows {
+			switch {
+			case !strings.EqualFold(f, from):
+				out = append(out, f)
+			case to != "":
+				out, hit = append(out, to), true
+			default:
+				hit = true
+			}
+		}
+		a.Flows = out
+		return hit
+	}
+}
+
 // PartEdit carries the fields a write sets on a part; nil leaves one as it
 // is. Which apply depends on the kind: an entity takes name, status, repo and
 // note; a flow, name; a behaviour, before, after and note; a repository,
-// repo, effect and text; a claim, text, holds, actual and source.
+// repo, effect and text; a claim, text, holds, actual and source; an
+// artifact, title, url, note, covers and flows.
 type PartEdit struct {
-	Name, Status, Repo, Note, Before, After, Effect, Text, Holds, Actual, Source *string
-	Position                                                                     *int
+	Name, Status, Repo, Note, Before, After, Effect, Text, Holds, Actual, Source, Title, URL *string
+	Covers                                                                                   *[]int64
+	Flows                                                                                    *[]string
+	Position                                                                                 *int
 }
 
 func applyPartEdit(kind string, b partBody, e PartEdit) error {
@@ -350,10 +576,25 @@ func applyPartEdit(kind string, b partBody, e PartEdit) error {
 		set(&x.Actual, e.Actual)
 		set(&x.Source, e.Source)
 		takes = map[string]bool{"text": true, "holds": true, "actual": true, "source": true}
+	case *PlanArtifact:
+		set(&x.Title, e.Title)
+		set(&x.URL, e.URL)
+		set(&x.Note, e.Note)
+		if e.Covers != nil {
+			x.Covers = *e.Covers
+		}
+		if e.Flows != nil {
+			x.Flows = *e.Flows
+		}
+		takes = map[string]bool{"title": true, "url": true, "note": true, "covers": true, "flows": true}
 	}
+	given := map[string]bool{"covers": e.Covers != nil, "flows": e.Flows != nil}
 	for k, v := range map[string]*string{"name": e.Name, "status": e.Status, "repo": e.Repo, "note": e.Note, "before": e.Before, "after": e.After,
-		"effect": e.Effect, "text": e.Text, "holds": e.Holds, "actual": e.Actual, "source": e.Source} {
-		if v != nil && !takes[k] {
+		"effect": e.Effect, "text": e.Text, "holds": e.Holds, "actual": e.Actual, "source": e.Source, "title": e.Title, "url": e.URL} {
+		given[k] = v != nil
+	}
+	for k, ok := range given {
+		if ok && !takes[k] {
 			return invalidf("a %s part has no %s", kind, k)
 		}
 	}
@@ -362,7 +603,7 @@ func applyPartEdit(kind string, b partBody, e PartEdit) error {
 
 var partItems = planItems{"plan_parts", "part", "kind"}
 
-// An entity or a flow is found by its name first and by its number only when
+// An entity, a flow or an artifact is found by its name first and by its number only when
 // no name matches, so an entity may be called 2024.
 func planPart(ctx context.Context, tx *sql.Tx, planID int64, kind, ref string) (int64, partBody, error) {
 	b, err := newPartBody(kind)
@@ -418,6 +659,22 @@ func (s *Store) savePart(ctx context.Context, tx *sql.Tx, planID int64, kind str
 			return 0, err
 		}
 	}
+	if a, ok := b.(*PlanArtifact); ok {
+		if err := checkArtifactRefs(ctx, tx, planID, id, a); err != nil {
+			return 0, err
+		}
+	}
+	if f, ok := b.(*PlanFlow); ok && id != 0 {
+		var old string
+		if err := tx.QueryRowContext(ctx, "SELECT name FROM plan_parts WHERE id = ?", id).Scan(&old); err != nil {
+			return 0, err
+		}
+		if old != f.Name {
+			if err := followInArtifacts(ctx, tx, planID, followFlow(old, f.Name)); err != nil {
+				return 0, err
+			}
+		}
+	}
 	b.setID(0)
 	body, err := json.Marshal(b)
 	if err != nil {
@@ -466,9 +723,9 @@ func (s *Store) AddPlanPart(ctx context.Context, planID int64, kind string, e Pa
 	return id, err
 }
 
-// PutPlanPart writes a whole part from JSON in its kind's shape. An entity or
-// a flow replaces the one of its name; another kind replaces part n, or is
-// added when n is 0.
+// PutPlanPart writes a whole part from JSON in its kind's shape. An entity, a
+// flow or an artifact replaces the one of its name; another kind replaces
+// part n, or is added when n is 0.
 func (s *Store) PutPlanPart(ctx context.Context, planID int64, kind string, raw []byte, n int64) (int64, error) {
 	b, err := newPartBody(kind)
 	if err != nil {
@@ -522,12 +779,17 @@ func (s *Store) EditPlanPart(ctx context.Context, planID int64, kind, ref string
 
 func (s *Store) RemovePlanPart(ctx context.Context, planID int64, kind, ref string) error {
 	return s.planWrite(ctx, planID, func(tx *sql.Tx, _ Plan) error {
-		id, _, err := planPart(ctx, tx, planID, kind, ref)
+		id, b, err := planPart(ctx, tx, planID, kind, ref)
 		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM plan_parts WHERE id = ?", id); err != nil {
 			return err
+		}
+		if kind == "flow" {
+			if err := followInArtifacts(ctx, tx, planID, followFlow(b.partName(), "")); err != nil {
+				return err
+			}
 		}
 		return partItems.renumber(ctx, tx, planID, kind)
 	})
@@ -686,6 +948,8 @@ func (s *Store) planDesign(ctx context.Context, planID int64) (PlanDesign, error
 			d.Repos = append(d.Repos, *x)
 		case *PlanClaim:
 			d.Claims = append(d.Claims, *x)
+		case *PlanArtifact:
+			d.Artifacts = append(d.Artifacts, *x)
 		}
 	}
 	return d, rows.Err()
@@ -736,6 +1000,25 @@ func (st PlanFlowStep) FlowStep() FlowStep {
 }
 
 func writeDesign(b *strings.Builder, d PlanDesign) {
+	if len(d.Artifacts) > 0 {
+		b.WriteString("\nDesigns, made as Claude artifacts (iwork plan artifact ...):\n")
+		for _, a := range d.Artifacts {
+			fmt.Fprintf(b, "  artifact %d  %s  %s\n", a.ID, a.Title, a.URL)
+			var shows []string
+			for _, n := range a.Covers {
+				shows = append(shows, "story "+strconv.FormatInt(n, 10))
+			}
+			for _, f := range a.Flows {
+				shows = append(shows, "flow "+f)
+			}
+			if len(shows) > 0 {
+				fmt.Fprintf(b, "      shows: %s\n", strings.Join(shows, "; "))
+			}
+			if a.Note != "" {
+				fmt.Fprintf(b, "      %s\n", a.Note)
+			}
+		}
+	}
 	if len(d.Model) > 0 {
 		b.WriteString("\nData model (iwork plan model ...):\n")
 		for _, e := range d.Model {
@@ -830,40 +1113,5 @@ func renameReferences(ctx context.Context, tx *sql.Tx, planID, id int64, e *Plan
 		return hit
 	}
 	retarget(e.Fields)
-	rows, err := tx.QueryContext(ctx, "SELECT id, body FROM plan_parts WHERE plan_id = ? AND kind = 'model' AND id != ?", planID, id)
-	if err != nil {
-		return err
-	}
-	changed := map[int64]string{}
-	for rows.Next() {
-		var oid int64
-		var raw string
-		var other PlanEntity
-		if err := rows.Scan(&oid, &raw); err != nil {
-			rows.Close()
-			return err
-		}
-		if err := json.Unmarshal([]byte(raw), &other); err != nil {
-			rows.Close()
-			return err
-		}
-		if retarget(other.Fields) {
-			body, err := json.Marshal(other)
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			changed[oid] = string(body)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for oid, body := range changed {
-		if _, err := tx.ExecContext(ctx, "UPDATE plan_parts SET body = ? WHERE id = ?", body, oid); err != nil {
-			return err
-		}
-	}
-	return nil
+	return rewriteParts(ctx, tx, planID, "model", id, func(other *PlanEntity) bool { return retarget(other.Fields) })
 }

@@ -46,14 +46,23 @@ does, so the review of the plan's pull requests can set what was built beside it
   iwork plan behaviour add --before "<today>" --after "<after the change>" [--note "<why>"]
   iwork plan repo add <repo> --effect breaks|works|unaffected "<what happens to it>"
   iwork plan claim add --holds yes|some|no --actual "<what the code shows>" --source "<who checked>" "<claim>"
-  iwork plan model|flow|behaviour|repo|claim edit|rm <n|name>, or put -f - with JSON ('iwork plan -h');
-      an entity or a flow is found by its name first, by its number only when no name matches
+  iwork plan artifact add "<url>" --title "<title>" [--covers 2,3] [--flow "<flow name>" ...] [--note "<text>"]
+  iwork plan model|flow|behaviour|repo|claim|artifact edit|rm <n|name>, or put -f - with JSON ('iwork plan -h');
+      an entity, a flow or an artifact is found by its name first, by its number only when no name matches
   iwork decided "<what, the alternatives, and why>"   a decision of this plan
   iwork todo --decide "<question>"                    an open question of this plan;
       link each step it holds up: iwork plan link step:<n> depends_on todo:<id>
 
 Start with a one-line summary: the outcome, as the operator would say it. It
 opens the plan's page.
+
+Designs: when a screen or a flow is easier to judge drawn than described, make
+it as a Claude artifact, from what the plan knows (its stories, flows and
+criteria) and the project's design system. After you publish one, record it
+with 'iwork plan artifact add', naming the stories (--covers) and the flows
+(--flow) it shows; both must be in the plan already, and the page links the
+design from those rows. An artifact is private to the operator until they
+share it: tell them where it is, and leave sharing to them.
 
 Sections are prose for what has no shape: why, today, risk, prior art and the
 definition of done. Pick the ones this feature needs. A small change needs few;

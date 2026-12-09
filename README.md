@@ -918,6 +918,7 @@ iwork plan flow step "Pay an invoice" "Tenant pays" --repo web --gate flag
 iwork plan behaviour add --before "pays by transfer" --after "pays by card"
 iwork plan repo add finance-frontend --effect works "reads the invoice state"
 iwork plan claim add --holds some --actual "old invoices have one" --source "plan analyzer" "Invoices have no state"
+iwork plan artifact add "<url>" --title "Pay an invoice" --covers 2,3 --flow "Pay an invoice"
 ```
 
 Each is also written whole as JSON with `put -f -` (`iwork plan -h` shows the
@@ -925,6 +926,13 @@ shapes). Prose sections stay for what has no shape: why, today, risk,
 prior-art and dod, and data-model, behaviour, contracts and flows as notes on
 what the design cannot hold. `iwork plan summary` sets the one line that
 opens the page.
+
+A design the lead made as a Claude artifact, from the plan and the project's
+design system, is recorded with `iwork plan artifact add`: its link, and the
+stories and flows it shows, which must be in the plan. The Design tab opens with
+a Designs row of cards, and each story row and flow heading it covers carries a
+small "design" chip that opens it in a new tab. An artifact is private to you
+until you share it from Claude.
 
 The plan's page puts what needs you first: the summary, counts, the ready
 check, and **Needs your decision**, the open questions with the lead's

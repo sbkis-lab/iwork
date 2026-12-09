@@ -394,10 +394,26 @@ func (s *Server) apiPutPlanPart(w http.ResponseWriter, r *http.Request) {
 	writeText(w, http.StatusOK, strconv.FormatInt(id, 10))
 }
 
-func partEdit(r *http.Request, pos *int) PartEdit {
-	return PartEdit{Name: formField(r, "name"), Status: formField(r, "status"), Repo: formField(r, "repo"), Note: formField(r, "note"),
+func partEdit(r *http.Request, pos *int) (PartEdit, error) {
+	e := PartEdit{Name: formField(r, "name"), Status: formField(r, "status"), Repo: formField(r, "repo"), Note: formField(r, "note"),
 		Before: formField(r, "before"), After: formField(r, "after"), Effect: formField(r, "effect"), Text: formField(r, "text"),
-		Holds: formField(r, "holds"), Actual: formField(r, "actual"), Source: formField(r, "source"), Position: pos}
+		Holds: formField(r, "holds"), Actual: formField(r, "actual"), Source: formField(r, "source"), Title: formField(r, "title"), URL: formField(r, "url"),
+		Position: pos}
+	if v := formField(r, "covers"); v != nil {
+		var covers []int64
+		for _, f := range strings.FieldsFunc(*v, func(c rune) bool { return c == ',' || c == ' ' }) {
+			n, err := strconv.ParseInt(f, 10, 64)
+			if err != nil || n < 1 {
+				return e, invalidf("'%s' is not a story number", f)
+			}
+			covers = append(covers, n)
+		}
+		e.Covers = &covers
+	}
+	if flows, ok := r.PostForm["flow"]; ok {
+		e.Flows = &flows
+	}
+	return e, nil
 }
 
 func (s *Server) apiAddPlanPart(w http.ResponseWriter, r *http.Request) {
@@ -410,7 +426,12 @@ func (s *Server) apiAddPlanPart(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, "position")
 		return
 	}
-	id, err := s.store.AddPlanPart(r.Context(), p.ID, r.PathValue("kind"), partEdit(r, pos))
+	e, err := partEdit(r, pos)
+	if err != nil {
+		fail(w, err, "plan "+p.Ref())
+		return
+	}
+	id, err := s.store.AddPlanPart(r.Context(), p.ID, r.PathValue("kind"), e)
 	if err != nil {
 		fail(w, err, "plan "+p.Ref())
 		return
@@ -428,7 +449,11 @@ func (s *Server) apiEditPlanPart(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, "position")
 		return
 	}
-	if err := s.store.EditPlanPart(r.Context(), p.ID, r.PathValue("kind"), r.PathValue("ref"), partEdit(r, pos)); err != nil {
+	e, err := partEdit(r, pos)
+	if err == nil {
+		err = s.store.EditPlanPart(r.Context(), p.ID, r.PathValue("kind"), r.PathValue("ref"), e)
+	}
+	if err != nil {
 		fail(w, err, "plan "+p.Ref())
 		return
 	}

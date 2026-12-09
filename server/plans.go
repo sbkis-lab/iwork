@@ -518,6 +518,9 @@ func (s *Store) RemoveStory(ctx context.Context, planID, id int64) error {
 		if err := dropLinks(ctx, tx, "story", strconv.FormatInt(id, 10)); err != nil {
 			return err
 		}
+		if err := followInArtifacts(ctx, tx, planID, withoutStory(id)); err != nil {
+			return err
+		}
 		return storyItems.renumber(ctx, tx, planID, 0)
 	})
 }
@@ -1149,6 +1152,7 @@ func (s *Store) planView(ctx context.Context, id int64, answers bool) (PlanView,
 	if v.Design, err = s.planDesign(ctx, p.ID); err != nil {
 		return v, err
 	}
+	v.Design.withoutGone(v.Stories)
 	if v.Decisions, err = s.Log(ctx, LogFilter{PlanID: p.ID, Kind: "decision", Asc: true}); err != nil {
 		return v, err
 	}

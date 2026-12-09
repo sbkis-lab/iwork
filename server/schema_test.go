@@ -588,6 +588,17 @@ func writePlans(t *testing.T, s *Store, p Project) {
 	}
 	writePlanTemplates(t, s, p)
 	writePlanParts(t, s, pl)
+	writePlanArtifact(t, s, pl, st.ID)
+}
+
+// writePlanArtifact fills what schema v38 added: a design of kind artifact,
+// which shows a story and the flow writePlanParts made.
+func writePlanArtifact(t *testing.T, s *Store, pl Plan, story int64) {
+	t.Helper()
+	if _, err := s.AddPlanPart(context.Background(), pl.ID, "artifact", PartEdit{Title: ptr("Pay by card"), URL: ptr("https://claude.ai/artifacts/example"),
+		Covers: &[]int64{story}, Flows: &[]string{"Pay"}, Note: ptr("the card form")}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // writePlanParts fills what schema v37 added: a plan's summary and one design

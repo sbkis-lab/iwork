@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -323,5 +324,231 @@ func TestADependencyChipLinksWhereItCan(t *testing.T) {
 	}
 	if c := dependencyChip(open, "p 1", nil); c.Href != "/todos?project=p+1&q=Ship+it%3F" || c.Label != "blocked by t4" {
 		t.Errorf("another todo: %+v", c)
+	}
+}
+
+func TestPlanArtifactsAreCheckedAndFollowTheStoriesAndFlowsTheyShow(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	proj, _ := s.CreateProject(ctx, "billing", "")
+	p, _ := s.CreatePlan(ctx, Scope{ProjectID: proj.ID}, "Paid plans", "")
+	one, err := s.AddStory(ctx, p.ID, StoryEdit{Actor: ptr("Tenant"), Title: ptr("pays by card"), Change: ptr("new")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := s.AddStory(ctx, p.ID, StoryEdit{Actor: ptr("Staff"), Title: ptr("sees payments"), Change: ptr("new")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetFlowStep(ctx, p.ID, "Pay an invoice", "Tenant pays", FlowStepEdit{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetFlowStep(ctx, p.ID, "Refund", "Staff refunds", FlowStepEdit{}); err != nil {
+		t.Fatal(err)
+	}
+	add := func(e PartEdit) (int64, error) { return s.AddPlanPart(ctx, p.ID, "artifact", e) }
+	for url, why := range map[string]string{
+		"javascript:alert(1)":           "a script",
+		"data:text/html,<b>x</b>":       "data",
+		"ftp://claude.ai/a":             "another scheme",
+		"//claude.ai/a":                 "no scheme",
+		"claude.ai/a":                   "no scheme at all",
+		"https://":                      "no host",
+		"https://me:secret@claude.ai/a": "a password",
+		"https://claude.ai/a b":         "a space",
+		"https://claude.ai/" + strings.Repeat("a", maxArtifactURL): "too long",
+	} {
+		if _, err := add(PartEdit{Title: ptr("Mobile"), URL: ptr(url)}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s (%s) must be refused: %v", url, why, err)
+		}
+	}
+	if _, err := add(PartEdit{URL: ptr("https://claude.ai/a")}); err == nil || !strings.Contains(err.Error(), "needs a title") {
+		t.Fatalf("a title is how it is named: %v", err)
+	}
+	if _, err := add(PartEdit{Title: ptr("Mobile")}); err == nil || !strings.Contains(err.Error(), "needs its URL") {
+		t.Fatalf("a link is the point: %v", err)
+	}
+	if _, err := add(PartEdit{Title: ptr("Mobile"), URL: ptr("https://claude.ai/a"), Covers: &[]int64{two.ID + 40}}); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "has no story") {
+		t.Fatalf("a story that is not in the plan: %v", err)
+	}
+	if _, err := add(PartEdit{Title: ptr("Mobile"), URL: ptr("https://claude.ai/a"), Flows: &[]string{"Checkout"}}); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "has no such flow") {
+		t.Fatalf("a flow that is not in the plan: %v", err)
+	}
+	if _, err := add(PartEdit{Title: ptr("Mobile"), URL: ptr("https://claude.ai/a"), Name: ptr("x")}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("an artifact is named by its title: %v", err)
+	}
+	if _, err := s.AddPlanPart(ctx, p.ID, "claim", PartEdit{Text: ptr("x"), Holds: ptr("yes"), URL: ptr("https://claude.ai/a")}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("another kind has no url: %v", err)
+	}
+
+	id, err := add(PartEdit{Title: ptr("Pay, mobile"), URL: ptr("https://claude.ai/artifacts/abc?v=1"), Note: ptr("the card form"),
+		Covers: &[]int64{two.ID, one.ID, two.ID}, Flows: &[]string{" pay an  invoice ", "", "PAY AN INVOICE"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := add(PartEdit{Title: ptr("pay, MOBILE"), URL: ptr("https://claude.ai/a")}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("two designs of one title: %v", err)
+	}
+	d, _ := s.planDesign(ctx, p.ID)
+	a := d.Artifacts[0]
+	if len(d.Artifacts) != 1 || a.ID != id || fmt.Sprint(a.Covers) != fmt.Sprint([]int64{one.ID, two.ID}) || strings.Join(a.Flows, "|") != "Pay an invoice" || d.Count() != 3 {
+		t.Fatalf("an artifact keeps its stories in order and its flows as written: %+v", d)
+	}
+
+	if _, err := s.PutPlanPart(ctx, p.ID, "artifact", []byte(`{"title":"Pay, mobile","url":"https://claude.ai/artifacts/abc?v=2","covers":[1],"flows":["refund"],"note":"v2"}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutPlanPart(ctx, p.ID, "artifact", []byte(`{"title":"Pay, mobile","url":"javascript:alert(1)"}`), 0); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("JSON gets no way round the scheme: %v", err)
+	}
+	if _, err := s.PutPlanPart(ctx, p.ID, "artifact", []byte(`{"title":"Pay, mobile","url":"https://claude.ai/a","colour":"red"}`), 0); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a field the shape does not have: %v", err)
+	}
+	if d, _ = s.planDesign(ctx, p.ID); len(d.Artifacts) != 1 || d.Artifacts[0].ID != id || d.Artifacts[0].URL != "https://claude.ai/artifacts/abc?v=2" || strings.Join(d.Artifacts[0].Flows, "|") != "Refund" {
+		t.Fatalf("a put replaces the design of its title: %+v", d.Artifacts)
+	}
+
+	if err := s.EditPlanPart(ctx, p.ID, "artifact", "pay, mobile", PartEdit{Covers: &[]int64{one.ID, two.ID}, Flows: &[]string{"Pay an invoice", "Refund"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EditPlanPart(ctx, p.ID, "flow", "Refund", PartEdit{Name: ptr("Refunds")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveStory(ctx, p.ID, one.ID); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ = s.planDesign(ctx, p.ID); fmt.Sprint(d.Artifacts[0].Covers) != fmt.Sprint([]int64{two.ID}) || strings.Join(d.Artifacts[0].Flows, "|") != "Pay an invoice|Refunds" {
+		t.Fatalf("a renamed flow and a removed story are followed: %+v", d.Artifacts[0])
+	}
+	if err := s.RemovePlanPart(ctx, p.ID, "flow", "Pay an invoice"); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ = s.planDesign(ctx, p.ID); strings.Join(d.Artifacts[0].Flows, "|") != "Refunds" {
+		t.Fatalf("a removed flow is taken out: %+v", d.Artifacts[0])
+	}
+	v, err := s.PlanView(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Designs, made as Claude artifacts", fmt.Sprintf("artifact %d  Pay, mobile  https://claude.ai/artifacts/abc?v=2", id), "shows: story 2; flow Refunds", "v2"} {
+		if !strings.Contains(v.Text(), want) {
+			t.Errorf("show lacks %q:\n%s", want, v.Text())
+		}
+	}
+	if err := s.RemovePlanPart(ctx, p.ID, "artifact", "Pay, mobile"); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ = s.planDesign(ctx, p.ID); len(d.Artifacts) != 0 {
+		t.Fatalf("removed by its title: %+v", d.Artifacts)
+	}
+}
+
+func TestThePlanPageLinksItsDesignsFromWhatTheyShow(t *testing.T) {
+	s, c := newTestServer(t, ServeConfig{})
+	if _, err := s.CreateProject(context.Background(), "billing", ""); err != nil {
+		t.Fatal(err)
+	}
+	post := func(path string, form url.Values, want int) string {
+		t.Helper()
+		code, body := c.do("POST", path, form, nil)
+		if code != want {
+			t.Fatalf("POST %s: %d %s", path, code, body)
+		}
+		return strings.TrimSpace(body)
+	}
+	post("/api/plans", url.Values{"project": {"billing"}, "title": {"Paid plans"}}, 201)
+	_, page := c.do("GET", "/plans/1", nil, nil)
+	if !strings.Contains(page, "iwork plan artifact add") || strings.Contains(page, `id="designs"`) {
+		t.Errorf("an empty Design tab says how to add a design")
+	}
+	story := post("/api/plans/p1/stories", url.Values{"actor": {"Tenant"}, "title": {"pays by card"}, "change": {"new"}}, 201)
+	post("/api/plans/p1/stories", url.Values{"actor": {"Staff"}, "title": {"sees payments"}, "change": {"new"}}, 201)
+	flow := post("/api/plans/p1/parts/flow/Pay%20an%20invoice/steps", url.Values{"title": {"Tenant pays"}}, 200)
+	post("/api/plans/p1/parts/artifact", url.Values{"title": {"Pay, mobile"}, "url": {"javascript:alert(1)"}}, 400)
+	post("/api/plans/p1/parts/artifact", url.Values{"title": {"Pay, mobile"}, "url": {"https://claude.ai/artifacts/abc?v=1"}, "covers": {"9"}}, 400)
+	post("/api/plans/p1/parts/artifact", url.Values{"title": {"Pay, mobile"}, "url": {"https://claude.ai/artifacts/abc?v=1"}, "covers": {"x"}}, 400)
+	post("/api/plans/p1/parts/artifact", url.Values{"title": {"Pay, mobile"}, "url": {"https://claude.ai/artifacts/abc?v=1"}, "flow": {"Checkout"}}, 400)
+	art := post("/api/plans/p1/parts/artifact", url.Values{"title": {"Pay, mobile"}, "url": {"https://claude.ai/artifacts/abc?v=1"}, "covers": {story}, "flow": {"pay an invoice"}, "note": {"the card form, with its error states"}}, 201)
+	post("/api/plans/p1/parts/artifact/"+art, url.Values{"note": {"the card form and its errors"}, "covers": {story + ",2"}}, 200)
+
+	_, js := c.do("GET", "/api/plans/p1?format=json", nil, nil)
+	var got struct{ Plan PlanView }
+	if err := json.Unmarshal([]byte(js), &got); err != nil {
+		t.Fatal(err)
+	}
+	if a := got.Plan.Design.Artifacts; len(a) != 1 || a[0].Title != "Pay, mobile" || len(a[0].Covers) != 2 || a[0].Flows[0] != "Pay an invoice" || a[0].Note != "the card form and its errors" {
+		t.Fatalf("json: %s", js)
+	}
+
+	_, page = c.do("GET", "/plans/1", nil, nil)
+	link := `href="https://claude.ai/artifacts/abc?v=1" target="_blank" rel="noopener noreferrer"`
+	for _, want := range []string{
+		`id="designs"`, "<h2>Designs</h2>", `id="design-` + art + `"`, link + ">Pay, mobile</a>", "the card form and its errors",
+		`href="#story-` + story + `"`, `href="#story-2"`, `href="#flow-` + flow + `"`, `<h3 id="flow-` + flow + `">Pay an invoice`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the plan page lacks %q", want)
+		}
+	}
+	chip := `<a class="cr-chip t-area" ` + link
+	if n := strings.Count(page, chip); n != 3 {
+		t.Errorf("a design chip on each of two stories and one flow: %d", n)
+	}
+	if !strings.Contains(page, `id="tab-design"`) || !strings.Contains(page, `>Design <span class="count">2</span>`) {
+		t.Errorf("the Design tab counts the artifact with the flow")
+	}
+	if strings.Contains(page, "No design yet") {
+		t.Errorf("a design is a design")
+	}
+}
+
+func TestAnArtifactWhoseStoryOrFlowWentIsShownWithoutThemAndStillEdited(t *testing.T) {
+	ctx := context.Background()
+	s, c := newTestServer(t, ServeConfig{})
+	proj, _ := s.CreateProject(ctx, "billing", "")
+	p, _ := s.CreatePlan(ctx, Scope{ProjectID: proj.ID}, "Paid plans", "")
+	one, _ := s.AddStory(ctx, p.ID, StoryEdit{Actor: ptr("Tenant"), Title: ptr("pays by card"), Change: ptr("new")})
+	two, _ := s.AddStory(ctx, p.ID, StoryEdit{Actor: ptr("Staff"), Title: ptr("sees payments"), Change: ptr("new")})
+	flow, err := s.SetFlowStep(ctx, p.ID, "Pay an invoice", "Tenant pays", FlowStepEdit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetFlowStep(ctx, p.ID, "Refund", "Staff refunds", FlowStepEdit{}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.AddPlanPart(ctx, p.ID, "artifact", PartEdit{Title: ptr("Pay, mobile"), URL: ptr("https://claude.ai/artifacts/abc"),
+		Covers: &[]int64{one.ID, two.ID}, Flows: &[]string{"Pay an invoice", "Refund"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What a server from before artifacts does: it knows nothing of them.
+	if _, err := s.db.Exec("DELETE FROM plan_stories WHERE id = ?", one.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE plan_parts SET name = 'Pay', body = json_set(body, '$.name', 'Pay') WHERE id = ?", flow); err != nil {
+		t.Fatal(err)
+	}
+
+	v, err := s.PlanView(ctx, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := v.Design.Artifacts[0]; fmt.Sprint(a.Covers) != fmt.Sprint([]int64{two.ID}) || strings.Join(a.Flows, "|") != "Refund" {
+		t.Fatalf("what is gone is left out: %+v", a)
+	}
+	_, page := c.do("GET", "/plans/1", nil, nil)
+	if strings.Contains(page, "#flow-0") || strings.Contains(page, `href="#story-`+itoa(one.ID)+`"`) || !strings.Contains(page, `href="#story-`+itoa(two.ID)+`"`) || !strings.Contains(page, ">Pay, mobile</a>") {
+		t.Errorf("the page links only what is there")
+	}
+
+	if err := s.EditPlanPart(ctx, p.ID, "artifact", "Pay, mobile", PartEdit{Note: ptr("v2")}); err != nil {
+		t.Fatalf("a note is edited whatever else is gone: %v", err)
+	}
+	var raw string
+	if err := s.db.QueryRow("SELECT body FROM plan_parts WHERE id = ?", id).Scan(&raw); err != nil || strings.Contains(raw, "Pay an invoice") || strings.Contains(raw, "["+itoa(one.ID)+",") {
+		t.Errorf("the save drops what is gone: %s %v", raw, err)
+	}
+	if err := s.EditPlanPart(ctx, p.ID, "artifact", "Pay, mobile", PartEdit{Covers: &[]int64{one.ID}}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a story set now must be there: %v", err)
 	}
 }

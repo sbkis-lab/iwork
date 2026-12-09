@@ -31,8 +31,9 @@ func (s *Server) uiPlan(w http.ResponseWriter, r *http.Request) {
 		s.uiStoreError(w, r, err)
 		return
 	}
+	g := planGlance(v)
 	data := pageData{"Title": v.Title, "Project": v.ProjectID, "Here": fmt.Sprintf("/plans/%d", v.ID),
-		"V": v, "G": planGlance(v), "Actors": v.Actors(), "Doing": s.doingNow(planJob(v.Plan))}
+		"V": v, "G": g, "Actors": g.Actors, "Doing": s.doingNow(planJob(v.Plan))}
 	if v.Lead != nil {
 		data["LeadTile"] = s.newTile(ctx, *v.Lead, "")
 		data["LeadID"] = v.Lead.ID
@@ -129,7 +130,24 @@ type planPage struct {
 	Notes     []PlanSectionView
 	Decisions []planDecision
 	Design    outlineView
+	Designs   []designCard
+	Actors    [][]planStoryRow
 	Tabs      []planTab
+}
+
+// designRef is a design as a chip on what it shows links to it.
+type designRef struct{ Title, URL string }
+
+// designCard is an artifact of the plan, with chips that go to the stories
+// and flows it shows.
+type designCard struct {
+	PlanArtifact
+	Stories, Flows []planChip
+}
+
+type planStoryRow struct {
+	PlanStory
+	Designs []designRef
 }
 
 type planTab struct {
@@ -258,6 +276,38 @@ func dependencyChip(e LinkEnd, projectID string, asked map[string]bool) planChip
 	return c
 }
 
+func designCards(v PlanView) ([]designCard, [][]planStoryRow) {
+	titles := map[int64]string{}
+	for _, st := range v.Stories {
+		titles[st.ID] = st.Title
+	}
+	shown := map[int64][]designRef{}
+	var cards []designCard
+	for _, a := range v.Design.Artifacts {
+		c := designCard{PlanArtifact: a}
+		for _, n := range a.Covers {
+			id := strconv.FormatInt(n, 10)
+			c.Stories = append(c.Stories, planChip{Label: "story " + id, Tip: titles[n], Href: "#story-" + id, Tone: "plain"})
+			shown[n] = append(shown[n], designRef{a.Title, a.URL})
+		}
+		for _, f := range a.Flows {
+			if at := slices.IndexFunc(v.Design.Flows, func(fl PlanFlow) bool { return strings.EqualFold(fl.Name, f) }); at >= 0 {
+				c.Flows = append(c.Flows, planChip{Label: f, Tip: "Flow", Href: "#flow-" + strconv.FormatInt(v.Design.Flows[at].ID, 10), Tone: "plain"})
+			}
+		}
+		cards = append(cards, c)
+	}
+	var actors [][]planStoryRow
+	for _, group := range v.Actors() {
+		var rows []planStoryRow
+		for _, st := range group {
+			rows = append(rows, planStoryRow{PlanStory: st, Designs: shown[st.ID]})
+		}
+		actors = append(actors, rows)
+	}
+	return cards, actors
+}
+
 func planGlance(v PlanView) planPage {
 	g := planPage{Outcome: v.Summary, Design: planOutline(v.Design)}
 	for _, sv := range v.Sections {
@@ -305,6 +355,7 @@ func planGlance(v PlanView) planPage {
 			g.Failing = append(g.Failing, r)
 		}
 	}
+	g.Designs, g.Actors = designCards(v)
 	for _, st := range v.Steps {
 		row := planStepRow{PlanStep: st}
 		for _, e := range st.DependsOn {

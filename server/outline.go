@@ -1,5 +1,11 @@
 package main
 
+import (
+	"slices"
+	"strconv"
+	"strings"
+)
+
 // outlineView is what the overview components (outline.html) draw: a code
 // review's overview with the code behind each row, or a plan's design, which
 // has no code yet.
@@ -38,6 +44,10 @@ type flowView struct {
 	Name  string
 	Also  bool
 	Steps []FlowStep
+	// Anchor and Designs are a plan's: the id a link to the flow goes to, and
+	// the designs that show it.
+	Anchor  string
+	Designs []designRef
 }
 
 // planOutline is a plan's design for those components. An entity that only
@@ -54,7 +64,12 @@ func planOutline(d PlanDesign) outlineView {
 		}
 	}
 	for _, f := range d.Flows {
-		fv := flowView{Name: f.Name}
+		fv := flowView{Name: f.Name, Anchor: "flow-" + strconv.FormatInt(f.ID, 10)}
+		for _, a := range d.Artifacts {
+			if slices.ContainsFunc(a.Flows, func(n string) bool { return strings.EqualFold(n, f.Name) }) {
+				fv.Designs = append(fv.Designs, designRef{a.Title, a.URL})
+			}
+		}
 		for _, st := range f.Steps {
 			fv.Steps = append(fv.Steps, st.FlowStep())
 		}

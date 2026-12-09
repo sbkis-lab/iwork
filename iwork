@@ -2483,13 +2483,13 @@ _iwork() {
     plan)
       sub="${COMP_WORDS[cmd_i+1]:-}"
       if (( COMP_CWORD == cmd_i + 1 )); then
-        COMPREPLY=( $(compgen -W "new list show lead title summary state section story criterion step link unlink model flow behaviour repo claim" -- "$cur") )
+        COMPREPLY=( $(compgen -W "new list show lead title summary state section story criterion step link unlink model flow behaviour repo claim artifact" -- "$cur") )
       elif (( COMP_CWORD == cmd_i + 2 )); then
         case "$sub" in
           story|criterion|step) COMPREPLY=( $(compgen -W "add edit rm" -- "$cur") ) ;;
           model) COMPREPLY=( $(compgen -W "field add edit rm put" -- "$cur") ) ;;
           flow) COMPREPLY=( $(compgen -W "step add edit rm put" -- "$cur") ) ;;
-          behaviour|repo|claim) COMPREPLY=( $(compgen -W "add edit rm put" -- "$cur") ) ;;
+          behaviour|repo|claim|artifact) COMPREPLY=( $(compgen -W "add edit rm put" -- "$cur") ) ;;
           section) COMPREPLY=( $(compgen -W "put cat" -- "$cur") ) ;;
           state) COMPREPLY=( $(compgen -W "drafting dropped" -- "$cur") ) ;;
           link|unlink) COMPREPLY=( $(compgen -W "step:" -- "$cur") ) ;;
@@ -2528,6 +2528,7 @@ _iwork() {
           behaviour) COMPREPLY=( $(compgen -W "--before --after --note --position -f --plan" -- "$cur") ) ;;
           repo) COMPREPLY=( $(compgen -W "--effect --repo --text --position -f --plan" -- "$cur") ) ;;
           claim) COMPREPLY=( $(compgen -W "--holds --actual --source --text --position -f --plan" -- "$cur") ) ;;
+          artifact) COMPREPLY=( $(compgen -W "--title --url --covers --flow --note --position -f --plan" -- "$cur") ) ;;
         esac
       fi
       return 0
@@ -2969,13 +2970,13 @@ _iwork() {
     plan)
       sub="${words[cmd_i+1]:-}"
       if (( CURRENT == cmd_i + 1 )); then
-        compadd -- new list show lead title summary state section story criterion step link unlink model flow behaviour repo claim
+        compadd -- new list show lead title summary state section story criterion step link unlink model flow behaviour repo claim artifact
       elif (( CURRENT == cmd_i + 2 )); then
         case "$sub" in
           story|criterion|step) compadd -- add edit rm ;;
           model) compadd -- field add edit rm put ;;
           flow) compadd -- step add edit rm put ;;
-          behaviour|repo|claim) compadd -- add edit rm put ;;
+          behaviour|repo|claim|artifact) compadd -- add edit rm put ;;
           section) compadd -- put cat ;;
           state) compadd -- drafting dropped ;;
           show) compadd -- --json --plan ;;
@@ -2997,6 +2998,7 @@ _iwork() {
           behaviour) compadd -- --before --after --note --position -f --plan ;;
           repo) compadd -- --effect --repo --text --position -f --plan ;;
           claim) compadd -- --holds --actual --source --text --position -f --plan ;;
+          artifact) compadd -- --title --url --covers --flow --note --position -f --plan ;;
         esac
       fi
       return 0
@@ -10503,22 +10505,28 @@ a flow is also named by its name.
   iwork plan repo add <repo> --effect breaks|works|unaffected "<what happens to it>"
   iwork plan claim add --holds yes|some|no [--actual "<what the code shows>"]
                        [--source <who checked, like the plan analyzer>] "<what the plan says>"
+  iwork plan artifact add "<url>" --title "<title>" [--covers 2,3] [--note "<text>"]   (or --url "<url>")
+                       [--flow "<flow name>" (repeatable)]
+                       a design made as a Claude artifact: its link, and the stories
+                       (by number) and flows (by name) it shows, which must be in the plan
   iwork plan model add <entity> [--status ...] [--repo <repo>] [--note "<text>"]
   iwork plan flow add <flow>
-  iwork plan model|flow|behaviour|repo|claim edit <n|name> [the same options] [--name <new name>]
-                       [--position <n>]
-  iwork plan model|flow|behaviour|repo|claim rm <n|name>
-                       an entity or a flow is found by its name first, by its number
-                       only when no name matches; the other kinds by number
-  iwork plan model|flow|behaviour|repo|claim put [<n>] -f <file|->
-                       the whole part as JSON; an entity or a flow replaces the one of
-                       its name, another kind replaces part n or is added:
+  iwork plan model|flow|behaviour|repo|claim|artifact edit <n|name> [the same options]
+                       [--name <new name>] [--position <n>]   (an artifact: --title, --url)
+  iwork plan model|flow|behaviour|repo|claim|artifact rm <n|name>
+                       an entity, a flow or an artifact (by title) is found by its name
+                       first, by its number only when no name matches; the other kinds
+                       by number
+  iwork plan model|flow|behaviour|repo|claim|artifact put [<n>] -f <file|->
+                       the whole part as JSON; an entity, a flow or an artifact replaces
+                       the one of its name, another kind replaces part n or is added:
       model      {"name", "repo", "status", "note", "fields": [{"name", "type", "change",
                   "choices": ["a", "b"], "detail", "existing_rows", "references"}]}
       flow       {"name", "steps": [{"title", "detail", "repo", "status", "gate"}]}
       behaviour  {"before", "after", "note"}
       repo       {"repo", "effect", "text"}
       claim      {"text", "holds", "actual", "source"}
+      artifact   {"title", "url", "covers": [2, 3], "flows": ["Pay an invoice"], "note"}
 
 In a plan's lead the plan is implied, and 'iwork decided' and 'iwork todo
 --decide' are recorded as the plan's. Elsewhere name it with --plan <id>
@@ -10570,7 +10578,7 @@ cmd_plan() {
     section) plan_section "$@" ;;
     story|criterion|step) plan_item "$sub" "$@" ;;
     link|unlink) plan_link "$sub" "$@" ;;
-    model|flow|behaviour|repo|claim) plan_part "$sub" "$@" ;;
+    model|flow|behaviour|repo|claim|artifact) plan_part "$sub" "$@" ;;
     *) die "unknown plan command '$sub' (run 'iwork plan -h')" ;;
   esac
 }
@@ -10799,6 +10807,7 @@ plan_part() {
   esac
   shift 2
   server_supports plan-parts || die_server_predates "plan $kind"
+  [[ "$kind" != artifact ]] || server_supports plan-artifacts || die_server_predates "plan artifact"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --rm)
@@ -10882,6 +10891,12 @@ plan_part() {
     case "$kind:$verb" in
       model:add|flow:add) form+=("name=$rest") ;;
       repo:*|claim:*) form+=("text=$rest") ;;
+      artifact:add)
+        if printf '%s\n' ${form[@]+"${form[@]}"} | grep -q '^url='; then
+          die "give the URL once: as an argument or with --url"
+        fi
+        form+=("url=$rest")
+        ;;
       *:edit) die "iwork plan $kind edit takes its changes as options, like --name (see 'iwork plan -h')" ;;
       *) die "iwork plan $kind $verb takes its fields as options (see 'iwork plan -h')" ;;
     esac
@@ -10909,6 +10924,8 @@ plan_part_takes() {
     repo:add:--effect|repo:add:--position|repo:edit:--repo|repo:edit:--effect|repo:edit:--text|repo:edit:--position) return 0 ;;
     claim:add:--holds|claim:add:--actual|claim:add:--source|claim:add:--position) return 0 ;;
     claim:edit:--holds|claim:edit:--actual|claim:edit:--source|claim:edit:--text|claim:edit:--position) return 0 ;;
+    artifact:add:--url|artifact:add:--title|artifact:add:--covers|artifact:add:--flow|artifact:add:--note|artifact:add:--position) return 0 ;;
+    artifact:edit:--title|artifact:edit:--url|artifact:edit:--covers|artifact:edit:--flow|artifact:edit:--note|artifact:edit:--position) return 0 ;;
   esac
   return 1
 }
