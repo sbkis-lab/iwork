@@ -41,6 +41,8 @@ type Session struct {
 	Account     string `json:"-"`
 	AccountName string `json:"-"`
 	Behind      bool   `json:"-"`
+	// PlanID is the plan this session leads.
+	PlanID int64 `json:"plan_id,omitempty"`
 }
 
 func pidAlive(pid int) bool {
@@ -89,6 +91,7 @@ type NewSession struct {
 	PID        int
 	Pane       string
 	Transcript string
+	PlanID     int64
 }
 
 // StartSession registers an agent session against its task or project. The id
@@ -107,14 +110,23 @@ func (s *Store) StartSession(ctx context.Context, n NewSession) error {
 		if err != nil {
 			return err
 		}
-		n.ProjectID = t.ProjectID
+		n.ProjectID, n.PlanID = t.ProjectID, 0
 	case "master", "project":
 		if _, err := s.Project(ctx, n.ProjectID); err != nil {
 			return err
 		}
 		n.TaskID = ""
+		if n.PlanID > 0 {
+			p, err := s.Plan(ctx, n.PlanID)
+			if err != nil {
+				return err
+			}
+			if p.ProjectID != n.ProjectID || n.Role != "project" {
+				return invalidf("plan %s's lead is a session of project %s", p.Ref(), p.ProjectName)
+			}
+		}
 	case "assistant":
-		n.TaskID, n.ProjectID = "", ""
+		n.TaskID, n.ProjectID, n.PlanID = "", "", 0
 	default:
 		return invalidf("role is task, master, project or assistant")
 	}
@@ -134,18 +146,18 @@ func (s *Store) StartSession(ctx context.Context, n NewSession) error {
 		if exists > 0 {
 			event = "resumed"
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO sessions(id, agent, role, task_id, project_id, server_id, pid, pane, transcript, started_at, state, state_at, agent_type)
-			VALUES(?,?,?,?,?,?,?,?,?,?, 'idle', ?, ?)
+		_, err := tx.ExecContext(ctx, `INSERT INTO sessions(id, agent, role, task_id, project_id, server_id, pid, pane, transcript, started_at, state, state_at, agent_type, plan_id)
+			VALUES(?,?,?,?,?,?,?,?,?,?, 'idle', ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET agent = excluded.agent, role = excluded.role, task_id = excluded.task_id,
 				project_id = excluded.project_id, server_id = excluded.server_id, pid = excluded.pid, pane = excluded.pane,
 				transcript = excluded.transcript, ended_at = NULL, end_reason = NULL, state = 'idle', state_at = excluded.state_at,
-				agent_type = excluded.agent_type`,
-			n.ID, n.Agent, n.Role, nullable(n.TaskID), nullable(n.ProjectID), s.Self, nullablePID(n.PID), nullable(n.Pane), nullable(n.Transcript), now, now, agentType)
+				agent_type = excluded.agent_type, plan_id = excluded.plan_id`,
+			n.ID, n.Agent, n.Role, nullable(n.TaskID), nullable(n.ProjectID), s.Self, nullablePositive(n.PID), nullable(n.Pane), nullable(n.Transcript), now, now, agentType, nullablePositive(n.PlanID))
 		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO session_events(session_id, event, pid, pane, server_id, at) VALUES(?,?,?,?,?,?)`,
-			n.ID, event, nullablePID(n.PID), nullable(n.Pane), s.Self, now); err != nil {
+			n.ID, event, nullablePositive(n.PID), nullable(n.Pane), s.Self, now); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM session_attention WHERE session_id = ?`, n.ID); err != nil {
@@ -162,6 +174,15 @@ func (s *Store) StartSession(ctx context.Context, n NewSession) error {
 // starts a new session in it) is the same master carrying on; a claude the
 // master runs in its pane is another process, and is refused like any other.
 func (s *Store) RegisterSession(ctx context.Context, n NewSession) (role, note string, err error) {
+	// A plan's lead works in the project's workspace beside the master and is
+	// never made it, whatever ran there before.
+	if n.PlanID > 0 {
+		n.Role = "project"
+		if note, err = s.claimLead(ctx, &n); err != nil {
+			return "", "", err
+		}
+		return n.Role, note, s.StartSession(ctx, n)
+	}
 	if n.Role == "master" || n.Role == "project" {
 		n.Role = s.keptRole(ctx, n)
 	}
@@ -273,6 +294,8 @@ func (s *Store) PromoteMaster(ctx context.Context, projectID, sessionID string) 
 		return nil, invalidf("a task's session cannot be its project's master")
 	case target.Agent != "claude":
 		return nil, invalidf("only a Claude Code session can be the master")
+	case target.PlanID > 0:
+		return nil, invalidf("this session leads plan p%d; it cannot be the master too", target.PlanID)
 	case target.Role == "master":
 		return nil, nil
 	}
@@ -337,11 +360,12 @@ func (s *Store) RetireMaster(ctx context.Context, projectID string) ([]string, e
 	return ids, err
 }
 
-func nullablePID(pid int) any {
-	if pid <= 0 {
+// nullablePositive is NULL for a pid or a row id that is not set.
+func nullablePositive[T int | int64](n T) any {
+	if n <= 0 {
 		return nil
 	}
-	return pid
+	return n
 }
 
 func (s *Store) EndSession(ctx context.Context, id, reason string) error {
@@ -430,7 +454,8 @@ func (s *Store) LiveSessions(ctx context.Context, f SessionFilter) ([]Session, e
 		coalesce(p.name, ''), coalesce(x.server_id, ''), coalesce(sv.name, ''), coalesce(sv.last_seen_at, ''), coalesce(x.pid, 0),
 		coalesce(x.pane, ''), coalesce(x.transcript, ''), x.started_at, x.state, x.state_at,
 		coalesce(sa.account, ''), coalesce(nullif(ac.email, ''), sa.account, ''),
-		coalesce((SELECT l.account FROM agent_logins l WHERE l.server_id = x.server_id AND l.agent = x.agent ORDER BY l.checked_at DESC LIMIT 1), '')
+		coalesce((SELECT l.account FROM agent_logins l WHERE l.server_id = x.server_id AND l.agent = x.agent ORDER BY l.checked_at DESC LIMIT 1), ''),
+		coalesce(x.plan_id, 0)
 		FROM sessions x LEFT JOIN tasks t ON t.id = x.task_id LEFT JOIN projects p ON p.id = x.project_id
 		LEFT JOIN session_accounts sa ON sa.id = (SELECT max(id) FROM session_accounts WHERE session_id = x.id)
 		LEFT JOIN agent_accounts ac ON ac.agent = x.agent AND ac.account = sa.account
@@ -445,7 +470,7 @@ func (s *Store) LiveSessions(ctx context.Context, f SessionFilter) ([]Session, e
 		var x Session
 		var seen, login string
 		if err := rows.Scan(&x.ID, &x.Agent, &x.Role, &x.TaskID, &x.TaskName, &x.ProjectID, &x.ProjectName, &x.ServerID, &x.ServerName,
-			&seen, &x.PID, &x.Pane, &x.Transcript, &x.StartedAt, &x.State, &x.StateAt, &x.Account, &x.AccountName, &login); err != nil {
+			&seen, &x.PID, &x.Pane, &x.Transcript, &x.StartedAt, &x.State, &x.StateAt, &x.Account, &x.AccountName, &login, &x.PlanID); err != nil {
 			return nil, err
 		}
 		x.Behind = x.Account != "" && login != "" && x.Account != login

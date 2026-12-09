@@ -212,6 +212,7 @@ Usage: iwork [flags] <branch-name> [--from <task|branch>]
        iwork answered <q-id> [--note "<how>"] [-p <project>]
        iwork waiting "<what>" [--pr <repo#N>] [-p <project>]
        iwork consult <companion> "<question>" [--diff] [--doc <path>]
+       iwork plan new|list|show|lead|section|story|criterion|step|link ... (iwork plan -h)
        iwork whoami
        iwork guide
        iwork propose task --branch <branch> -r <repo|@group> ... [-p <project>]
@@ -2479,6 +2480,38 @@ _iwork() {
       fi
       return 0
       ;;
+    plan)
+      sub="${COMP_WORDS[cmd_i+1]:-}"
+      if (( COMP_CWORD == cmd_i + 1 )); then
+        COMPREPLY=( $(compgen -W "new list show lead title state section story criterion step link unlink" -- "$cur") )
+      elif (( COMP_CWORD == cmd_i + 2 )); then
+        case "$sub" in
+          story|criterion|step) COMPREPLY=( $(compgen -W "add edit rm" -- "$cur") ) ;;
+          section) COMPREPLY=( $(compgen -W "put cat" -- "$cur") ) ;;
+          state) COMPREPLY=( $(compgen -W "drafting dropped" -- "$cur") ) ;;
+          link|unlink) COMPREPLY=( $(compgen -W "step:" -- "$cur") ) ;;
+          show) COMPREPLY=( $(compgen -W "--json --plan" -- "$cur") ) ;;
+          list) COMPREPLY=( $(compgen -W "-a -p --project" -- "$cur") ) ;;
+          lead) COMPREPLY=( $(compgen -W "-m --plan" -- "$cur") ) ;;
+        esac
+      elif [[ "$sub" == section ]] && (( COMP_CWORD == cmd_i + 3 )); then
+        COMPREPLY=( $(compgen -W "why today data-model behaviour contracts flows risk prior-art dod" -- "$cur") )
+      elif [[ "$sub" == link || "$sub" == unlink ]] && (( COMP_CWORD == cmd_i + 3 )); then
+        COMPREPLY=( $(compgen -W "depends_on covers builds_on" -- "$cur") )
+      elif [[ "$prev" == --change ]]; then
+        COMPREPLY=( $(compgen -W "new changed removed affected" -- "$cur") )
+      elif [[ "$prev" == --size ]]; then
+        COMPREPLY=( $(compgen -W "small medium large" -- "$cur") )
+      else
+        case "$sub" in
+          story) COMPREPLY=( $(compgen -W "--actor --change --today --planned --title --position --plan" -- "$cur") ) ;;
+          criterion) COMPREPLY=( $(compgen -W "--story --text --position --plan" -- "$cur") ) ;;
+          step) COMPREPLY=( $(compgen -W "--brief --brief-file --dod --repos --size --agent-type --model --title --position --plan" -- "$cur") ) ;;
+          section) COMPREPLY=( $(compgen -W "-f --plan" -- "$cur") ) ;;
+        esac
+      fi
+      return 0
+      ;;
     park)
       return 0
       ;;
@@ -2553,7 +2586,7 @@ _iwork() {
   fi
 
   if [[ -z "$cmd" ]]; then
-    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master resurrect repos skills cull update-agents config project todo todos log decided revoke done drop queue unqueue gate pr context search look doc task whoami guide handoff brief report server migrate export refresh-context template init setup install-hooks --no-tmux --no-context --detach -d --big --template --agent --model --effort --from -b --branch --message -m --brief --brief-from -h --help --completion" -- "$cur") )
+    COMPREPLY=( $(compgen -W "add-repo rm park list cd claude codex master plan resurrect repos skills cull update-agents config project todo todos log decided revoke done drop queue unqueue gate pr context search look doc task whoami guide handoff brief report server migrate export refresh-context template init setup install-hooks --no-tmux --no-context --detach -d --big --template --agent --model --effort --from -b --branch --message -m --brief --brief-from -h --help --completion" -- "$cur") )
     return 0
   fi
 
@@ -2754,6 +2787,7 @@ _iwork() {
       'claude[open the task tmux window and run claude]' \
       'codex[open the task tmux window and run codex]' \
       'master[open the project master session that runs the tasks]' \
+      'plan[plan a feature with its own lead, before any task starts]' \
       'resurrect[restart the agents and windows a dead tmux server took]' \
       'repos[open the session with one window per repo]' \
       'skills[relink each task'"'"'s .claude/skills from its worktrees]' \
@@ -2909,6 +2943,33 @@ _iwork() {
       if (( CURRENT == cmd_i + 1 )); then
         projects=("${(@f)$("$_bin" --complete-projects "$PREFIX" 2>/dev/null)}")
         _describe -t projects 'project' projects
+      fi
+      return 0
+      ;;
+    plan)
+      sub="${words[cmd_i+1]:-}"
+      if (( CURRENT == cmd_i + 1 )); then
+        compadd -- new list show lead title state section story criterion step link unlink
+      elif (( CURRENT == cmd_i + 2 )); then
+        case "$sub" in
+          story|criterion|step) compadd -- add edit rm ;;
+          section) compadd -- put cat ;;
+          state) compadd -- drafting dropped ;;
+          show) compadd -- --json --plan ;;
+          list) compadd -- -a -p --project ;;
+          lead) compadd -- -m --plan ;;
+        esac
+      elif [[ "$sub" == section ]] && (( CURRENT == cmd_i + 3 )); then
+        compadd -- why today data-model behaviour contracts flows risk prior-art dod
+      elif [[ "$sub" == link || "$sub" == unlink ]] && (( CURRENT == cmd_i + 3 )); then
+        compadd -- depends_on covers builds_on
+      else
+        case "$sub" in
+          story) compadd -- --actor --change --today --planned --title --position --plan ;;
+          criterion) compadd -- --story --text --position --plan ;;
+          step) compadd -- --brief --brief-file --dod --repos --size --agent-type --model --title --position --plan ;;
+          section) compadd -- -f --plan ;;
+        esac
       fi
       return 0
       ;;
@@ -8335,7 +8396,7 @@ assistant_dir_from_cwd() {
 hook_identify() {
   local dir=""
 
-  HOOK_TASK="" HOOK_TASK_ID="" HOOK_PROJECT="" HOOK_PROJECT_ID="" HOOK_ROLE="" HOOK_DIR=""
+  HOOK_TASK="" HOOK_TASK_ID="" HOOK_PROJECT="" HOOK_PROJECT_ID="" HOOK_ROLE="" HOOK_DIR="" HOOK_PLAN=""
   if dir="$(assistant_dir_from_cwd)"; then
     HOOK_DIR="$dir"
     HOOK_ROLE="assistant"
@@ -8360,6 +8421,11 @@ hook_identify() {
       [[ "$(printf '%s' "$IWORK_MASTER_OF" | tr '[:upper:]' '[:lower:]')" == "$(printf '%s' "$HOOK_PROJECT" | tr '[:upper:]' '[:lower:]')" ]]; }; then
       HOOK_ROLE="master"
     fi
+    # A plan's lead is never the master, whatever else its environment says.
+    if [[ "${IWORK_PLAN_OF:-}" =~ ^[pP]?[0-9]+$ ]]; then
+      HOOK_ROLE="project"
+      HOOK_PLAN="${IWORK_PLAN_OF#[pP]}"
+    fi
     [[ -n "$HOOK_PROJECT_ID" ]]
     return
   fi
@@ -8370,7 +8436,7 @@ hook_scope_query() {
   if [[ "$HOOK_ROLE" == "task" ]]; then
     printf 'task=%s' "$HOOK_TASK_ID"
   else
-    printf 'project=%s' "$HOOK_PROJECT_ID"
+    printf 'project=%s%s' "$HOOK_PROJECT_ID" "${HOOK_PLAN:+&plan=$HOOK_PLAN}"
   fi
 }
 
@@ -8415,12 +8481,18 @@ hook_session_start() {
           note="$(field "$SERVER_BODY" 3)"
           ;;
       esac
+      # The server answers a second lead of a plan with why it is not one.
+      [[ -z "$HOOK_PLAN" || -z "$note" ]] || HOOK_PLAN=""
     fi
   fi
   # iworkd hands the assistant its instructions with every turn.
   [[ "$HOOK_ROLE" != "assistant" ]] || return 0
 
-  if [[ "$HOOK_ROLE" == "project" ]]; then
+  if [[ -n "$HOOK_PLAN" ]]; then
+    server_request GET "/api/render/plan-session?$(hook_scope_query)" || return 0
+    printf '%s\n' "$SERVER_BODY"
+    server_request GET "/api/plans/p$HOOK_PLAN" && printf '\n%s\n' "$SERVER_BODY"
+  elif [[ "$HOOK_ROLE" == "project" ]]; then
     echo "iwork: this session is in the workspace of project '$HOOK_PROJECT', but it is not the project's master."
     if [[ -n "$note" ]]; then
       printf '%s\n' "$note"
@@ -8459,6 +8531,9 @@ hook_pre_compact() {
 
   if [[ "$HOOK_ROLE" == "master" ]]; then
     echo "iwork: this context (master of project '$HOOK_PROJECT') is about to be compacted."
+  elif [[ -n "$HOOK_PLAN" ]]; then
+    echo "iwork: this context (the lead of plan p$HOOK_PLAN in project '$HOOK_PROJECT') is about to be compacted."
+    echo "Write what has settled into the plan: 'iwork plan show' says what it still lacks."
   elif [[ "$HOOK_ROLE" == "project" ]]; then
     echo "iwork: this context (a session in project '$HOOK_PROJECT') is about to be compacted."
   else
@@ -8519,9 +8594,9 @@ hook_held_pane() {
 hook_register_session() {
   local scope=""
 
-  [[ "$HOOK_ROLE" == "assistant" ]] || scope="$(hook_scope_query)"
+  [[ "$HOOK_ROLE" == "assistant" ]] || scope="$(HOOK_PLAN="" hook_scope_query)"
   server_post /api/sessions "id=$HOOK_SESSION_ID" "agent=$HOOK_AGENT" "role=$HOOK_ROLE" \
-    ${scope:+"$scope"} "pid=$(hook_agent_pid)" "pane=${TMUX_PANE:-$(hook_held_pane)}" "transcript=$HOOK_TRANSCRIPT"
+    ${scope:+"$scope"} ${HOOK_PLAN:+"plan=$HOOK_PLAN"} "pid=$(hook_agent_pid)" "pane=${TMUX_PANE:-$(hook_held_pane)}" "transcript=$HOOK_TRANSCRIPT"
 }
 
 # When the server last took "working" from this session, so a tool call need
@@ -8681,6 +8756,7 @@ cmd_capture() {
   local after=""
   local gate_repo=""
   local gated=""
+  local for_plan=""
 
   shift
   if [[ "$verb" == "todo" && "${1:-}" == "kind" ]]; then
@@ -8762,6 +8838,12 @@ cmd_capture() {
   resolve_scope "$proj"
   scope_args
   text="$(oneline "$text")"
+  # A plan's lead decides and asks for its plan, unless it names a project.
+  if [[ -n "${IWORK_PLAN_OF:-}" && -z "$proj" && -z "$RESOLVED_TASK_ID" ]] &&
+    [[ "$verb" == decided || ( "$verb" == todo && "$todo_kind" == decide ) ]]; then
+    SCOPE_ARGS+=("plan=$IWORK_PLAN_OF")
+    for_plan=", for plan p${IWORK_PLAN_OF#[pP]}"
+  fi
 
   case "$verb" in
     todo)
@@ -8775,7 +8857,7 @@ cmd_capture() {
       fi
       server_post /api/todos ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "text=$text" "kind=$todo_kind" \
         ${after:+"after=$after"} ${gate_repo:+"gate_repo=$gate_repo"} || die_server "could not capture the todo"
-      echo "Captured $SERVER_BODY in $(scope_label)$gated"
+      echo "Captured $SERVER_BODY in $(scope_label)$for_plan$gated"
       [[ -n "$after" ]] || todo_gate_hint "$text" "$todo_kind" "$SERVER_BODY"
       ;;
     log|decided)
@@ -8789,7 +8871,7 @@ cmd_capture() {
       [[ "$verb" == "decided" ]] && kind="decision"
       server_post /api/log ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "kind=${kind:-note}" "text=$text" || die_server "could not write to the log"
       if [[ "$verb" == "decided" ]]; then
-        echo "Recorded d$SERVER_BODY in $(scope_label)"
+        echo "Recorded d$SERVER_BODY in $(scope_label)$for_plan"
       else
         echo "Logged to $(scope_label)"
       fi
@@ -10026,6 +10108,8 @@ Reading — safe to run at any time:
   iwork consult <companion> "<question>" [--diff] [--doc <path>]
                                  ask one of the task's companions (iwork context
                                  lists them) and wait for its answer
+  iwork plan show                in a plan's lead: the plan, and what it still
+                                 lacks; 'iwork plan -h' lists the verbs that write it
   iwork project cat <path>       LOG.md, TODO.md, history.tsv or agents.tsv as
                                  views, or any document
   iwork project list             every project
@@ -10338,6 +10422,390 @@ usage: iwork ask "<question>" [--recommend "<what you suggest>"] [-p <project>]
   with its id (q12) until it is closed: when the operator answers it in your
   session, run 'iwork answered q12'. 'iwork context' lists your open questions.
 EOF
+}
+
+plan_usage() {
+  cat <<'EOF'
+iwork plan — work out a feature before any task starts: what it is and why,
+its stories with acceptance criteria, and the steps that will build it. A
+plan's lead, a session of its own in the project's workspace, writes it with
+the operator; the project's master is not involved.
+
+  iwork plan new "<title>" [-p <project>]      a plan in the project
+  iwork plan list [-a] [-p <project>]          the project's open plans (-a: all)
+  iwork plan show [<plan>] [--json]            everything in it, and what it still lacks
+  iwork plan lead [<plan>] [-m "<message>"]    start its lead, or go to the one running
+  iwork plan title "<title>"
+  iwork plan state drafting|dropped
+  iwork plan section put <kind> -f <file|->    write a section (markdown; replaces it)
+  iwork plan section cat <kind>
+  iwork plan story add --actor <who> --change new|changed|removed|affected
+                       [--today "<how it works now>"] [--planned "<how it will>"] "<title>"
+  iwork plan criterion add [--story <n>] "<given ..., when ..., then ...>"
+                       without --story it is part of the feature's definition of done
+  iwork plan step add "<title>" [--brief "<text>" | --brief-file <file|->] [--dod "<done when>"]
+                       [--repos "<repo> ..."] [--size small|medium|large]
+                       [--agent-type <slug>] [--model <id>]
+  iwork plan story|criterion|step edit <n> [the same options] [--position <n>] ["<new title or text>"]
+  iwork plan story|criterion|step rm <n>
+  iwork plan link <from> <relation> <to>       step:2 depends_on step:1|todo:<id>|task:<name>|plan:<id>
+                                               step:2 covers story:1
+                                               step:2 builds_on section:<kind>|doc:<path>
+  iwork plan unlink <from> <relation> <to>
+
+In a plan's lead the plan is implied, and 'iwork decided' and 'iwork todo
+--decide' are recorded as the plan's. Elsewhere name it with --plan <id>
+(p12 or 12), or as the first argument of show and lead.
+Sections: why today data-model behaviour contracts flows risk prior-art dod
+EOF
+}
+
+PLAN_FLAG=""
+PLAN_REF=""
+
+# The plan a command acts on: the one named, else the one this session leads.
+plan_ref() {
+  local ref="${1:-${PLAN_FLAG:-${IWORK_PLAN_OF:-}}}"
+
+  [[ -n "$ref" ]] || die "which plan? Name it with --plan <id>, or run this in the plan's lead"
+  [[ "$ref" =~ ^[pP]?[0-9]+$ ]] || die "not a plan id: $ref (plans are p1, p2, ...)"
+  PLAN_REF="p${ref#[pP]}"
+}
+
+cmd_plan() {
+  local sub="${1:-}"
+  local args=()
+
+  [[ $# -eq 0 ]] || shift
+  case "$sub" in
+    ""|-h|--help|help) plan_usage; return 0 ;;
+  esac
+  PLAN_FLAG=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --plan)
+        [[ $# -ge 2 ]] || die "--plan needs a plan id, like p3"
+        PLAN_FLAG="$2"
+        shift 2
+        ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  set -- ${args[@]+"${args[@]}"}
+  server_supports plans || die_server_predates "plan"
+
+  case "$sub" in
+    new) plan_new "$@" ;;
+    list|ls) plan_list "$@" ;;
+    show) plan_show "$@" ;;
+    lead) plan_lead "$@" ;;
+    title|state) plan_set "$sub" "$@" ;;
+    section) plan_section "$@" ;;
+    story|criterion|step) plan_item "$sub" "$@" ;;
+    link|unlink) plan_link "$sub" "$@" ;;
+    *) die "unknown plan command '$sub' (run 'iwork plan -h')" ;;
+  esac
+}
+
+plan_new() {
+  local proj=""
+  local title=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--project)
+        [[ $# -ge 2 ]] || die "expected a project name after $1"
+        proj="$2"
+        shift 2
+        ;;
+      -*) die "unknown option '$1'" ;;
+      *) title="${title:+$title }$1"; shift ;;
+    esac
+  done
+  [[ -n "$title" ]] || die "usage: iwork plan new \"<title>\" [-p <project>]"
+  resolve_project_context "$proj"
+  scope_args
+  server_post /api/plans ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "title=$(oneline "$title")" || die_server "could not make the plan"
+  echo "Made plan $SERVER_BODY in project '$RESOLVED_PROJECT'. 'iwork plan lead $SERVER_BODY' starts its lead."
+}
+
+plan_list() {
+  local proj=""
+  local all=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--project)
+        [[ $# -ge 2 ]] || die "expected a project name after $1"
+        proj="$2"
+        shift 2
+        ;;
+      -a|--all) all=1; shift ;;
+      *) die "usage: iwork plan list [-a] [-p <project>]" ;;
+    esac
+  done
+  resolve_project_context "$proj"
+  server_request GET "/api/plans?project=$RESOLVED_PROJECT_ID${all:+&all=1}" || die_server
+  if [[ -z "$SERVER_BODY" && -n "$all" ]]; then
+    echo "Project '$RESOLVED_PROJECT' has no plan."
+    return 0
+  elif [[ -z "$SERVER_BODY" ]]; then
+    echo "Project '$RESOLVED_PROJECT' has no open plan."
+    return 0
+  fi
+  printf '%s\n' "$SERVER_BODY" | awk -F'\t' '{ printf "%-5s %-9s %s  (%s)\n", $1, $2, $4, $5 }'
+}
+
+plan_show() {
+  local ref=""
+  local query=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json) query="?format=json"; shift ;;
+      -*) die "unknown option '$1'" ;;
+      *)
+        [[ -z "$ref" ]] || die "usage: iwork plan show [<plan>] [--json]"
+        ref="$1"
+        shift
+        ;;
+    esac
+  done
+  plan_ref "$ref"
+  server_request GET "/api/plans/$PLAN_REF$query" || die_server
+  printf '%s\n' "$SERVER_BODY"
+}
+
+plan_set() {
+  local what="$1"
+  shift
+  local value="$*"
+
+  [[ -n "$value" ]] || die "usage: iwork plan $what <$what>"
+  plan_ref
+  server_post "/api/plans/$PLAN_REF" "$what=$(oneline "$value")" || die_server "could not change plan $PLAN_REF"
+  echo "Plan $(field "$SERVER_BODY" 1) is $(field "$SERVER_BODY" 2): $(field "$SERVER_BODY" 3)"
+}
+
+plan_section() {
+  local verb="${1:-}"
+  local kind="${2:-}"
+  local file=""
+
+  [[ -n "$kind" && ( "$verb" == put || "$verb" == cat ) ]] ||
+    die "usage: iwork plan section put <kind> -f <file|->, or iwork plan section cat <kind>"
+  shift 2
+  [[ "$kind" =~ ^[a-z-]+$ ]] || die "not a section: $kind (see 'iwork plan -h')"
+  plan_ref
+  if [[ "$verb" == cat ]]; then
+    [[ $# -eq 0 ]] || die "usage: iwork plan section cat <kind>"
+    SERVER_OUT=/dev/stdout SERVER_TIMEOUT=$SERVER_DOC_TIMEOUT server_request GET "/api/plans/$PLAN_REF/sections/$kind" && return 0
+    [[ "$SERVER_STATUS" == "404" ]] && die "plan $PLAN_REF has no $kind section yet"
+    die_server
+  fi
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -f|--file)
+        [[ $# -ge 2 ]] || die "-f needs a file, or - for stdin"
+        file="$2"
+        shift 2
+        ;;
+      *) die "usage: iwork plan section put <kind> -f <file|->" ;;
+    esac
+  done
+  content_source "$file"
+  SERVER_TIMEOUT=$SERVER_DOC_TIMEOUT server_request PUT "/api/plans/$PLAN_REF/sections/$kind" \
+    -H "Content-Type: application/octet-stream" --data-binary "@$CONTENT_FILE" || { content_cleanup; die_server "could not store the section"; }
+  content_cleanup
+  echo "Stored the $kind section of plan $PLAN_REF ($SERVER_BODY)"
+}
+
+# Stories, criteria and steps share add/edit/rm; each option is one form
+# field, sent only when given, so an edit changes just what it names.
+plan_item() {
+  local what="$1"
+  local verb="${2:-}"
+  local plural=""
+  local text_field="title"
+  local n=""
+  local text=""
+  local form=()
+  local file=""
+  local key=""
+
+  case "$what" in
+    story) plural="stories" ;;
+    criterion) plural="criteria"; text_field="text" ;;
+    step) plural="steps" ;;
+  esac
+  [[ "$verb" == add || "$verb" == edit || "$verb" == rm ]] || die "usage: iwork plan $what add|edit|rm ... (see 'iwork plan -h')"
+  shift 2
+  if [[ "$verb" != add ]]; then
+    [[ "${1:-}" =~ ^[0-9]+$ ]] || die "usage: iwork plan $what $verb <n>"
+    n="$1"
+    shift
+  fi
+  plan_ref
+  if [[ "$verb" == rm ]]; then
+    [[ $# -eq 0 ]] || die "usage: iwork plan $what rm <n>"
+    server_request DELETE "/api/plans/$PLAN_REF/$plural/$n" || die_server "could not remove $what $n"
+    echo "Removed $what $n from plan $PLAN_REF"
+    return 0
+  fi
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --actor|--change|--today|--planned|--story|--dod|--repos|--size|--agent-type|--model|--position|--brief|--title|--text)
+        [[ $# -ge 2 ]] || die "$1 needs a value"
+        plan_item_takes "$what" "$1" || die "iwork plan $what takes no $1"
+        key="${1#--}"
+        form+=("${key//-/_}=$2")
+        shift 2
+        ;;
+      --brief-file)
+        [[ $# -ge 2 ]] || die "--brief-file needs a file, or - for stdin"
+        plan_item_takes "$what" --brief || die "iwork plan $what takes no $1"
+        file="$2"
+        shift 2
+        ;;
+      -*) die "unknown option '$1' (run 'iwork plan -h')" ;;
+      *) text="${text:+$text }$1"; shift ;;
+    esac
+  done
+  if [[ -n "$file" ]]; then
+    content_source "$file"
+    form+=("brief=$(cat "$CONTENT_FILE")")
+    content_cleanup
+  fi
+  [[ -z "$text" ]] || form+=("$text_field=$text")
+  if [[ "$verb" == add ]]; then
+    [[ -n "$text" ]] || die "usage: iwork plan $what add ... \"<$text_field>\" (see 'iwork plan -h')"
+    server_post "/api/plans/$PLAN_REF/$plural" ${form[@]+"${form[@]}"} || die_server "could not add the $what"
+    echo "Added $what $SERVER_BODY to plan $PLAN_REF"
+    return 0
+  fi
+  (( ${#form[@]} > 0 )) || die "nothing to change: give the options to set (see 'iwork plan -h')"
+  server_post "/api/plans/$PLAN_REF/$plural/$n" "${form[@]}" || die_server "could not change $what $n"
+  echo "Changed $what $n of plan $PLAN_REF"
+}
+
+plan_item_takes() {
+  case "$1:$2" in
+    story:--actor|story:--change|story:--today|story:--planned|story:--title|story:--position) return 0 ;;
+    criterion:--story|criterion:--text|criterion:--position) return 0 ;;
+    step:--brief|step:--dod|step:--repos|step:--size|step:--agent-type|step:--model|step:--title|step:--position) return 0 ;;
+  esac
+  return 1
+}
+
+plan_link() {
+  local verb="$1"
+  local path="links"
+  shift
+
+  [[ $# -eq 3 ]] || die "usage: iwork plan $verb <from> <relation> <to>, like: iwork plan $verb step:2 depends_on step:1"
+  [[ "$verb" == link ]] || path="unlink"
+  plan_ref
+  server_post "/api/plans/$PLAN_REF/$path" "from=$1" "relation=$2" "to=$3" || die_server "could not $verb"
+  if [[ "$verb" == link ]]; then
+    echo "Linked in plan $PLAN_REF: $1 $2 $3"
+  else
+    echo "Unlinked in plan $PLAN_REF: $1 $2 $3"
+  fi
+}
+
+# A plan's lead runs in its project's workspace beside the master, as a
+# project session that knows its plan from IWORK_PLAN_OF. One per plan: a
+# second would write the same plan without seeing the first.
+plan_lead() {
+  local ref=""
+  local info=""
+  local live=""
+  local plan_id=""
+  local state=""
+  local dir=""
+  local window_id=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -m|--message)
+        [[ $# -ge 2 ]] || die "-m needs a message"
+        INITIAL_MESSAGE="$2"
+        validate_initial_message "$INITIAL_MESSAGE"
+        shift 2
+        ;;
+      -d|--detach) IWORK_DETACH=1; shift ;;
+      -*) die "unknown option '$1'" ;;
+      *)
+        [[ -z "$ref" ]] || die "usage: iwork plan lead [<plan>] [-m \"<message>\"]"
+        ref="$1"
+        shift
+        ;;
+    esac
+  done
+  plan_ref "$ref"
+  server_request GET "/api/plans/$PLAN_REF/lead" || die_server
+  info="$SERVER_BODY"
+  plan_id="$(field "$info" 3)"
+  state="$(field "$info" 6)"
+  case "$state" in
+    done|dropped) die "plan $PLAN_REF is $state; it has no lead to start" ;;
+  esac
+  live="$(printf '%s\n' "$info" | grep '^live' || true)"
+  if [[ -n "$live" ]]; then
+    focus_live_lead "$live"
+    return 0
+  fi
+
+  project_lookup "$(field "$info" 4)" || die "no such project: $(field "$info" 5)"
+  ensure_project_workspace "$PROJECT_NAME" "$PROJECT_ID"
+  dir="$PROJECTS_DIR/$PROJECT_NAME"
+  [[ -d "$dir" ]] || die "no workspace for project '$PROJECT_NAME'"
+
+  # Like a master, a lead learns its role from the Claude SessionStart hook.
+  agent_message_args claude
+  hooks_installed ||
+    warn "the iwork Claude hooks are not installed, so the lead gets no role and no plan. Run 'iwork install-hooks' first."
+  if [[ -z "$IWORK_NO_TMUX" ]] && ! in_tmux; then
+    IWORK_DETACH=1
+  fi
+
+  if agents_held; then
+    start_held claude "$dir" "env=IWORK_PLAN_OF=$plan_id" ${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"} || return 0
+    echo "Started the lead of plan $PLAN_REF, run by iwork: answer and follow it in the panel"
+    return 0
+  fi
+  if ! tmux_enabled; then
+    cd "$dir"
+    unset IWORK_MASTER_OF
+    export IWORK_PLAN_OF="$plan_id"
+    exec claude ${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"}
+  fi
+
+  window_id="$(spawn_agent_window "$(project_session_name "$PROJECT_NAME")" "plan-$plan_id" "$dir" env "IWORK_PLAN_OF=$plan_id" claude ${AGENT_ARGS[@]+"${AGENT_ARGS[@]}"})" || return 0
+  if [[ -n "$IWORK_DETACH" ]]; then
+    echo "Started the lead of plan $PLAN_REF in project '$PROJECT_NAME' (tmux window plan-$plan_id)"
+    return 0
+  fi
+  switch_to_window "$window_id" || true
+}
+
+# The live lead, from the server's line: live, session, machine, pane, and 1
+# when it runs on this machine.
+focus_live_lead() {
+  local line="$1"
+  local session="" server="" pane="" self="" window_id=""
+
+  session="$(field "$line" 2)"
+  server="$(field "$line" 3)"
+  pane="$(field "$line" 4)"
+  self="$(field "$line" 5)"
+  warn_message_undelivered "plan $PLAN_REF already has a lead; send it the message in the panel"
+  if [[ "$self" == "1" && "$pane" == %* && -z "$IWORK_DETACH" ]] && tmux_enabled && in_tmux &&
+    window_id="$(tmux display-message -p -t "$pane" '#{window_id}' 2>/dev/null)" && [[ -n "$window_id" ]]; then
+    switch_to_window "$window_id" || true
+    return 0
+  fi
+  echo "the lead of plan $PLAN_REF is already running: session $session on $server${pane:+, pane $pane}"
 }
 
 consult_usage() {
@@ -11511,6 +11979,7 @@ assistant_may_run() {
     project) [[ "${2:-}" == show || "${2:-}" == list || "${2:-}" == agents ]] || return 1 ;;
     doc) [[ "${2:-}" == ls || "${2:-}" == cat ]] || return 1 ;;
     session) [[ "${2:-}" == tail ]] || return 1 ;;
+    plan) [[ "${2:-}" == show || "${2:-}" == list ]] || return 1 ;;
     todo) [[ "${2:-}" == --fix || "${2:-}" == --improve || "${2:-}" == --check || "${2:-}" == --decide ]] || return 1 ;;
     pr) [[ "${2:-}" == -* ]] || return 1 ;;
     queue) [[ $# -eq 1 || ( $# -eq 2 && "$2" == -a ) ]] || return 1 ;;
@@ -11546,7 +12015,7 @@ esac
 case "${1:-}" in
   -*) ;;
   *)
-    if [[ -n "$BRIEF_FILE$BRIEF_FROM" && "${2:-}" != "-r" ]] && [[ "$1" =~ ^(rm|list|cd|init|setup|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|todos|doc|context|search|look|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export|ask|answered|waiting|add-repo|park|cull|claude|codex|master|resurrect|repos|skills|update-agents|config)$ ]]; then
+    if [[ -n "$BRIEF_FILE$BRIEF_FROM" && "${2:-}" != "-r" ]] && [[ "$1" =~ ^(rm|list|cd|init|setup|install-hooks|project|todo|log|decided|revoke|done|drop|queue|unqueue|todos|doc|context|search|look|task|whoami|guide|refresh-context|template|handoff|brief|report|server|migrate|export|ask|answered|waiting|plan|add-repo|park|cull|claude|codex|master|resurrect|repos|skills|update-agents|config)$ ]]; then
       warn "--brief and --brief-from apply only when creating a task; ignored for '$1'"
     fi
     ;;
@@ -11744,6 +12213,7 @@ if [[ "${2:-}" != "-r" ]]; then
     ask) shift; cmd_ask "$@"; exit $? ;;
     answered) shift; cmd_answered "$@"; exit $? ;;
     consult) shift; cmd_consult "$@"; exit $? ;;
+    plan) shift; cmd_plan "$@"; exit $? ;;
     waiting) shift; cmd_waiting "$@"; exit $? ;;
     gate) shift; cmd_gate "$@"; exit 0 ;;
     propose) shift; cmd_propose "$@"; exit $? ;;

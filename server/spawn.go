@@ -114,6 +114,19 @@ func (s *Server) StartMaster(ctx context.Context, project string) (string, error
 	return s.runIwork(ctx, "start master "+project, []string{"--detach", "master", project})
 }
 
+// StartPlanLead starts a plan's lead in its project's workspace, as 'iwork
+// plan lead' would, with msg as its first message.
+func (s *Server) StartPlanLead(ctx context.Context, p Plan, msg string) (string, error) {
+	if !s.spawnOn() {
+		return "", errors.New("starting agents from the panel is off on this server (iworkd serve --allow-spawn --iwork <path>)")
+	}
+	args := []string{"--detach", "plan", "lead", p.Ref()}
+	if msg = strings.TrimSpace(msg); msg != "" {
+		args = append(args, "-m", msg)
+	}
+	return s.runIwork(ctx, "start the lead of plan "+p.Ref(), args)
+}
+
 // runIwork runs the CLI detached, so a new window never moves anyone's tmux
 // client, and records the call among the server's tools.
 func (s *Server) runIwork(ctx context.Context, op string, args []string) (string, error) {

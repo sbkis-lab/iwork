@@ -71,8 +71,10 @@ type heldStart struct {
 	Dir, Prompt, Resume string
 	Args, Env           []string
 	// Agent is claude or codex; Task and Project say whose agent it is, for a
-	// Codex session, which iwork learns of only after its first turn.
+	// Codex session, which iwork learns of only after its first turn. Plan is
+	// the plan a project's agent leads, when it is not the master.
 	Agent, Task, Project string
+	Plan                 int64 `json:",omitempty"`
 }
 
 // startHeld starts a holder for a new or existing session and returns the
@@ -133,7 +135,7 @@ func (s *Server) startHeld(ctx context.Context, st heldStart) (string, error) {
 	args = append(append(args, "--"), st.Args...)
 	// What it takes to start it again on the same conversation: after a
 	// reboot, or once Claude Code itself has been updated.
-	s.writeHeldRecord(id, heldStart{Dir: st.Dir, Args: st.Args, Env: st.Env, Agent: st.Agent, Task: st.Task, Project: st.Project})
+	s.writeHeldRecord(id, heldStart{Dir: st.Dir, Args: st.Args, Env: st.Env, Agent: st.Agent, Task: st.Task, Project: st.Project, Plan: st.Plan})
 	if s.config.RunHolder != nil {
 		s.config.RunHolder(args, st.Env)
 	} else {
@@ -405,6 +407,11 @@ func heldEnv(env []string) []string {
 		if name, ok := strings.CutPrefix(e, "IWORK_MASTER_OF="); ok && ValidName(name) {
 			out = append(out, e)
 		}
+		if ref, ok := strings.CutPrefix(e, "IWORK_PLAN_OF="); ok {
+			if _, err := planID(ref); err == nil {
+				out = append(out, e)
+			}
+		}
 	}
 	return out
 }
@@ -423,6 +430,11 @@ func (s *Server) apiHeld(w http.ResponseWriter, r *http.Request) {
 		if name, ok := strings.CutPrefix(e, "IWORK_MASTER_OF="); ok {
 			if p, err := s.store.ResolveProject(r.Context(), name); err == nil {
 				st.Project = p.ID
+			}
+		}
+		if ref, ok := strings.CutPrefix(e, "IWORK_PLAN_OF="); ok {
+			if p, err := s.store.ResolvePlan(r.Context(), ref); err == nil {
+				st.Project, st.Plan = p.ProjectID, p.ID
 			}
 		}
 	}
@@ -557,15 +569,18 @@ func (s *Store) heldSessions(ctx context.Context, f SessionFilter) ([]string, er
 }
 
 // currentHeld are the held agents this machine should have running: the
-// newest held session of each active task, and of each project's master.
+// newest held session of each active task, of each project's master, and of
+// each open plan's lead.
 func (s *Store) currentHeld(ctx context.Context) ([]Session, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT x.id, coalesce(t.name, ''), coalesce(p.name, ''), x.role, x.agent, x.state FROM sessions x
-		LEFT JOIN tasks t ON t.id = x.task_id LEFT JOIN projects p ON p.id = x.project_id
-		WHERE x.pane = 'held' AND x.server_id = ? AND x.role IN ('task', 'master')
+	rows, err := s.db.QueryContext(ctx, `SELECT x.id, coalesce(t.name, ''), coalesce(p.name, ''), x.role, x.agent, x.state, coalesce(x.plan_id, 0) FROM sessions x
+		LEFT JOIN tasks t ON t.id = x.task_id LEFT JOIN projects p ON p.id = x.project_id LEFT JOIN plans l ON l.id = x.plan_id
+		WHERE x.pane = 'held' AND x.server_id = ? AND (x.role IN ('task', 'master') OR (x.role = 'project' AND x.plan_id IS NOT NULL))
 		AND (x.task_id IS NULL OR t.status = 'active') AND (x.task_id IS NOT NULL OR p.archived_at IS NULL)
+		AND (x.plan_id IS NULL OR l.state NOT IN ('done', 'dropped'))
 		AND x.started_at = (SELECT max(y.started_at) FROM sessions y WHERE y.pane = 'held' AND y.server_id = x.server_id AND y.role = x.role
-			AND coalesce(y.task_id, '') = coalesce(x.task_id, '') AND coalesce(y.project_id, '') = coalesce(x.project_id, ''))
-		ORDER BY t.name, p.name`, s.Self)
+			AND coalesce(y.task_id, '') = coalesce(x.task_id, '') AND coalesce(y.project_id, '') = coalesce(x.project_id, '')
+			AND coalesce(y.plan_id, 0) = coalesce(x.plan_id, 0))
+		ORDER BY t.name, p.name, x.plan_id`, s.Self)
 	if err != nil {
 		return nil, err
 	}
@@ -573,7 +588,7 @@ func (s *Store) currentHeld(ctx context.Context) ([]Session, error) {
 	var out []Session
 	for rows.Next() {
 		var x Session
-		if err := rows.Scan(&x.ID, &x.TaskName, &x.ProjectName, &x.Role, &x.Agent, &x.State); err != nil {
+		if err := rows.Scan(&x.ID, &x.TaskName, &x.ProjectName, &x.Role, &x.Agent, &x.State, &x.PlanID); err != nil {
 			return nil, err
 		}
 		out = append(out, x)
@@ -584,6 +599,9 @@ func (s *Store) currentHeld(ctx context.Context) ([]Session, error) {
 func heldName(x Session) string {
 	if x.Role == "master" {
 		return "master of " + x.ProjectName
+	}
+	if x.PlanID > 0 {
+		return fmt.Sprintf("lead of plan p%d", x.PlanID)
 	}
 	return x.TaskName
 }
@@ -699,6 +717,8 @@ func (s *Server) registerHeld(ctx context.Context, id string, st heldStart, tran
 	switch {
 	case st.Task != "":
 		reg.Role, reg.TaskID = "task", st.Task
+	case st.Plan > 0:
+		reg.Role, reg.ProjectID, reg.PlanID = "project", st.Project, st.Plan
 	case st.Project != "":
 		reg.Role, reg.ProjectID = "master", st.Project
 	default:

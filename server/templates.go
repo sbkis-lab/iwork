@@ -19,7 +19,7 @@ import (
 //go:embed templates/*.md
 var templateFS embed.FS
 
-var TemplateNames = []string{"task-context", "project-context", "task-session", "master-session", "agent-guide", "assistant", "turn-classifier"}
+var TemplateNames = []string{"task-context", "project-context", "task-session", "master-session", "plan-session", "agent-guide", "assistant", "turn-classifier"}
 
 func validTemplate(name string) bool {
 	for _, n := range TemplateNames {
@@ -58,6 +58,11 @@ type TemplateData struct {
 	// ReviewWatch: iwork tells task agents about their PRs (review comments,
 	// failing checks, conflicts, queue drops), so they need not watch them.
 	ReviewWatch bool
+	// Plan is the plan a lead works on, with the sections it may have and the
+	// agent types its steps may run as.
+	Plan       *Plan
+	Sections   []PlanSectionKind
+	AgentTypes []AgentType
 }
 
 func DefaultTemplate(name string) (string, error) {
@@ -148,6 +153,9 @@ func templateSamples(name string) []TemplateData {
 		return forTask
 	case "project-context", "master-session":
 		return []TemplateData{forProject}
+	case "plan-session":
+		return []TemplateData{{Project: project, Server: server, Plan: &Plan{ID: 1, ProjectID: project.ID, ProjectName: project.Name, Title: "A sample plan", State: "drafting"},
+			Sections: PlanSections, AgentTypes: []AgentType{*role}}}
 	case "turn-classifier":
 		return []TemplateData{{Server: server, Operator: "Fix the export.", Message: "Done. Anything else?", Questions: []QuestionItem{{ID: 1, Text: "Which plan?"}}}, {Server: server}}
 	case "assistant":
@@ -211,6 +219,25 @@ func (s *Store) roleOf(ctx context.Context, name string, task *Task, project *Pr
 		return tmpl, &t
 	}
 	return tmpl, &AgentType{Slug: task.AgentType, Name: task.AgentType}
+}
+
+// RenderPlanSession is what a plan's lead is told when it starts.
+func (s *Store) RenderPlanSession(ctx context.Context, planID int64) (string, error) {
+	p, err := s.Plan(ctx, planID)
+	if err != nil {
+		return "", err
+	}
+	project, err := s.Project(ctx, p.ProjectID)
+	if err != nil {
+		return "", err
+	}
+	body, _, err := s.Template(ctx, "plan-session", p.ProjectID)
+	if err != nil {
+		return "", err
+	}
+	data := TemplateData{Project: &project, Plan: &p, Sections: PlanSections}
+	data.AgentTypes, _ = s.AgentTypes(ctx)
+	return s.execTemplate(ctx, "plan-session", body, data)
 }
 
 // RenderAssistant is the assistant's instructions, with the repos tasks can

@@ -202,7 +202,7 @@
 
 {{define "tile"}}<article class="tile s-{{.State}}{{if eq .Role "master"}} master{{end}}">
   <header>
-    {{if eq .Role "master"}}<strong>master</strong>{{else if .TaskID}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}"><strong>{{.TaskName}}</strong></a>{{else}}<strong>project session</strong>{{end}}
+    {{if eq .Role "master"}}<strong>master</strong>{{else if .TaskID}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}"><strong>{{.TaskName}}</strong></a>{{else if .PlanID}}<a href="/plans/{{.PlanID}}"><strong>plan lead p{{.PlanID}}</strong></a>{{else}}<strong>project session</strong>{{end}}
     {{template "sstate" .}}<span class="muted" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span>{{with .Background}}<span class="bg-note">{{.}}</span>{{end}}
     {{with .Branch}}<code class="muted" title="{{.}}">{{.}}</code>{{end}}
     {{if multi}}<span class="muted">{{.ServerName}}</span>{{end}}

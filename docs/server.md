@@ -1010,7 +1010,8 @@ The CLI uses text responses, tab-separated where there are fields. JSON comes
 with `?format=json`. Every request names its scope with `project=` and/or
 `task=`. Each takes an id, a name, or an id prefix of six or more characters.
 An agent's session id travels in `X-Iwork-Session`, which attributes what it
-writes.
+writes. `plan=` files a log entry, a todo or a session under one of the
+project's plans (a lead's decisions and questions, and the lead itself).
 
 | Method and path | |
 |---|---|
@@ -1047,6 +1048,12 @@ writes.
 | `GET`, `PUT`, `DELETE /api/templates/{name}`, `GET /api/render/{name}` | templates; one rendered for a task or project |
 | `GET`, `PUT`, `DELETE /api/repo-groups/{name}` | `@groups`, shared by every machine |
 | `GET /api/events` | Server-Sent Events, one per row of `changes` |
+| `GET`, `POST /api/plans` | a project's plans (`project=`; open ones unless `all=1`): `ref state project title lead`; create one (`project title`, 201 with its ref, `p<N>`). Advertised as `plans` |
+| `GET`, `POST /api/plans/{ref}` | the plan with its sections, stories, criteria, steps, links, decisions, open questions, lead and ready check (text as `iwork plan show` prints it, or JSON); set `title` or `state` (`drafting`, `dropped`) |
+| `POST /api/plans/{ref}/{stories\|criteria\|steps}`, `POST`, `DELETE …/{n}` | add (201, its number), edit or remove one; only the fields sent change. Stories take `actor title change today planned`, criteria `story text` (no story: the feature's definition of done), steps `title brief dod repos size agent_type model`; all take `position` |
+| `POST /api/plans/{ref}/{links\|unlink}` `from relation to` | `step:N depends_on step:N\|todo:<id>\|task:<ref>\|plan:<ref>`, `step:N covers story:N`, `step:N builds_on section:<kind>\|doc:<path>`; a dependency cycle is a 409 |
+| `GET`, `PUT /api/plans/{ref}/sections/{kind}` | a section, stored as the project document `plans/<N>/<kind>.md`; `PUT` takes the raw body |
+| `GET /api/plans/{ref}/lead` | `plan ref id project_id project state title`, and the live lead (`live session machine pane self`) |
 | `POST /mcp` | iwork's MCP server for the assistant (see The assistant on Now); `GET` and `DELETE` are 405 |
 | `POST /api/briefs` (body: the markdown) | hold a brief for a task about to start; the reply is its id, 201. The panel and proposals do this themselves; it is how a client without the database starts a task by reference |
 | `GET /api/briefs/{id}` | the held brief as text; 404 for an unknown id, 409 once it was stored as a task's. Advertised as `briefs` in `X-Iwork-Features` |

@@ -6,7 +6,7 @@
   <a class="si{{if eq .Path "/reviews"}} on{{end}}" href="/reviews" title="PR feedback: new comments on your PRs, triaged and handed to the task's agent">{{template "ico" "pr"}}<span class="nm">PR feedback</span>{{with .Triages}}<span class="ct" title="{{.}} on their way to an agent">{{.}}</span>{{end}}</a>
   <a class="si{{if eq .Path "/todos"}} on{{end}}" href="/todos" title="Todos">{{template "ico" "todo"}}<span class="nm">Todos</span><span class="ct">{{.Todos}}</span></a>
   <a class="si{{if eq .Path "/search"}} on{{end}}" href="/search" title="Search">{{template "ico" "search"}}<span class="nm">Search</span></a>
-  {{if .Spawn}}<a class="si{{if eq .Path "/new"}} on{{end}}" href="/new" title="New task">{{template "ico" "new"}}<span class="nm">New task</span></a>{{end}}
+  {{if .Spawn}}<a class="si{{if eq .Path "/new"}} on{{end}}" href="/new" title="New task, project or plan">{{template "ico" "new"}}<span class="nm">New</span></a>{{end}}
 </div>
 <div class="grp">
   <div class="lbl"><span class="nm">Projects</span><details class="np" id="nav-newproject"><summary title="New project" aria-label="New project">+</summary><form method="post" action="/projects" hx-post="/projects" hx-push-url="true" hx-headers='{"X-Iwork-Nav":"1"}'><input name="name" placeholder="new-project" pattern="[A-Za-z0-9][A-Za-z0-9._-]*" required aria-label="New project"><button class="mini">Create</button></form></details></div>

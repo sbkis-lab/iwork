@@ -505,6 +505,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 	writePendingBriefs(t, s)
 	writeAgentTypes(t, s)
 	writeAccounts(t, s)
+	writePlans(t, s, p)
 	if err := s.tx(ctx, func(tx *sql.Tx) error {
 		return s.addNotices(ctx, tx, []Notice{{Kind: "approved", Login: "fixture", Key: "approved example/api#12", Title: "someone approved api#12", Body: "Cursor pagination", URL: "https://github.com/example/api/pull/12"}})
 	}); err != nil {
@@ -539,6 +540,51 @@ func TestWriteSchemaFixture(t *testing.T) {
 	}
 	if err := os.WriteFile(fmt.Sprintf("testdata/db/v%d-tables.txt", v), []byte(dumpTables(t, s.db, nil)), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// writePlans leaves a plan with every kind of row, a lead's session, and a
+// decision and a question made for it.
+func writePlans(t *testing.T, s *Store, p Project) {
+	t.Helper()
+	ctx := context.Background()
+	pl, err := s.CreatePlan(ctx, Scope{ProjectID: p.ID}, "Paid plans")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.AddStory(ctx, pl.ID, StoryEdit{Actor: ptr("Tenant"), Title: ptr("pays by card"), Change: ptr("new"), Today: ptr("by transfer")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddCriterion(ctx, pl.ID, CriterionEdit{Story: &st.ID, Text: ptr("Given a card, then it is charged")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddCriterion(ctx, pl.ID, CriterionEdit{Text: ptr("Docs updated")}); err != nil {
+		t.Fatal(err)
+	}
+	step, err := s.AddStep(ctx, pl.ID, StepEdit{Title: ptr("schema"), Brief: ptr("Add the tables."), DoD: ptr("migrated"), Repos: ptr("api"), Size: ptr("small")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutPlanSection(ctx, Scope{ProjectID: p.ID}, pl.ID, "why", []byte("# Why\n\nMoney.\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartSession(ctx, NewSession{ID: "sess-lead", Agent: "claude", Role: "project", ProjectID: p.ID, PlanID: pl.ID}); err != nil {
+		t.Fatal(err)
+	}
+	lead := Scope{ProjectID: p.ID, SessionID: "sess-lead", PlanID: pl.ID}
+	if _, err := s.AppendLog(ctx, lead, "decision", "cards first"); err != nil {
+		t.Fatal(err)
+	}
+	q, err := s.CreateTodo(ctx, lead, NewTodo{Text: "Stripe or Adyen?", Kind: "decide"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := fmt.Sprintf("step:%d", step.ID)
+	for _, l := range [][2]string{{"covers", fmt.Sprintf("story:%d", st.ID)}, {"depends_on", "todo:" + q.Handle}, {"builds_on", "section:why"}} {
+		if _, err := s.AddLink(ctx, pl.ID, ref, l[0], l[1], "sess-lead"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

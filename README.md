@@ -886,6 +886,36 @@ server. Now's inbox asks for a master where a project's tasks run without one,
 with a Start button. The master starts as the master type on the panel's Agents
 page says: its model, effort and instructions.
 
+### Planning a feature
+
+```bash
+iwork plan new "Tenant self-service move-out" -p claims
+iwork plan lead p1 -m "Tenants want to give notice without calling us"
+```
+
+A feature that spans repos is easier to build once it is written down: why it
+exists, how things work today and how they will, the stories of each actor it
+touches with acceptance criteria an agent can check, and the steps that will
+build it, each with its own brief, definition of done and dependencies. A plan
+holds that, in the server, and a plan's **lead** writes it with you.
+
+The lead is a Claude session in the project's workspace, in its own window
+(`plan-<id>`) or held by iwork, beside the master but never the master: the
+master is busy running tasks, and the lead is told not to involve it. It picks
+the sections the feature needs (why, today, data-model, behaviour, contracts,
+flows, risk, prior-art, dod), adds stories, criteria and steps with `iwork
+plan`, and records its decisions and open questions with `iwork decided` and
+`iwork todo --decide`, which are filed under the plan. `iwork plan show`
+prints it all, with a "Ready to execute?" check: every story has criteria, no
+open question or todo blocks a step, and every step has a brief, a definition of done
+and its dependencies.
+
+In the panel, New offers a task, a project or a plan; a plan takes a title, a
+project (an existing one, or a new name) and a first message to the lead, and
+lands on the plan's page. A project page lists its open plans, and the
+master's context names them. One lead per plan: `iwork plan lead` again
+focuses the one running. Turning an approved plan into tasks comes later.
+
 ### Reaching a master from your phone
 
 ```bash

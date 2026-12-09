@@ -1,0 +1,77 @@
+{{define "content"}}{{$v := .V}}
+<p class="crumbs"><a href="/p/{{$v.ProjectID}}">{{$v.ProjectName}}</a> › plan {{$v.Ref}}</p>
+<div class="head page">
+  <h1>{{$v.Title}} <span class="badge">{{$v.State}}</span></h1>
+  <span class="muted small">made {{ago $v.CreatedAt}}{{if ne $v.UpdatedAt $v.CreatedAt}}, changed {{ago $v.UpdatedAt}}{{end}}{{with $v.TaskName}} · for task <a href="/t/{{$v.TaskID}}">{{.}}</a>{{end}}</span>
+</div>
+
+<section class="panel" id="lead">
+  <div class="head"><h2>Lead</h2>{{with $v.Lead}}{{template "sstate" .}} <a class="small" href="/s/{{.ID}}">session</a>{{if multi}} <span class="muted small">{{.ServerName}}</span>{{end}}{{end}}</div>
+  {{with $v.Lead}}{{template "msgbox" .}}
+  {{else}}{{if $.Doing}}<p class="quiet-line">{{$.Doing}}…</p>
+  {{else if $v.Open}}<p class="quiet-line">The lead is not running. It writes the plan with you, in the project's workspace; the master is not involved.</p>
+  {{if $.Spawn}}<form method="post" action="/plans/{{$v.ID}}/lead" hx-post="/plans/{{$v.ID}}/lead" hx-push-url="true" hx-headers='{"X-Iwork-Nav":"1"}' class="stack">
+    <textarea name="message" rows="3" placeholder="First message to the lead (optional)"></textarea>
+    <button data-doing="Starting…">Start the lead</button>
+  </form>{{else}}<p class="small muted">Start it with <code>iwork plan lead {{$v.Ref}}</code> in a terminal.</p>{{end}}
+  {{else}}<p class="quiet-line">This plan is {{$v.State}}.</p>{{end}}{{end}}
+</section>
+
+<section class="panel" id="ready">
+  <div class="head"><h2>Ready to execute?</h2>{{if $v.IsReady}}<span class="badge done">yes</span>{{else}}<span class="badge">not yet</span>{{end}}</div>
+  <ul class="rows">{{range $v.Ready}}<li>{{if .OK}}<span class="ok">✓</span>{{else}}<span class="err">✗</span>{{end}} {{.Check}}{{with .Missing}}<ul class="small muted">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}</li>{{end}}</ul>
+</section>
+
+{{$sections := false}}{{range $v.Sections}}{{if .Written}}{{$sections = true}}{{end}}{{end}}
+<section class="panel" id="sections">
+  <div class="head"><h2>Sections</h2><span class="muted small">{{range $v.Sections}}{{if not .Written}}<span title="{{.About}}">{{.Kind}}</span> {{end}}{{end}}not written</span></div>
+  {{range $v.Sections}}{{if .Written}}<details class="plan-section" open id="sec-{{.Kind}}">
+    <summary><h3>{{.Title}}</h3> <a class="small" href="/doc?project={{$v.ProjectID}}&amp;path={{.Path}}">document</a> <span class="muted small">{{ago .UpdatedAt}}</span></summary>
+    <div class="prose">{{md .Body}}</div>
+  </details>{{end}}{{end}}
+  {{if not $sections}}<p class="quiet-line">No section is written yet.</p>{{end}}
+</section>
+
+<section class="panel" id="stories">
+  <div class="head"><h2>Stories <span class="count">{{len $v.Stories}}</span></h2></div>
+  {{range $.Actors}}<h3>{{(index . 0).Actor}}</h3>
+  {{range .}}<article class="plan-story" id="story-{{.ID}}">
+    <p><span class="muted">{{.ID}}</span> <b>{{.Title}}</b> <span class="badge ch-{{.Change}}">{{.Change}}</span></p>
+    {{if or .Today .Planned}}<div class="plan-tp">{{with .Today}}<div><span class="small muted">Today</span><div class="prose">{{md .}}</div></div>{{end}}{{with .Planned}}<div><span class="small muted">Planned</span><div class="prose">{{md .}}</div></div>{{end}}</div>{{end}}
+    {{template "plancriteria" .Criteria}}
+  </article>{{end}}
+  {{else}}<p class="quiet-line">No stories yet.</p>{{end}}
+</section>
+
+{{with $v.DoD}}<section class="panel" id="dod">
+  <div class="head"><h2>Definition of done</h2><span class="muted small">the feature's, beyond each story's</span></div>
+  {{template "plancriteria" .}}
+</section>{{end}}
+
+<section class="panel" id="decisions">
+  <div class="head"><h2>Decisions <span class="count">{{len $v.Decisions}}</span></h2></div>
+  <ul class="rows">{{range $v.Decisions}}<li><span class="muted">{{.Ref}}</span> {{.Text}} <span class="muted small">{{ago .At}}</span></li>{{else}}<li class="quiet-line">None yet.</li>{{end}}</ul>
+</section>
+
+<section class="panel" id="questions">
+  <div class="head"><h2>Open questions</h2></div>
+  <ul class="rows">{{range $v.Questions}}{{if eq .Status "open"}}<li><code class="muted">{{.Handle}}</code> {{.Text}}{{with .Blocks}} <span class="small muted">blocks {{range $i, $b := .}}{{if $i}}, {{end}}step {{$b.ID}}{{end}}</span>{{end}}</li>{{end}}{{else}}<li class="quiet-line">None.</li>{{end}}</ul>
+</section>
+
+<section class="panel" id="steps">
+  <div class="head"><h2>Steps <span class="count">{{len $v.Steps}}</span></h2></div>
+  {{range $v.Steps}}<article class="plan-step" id="step-{{.ID}}">
+    <p><span class="muted">{{.ID}}</span> <b>{{.Title}}</b>{{with .Size}} <span class="badge">{{.}}</span>{{end}}{{if ne .State "planned"}} <span class="badge">{{.State}}</span>{{end}}{{if .TaskID}} <a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{end}}</p>
+    <p class="small muted">{{with .Repos}}repos {{join . " "}}{{else}}no repos named{{end}}{{if or .AgentType .Model}} · runs as {{.AgentType}} {{.Model}}{{end}}</p>
+    {{with .Brief}}<details><summary class="small">Brief</summary><div class="prose">{{md .}}</div></details>{{end}}
+    {{with .DoD}}<p><span class="small muted">Done when</span> {{.}}</p>{{end}}
+    {{with .DependsOn}}<p class="small">Depends on: {{template "planends" .}}</p>{{end}}
+    {{with .Covers}}<p class="small">Covers: {{template "planends" .}}</p>{{end}}
+    {{with .BuildsOn}}<p class="small">Builds on: {{template "planends" .}}</p>{{end}}
+  </article>{{else}}<p class="quiet-line">No steps yet.</p>{{end}}
+</section>
+{{end}}
+
+{{define "plancriteria"}}{{if .}}<ul class="rows small">{{range .}}<li><span class="muted">{{.ID}}</span> {{.Text}}{{if ne .State "open"}} <span class="badge">{{.State}}{{with .MetBy}} by {{.}}{{end}}</span>{{end}}</li>{{end}}</ul>{{else}}<p class="small warn">No acceptance criteria.</p>{{end}}{{end}}
+
+{{define "planends"}}{{range $i, $e := .}}{{if $i}}; {{end}}{{if $e.Gone}}<span class="warn">{{$e.Ref}} (removed)</span>{{else}}{{$e.Label}}{{if and (eq $e.Kind "todo") $e.Open}} <span class="badge">open</span>{{end}}{{end}}{{end}}{{end}}

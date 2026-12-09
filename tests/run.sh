@@ -224,6 +224,8 @@ iw() {
   # What 'iwork master' hands the session it starts, which the hooks register
   # as the master only with this.
   [[ -n "${WANT_MASTER_OF:-}" ]] && env_args+=(IWORK_MASTER_OF="$WANT_MASTER_OF")
+  # What 'iwork plan lead' hands the lead it starts.
+  [[ -n "${WANT_PLAN_OF:-}" ]] && env_args+=(IWORK_PLAN_OF="$WANT_PLAN_OF")
 
   env -u TMUX -u CODEX_SANDBOX -u CODEX_SANDBOX_NETWORK_DISABLED "${env_args[@]}" ${IW_GO_ENV[@]+"${IW_GO_ENV[@]}"} "${WANT_IWORK:-$IWORK_SRC}" "$@"
 }
@@ -3202,6 +3204,56 @@ test_master_hook_gives_the_project_role() {
     *"this task belongs to project"*) bad "gave the master the task brief" ;;
     *) ok ;;
   esac
+}
+
+test_plan_new_story_show_and_a_leads_decisions() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+
+  local out ws="$SB_PROJECTS/myproj"
+  out="$(iw_in "$ws" plan new "Paid plans" 2>&1)"
+  assert_contains "makes the plan in the workspace's project" "Made plan p1 in project 'myproj'" "$out"
+  out="$(WANT_PLAN_OF=p1 iw_in "$ws" plan story add --actor Tenant --change new "pays by card" 2>&1)"
+  assert_contains "a lead's plan is implied" "Added story 1 to plan p1" "$out"
+  out="$(iw_in "$ws" plan criterion add --plan p1 --story 1 "Given a card, when paying, then it is charged" 2>&1)"
+  assert_contains "elsewhere --plan names it" "Added criterion 1 to plan p1" "$out"
+  out="$(printf '# Why\n\nMoney.\n' | iw_in "$ws" plan section put why -f - --plan p1 2>&1)"
+  assert_contains "a section is stored from stdin" "plans/1/why.md" "$out"
+  out="$(iw_in "$ws" plan story add --actor Tenant --change better "x" 2>&1)"
+  assert_contains "without a plan it asks which" "which plan?" "$out"
+
+  out="$(WANT_SESSION_ID=lead-1 WANT_CLAUDE_PID=$$ WANT_PLAN_OF=p1 hook_fire "$ws" '{"hook_event_name":"SessionStart"}')"
+  assert_contains "the lead is told its plan" "you lead plan p1, 'Paid plans'" "$out"
+  assert_contains "and to leave the master alone" "must not be asked to take part" "$out"
+  assert_contains "and gets the plan itself" "story 1  Tenant: pays by card  (new)" "$out"
+  case "$out" in
+    *"but it is not the project's master"*) bad "a lead is told it is a stray project session" ;;
+    *) ok ;;
+  esac
+
+  out="$(WANT_SESSION_ID=lead-1 WANT_PLAN_OF=p1 iw_in "$ws" decided "cards first, most tenants have one" 2>&1)"
+  assert_contains "a lead's decision is the plan's" "for plan p1" "$out"
+  out="$(WANT_SESSION_ID=lead-1 WANT_PLAN_OF=p1 iw_in "$ws" todo --decide "Stripe or Adyen?" 2>&1)"
+  assert_contains "and so is its question" "for plan p1" "$out"
+  iw_in "$ws" decided "a project decision" >/dev/null 2>&1
+
+  out="$(iw_in "$ws" plan show p1 2>&1)"
+  assert_contains "show has the story" "story 1  Tenant: pays by card  (new)" "$out"
+  assert_contains "its criterion" "Given a card, when paying" "$out"
+  assert_contains "the plan's decision" "cards first" "$out"
+  assert_contains "its open question" "Stripe or Adyen?" "$out"
+  assert_contains "the live lead" "Lead: live" "$out"
+  assert_contains "and what it lacks" "Ready to execute: not yet" "$out"
+  case "$out" in
+    *"a project decision"*) bad "show lists a decision that is not the plan's" ;;
+    *) ok ;;
+  esac
+  assert_contains "show --json" '"stories"' "$(iw_in "$ws" plan show p1 --json 2>&1)"
+  assert_contains "list names it" "p1    drafting  Paid plans" "$(iw_in "$ws" plan list 2>&1)"
+
+  out="$(WANT_SESSION_ID=master-1 WANT_CLAUDE_PID=$$ WANT_MASTER_OF=myproj hook_fire "$ws" '{"hook_event_name":"SessionStart"}')"
+  assert_contains "the master is told of the plan and its lead" "p1  Paid plans  (drafting, lead live)" "$out"
+  assert_contains "and that it is not the master's" "do not take one over" "$out"
 }
 
 test_task_session_still_gets_the_task_brief() {

@@ -215,6 +215,28 @@ To talk to a live task agent, use your harness's own session messaging: pair
 `SendMessage`, then check it flipped to working. For a task with no live
 session, start one: `iwork --detach -m "<what to do>" claude <task>`.
 
+## For a plan's lead
+
+A plan works out a feature before any task starts. Its lead is a session of its
+own in the project's workspace, started with `iwork plan lead` or from the
+panel; it is not the master, and the master is busy and must not be asked to
+take part. In a lead every `iwork plan` verb acts on its plan, and `iwork
+decided` and `iwork todo --decide` are recorded as the plan's:
+
+```bash
+iwork plan show                              # the plan, and what it still lacks
+iwork plan section put data-model -f -       # a section, markdown, from stdin
+iwork plan story add --actor Tenant --change new "pays by card"
+iwork plan criterion add --story 1 "Given a card, when paying, then it is charged"
+iwork plan step add "schema" --brief-file brief.md --dod "migrated" --repos "api" --size small
+iwork plan link step:2 depends_on step:1     # also covers story:N, builds_on section:<kind>
+```
+
+Ready to execute means every story has acceptance criteria, no open question
+or todo blocks a step, and every step has a brief, a definition of done and
+its dependencies. Approving the plan is the operator's. A master sees the project's
+open plans in `iwork context` and leaves them to their leads.
+
 ## Not yours
 
 Creating tasks (unless you are a master), `rm`, `park`, `resurrect`,

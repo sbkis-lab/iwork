@@ -293,7 +293,7 @@ func TestPanelPagesRender(t *testing.T) {
 		{"/memories/" + claudeSlug(filepath.Join(projects, "billing")) + "/habit.md", "<h1>Habit</h1>"},
 		{"/templates", "task-context"},
 		{"/templates/task-context", "iwork context"},
-		{"/new", "New task"},
+		{"/new", "Start task"},
 	} {
 		code, body := c.do("GET", page.path, nil, nil)
 		if code != 200 || !strings.Contains(body, page.want) {

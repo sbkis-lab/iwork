@@ -174,6 +174,8 @@ type Scope struct {
 	ProjectID string
 	TaskID    string
 	SessionID string
+	// PlanID is the plan a decision or a question is made for, by its lead.
+	PlanID int64
 }
 
 func (sc Scope) valid() error {

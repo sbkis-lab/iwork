@@ -31,6 +31,7 @@ type LogEntry struct {
 	ReplacedBy   int64  `json:"replaced_by"`
 	Replacement  string `json:"replacement"`
 	Replaces     int64  `json:"replaces"`
+	PlanID       int64  `json:"plan_id,omitempty"`
 }
 
 // Ref is how agents name an entry: d123.
@@ -59,8 +60,9 @@ type Todo struct {
 	ReturnedFromTaskID   string `json:"returned_from_task_id"`
 	ReturnedFromTaskName string `json:"returned_from_task"`
 	// fix, improve, check or decide; empty is unsorted.
-	Kind string    `json:"kind"`
-	Gate *TodoGate `json:"gate,omitempty"`
+	Kind   string    `json:"kind"`
+	Gate   *TodoGate `json:"gate,omitempty"`
+	PlanID int64     `json:"plan_id,omitempty"`
 }
 
 // AmbiguousError lists the todos a handle prefix matched, for --nth.
@@ -100,8 +102,8 @@ func (s *Store) AppendLog(ctx context.Context, sc Scope, kind, text string) (Log
 
 func (s *Store) insertLog(ctx context.Context, tx *sql.Tx, sc Scope, kind, text string) (int64, error) {
 	at := s.at()
-	res, err := tx.ExecContext(ctx, `INSERT INTO log_entries(project_id, task_id, session_id, server_id, kind, text, at) VALUES(?,?,?,?,?,?,?)`,
-		nullable(sc.ProjectID), nullable(sc.TaskID), nullable(sc.SessionID), nullable(s.Self), kind, text, at)
+	res, err := tx.ExecContext(ctx, `INSERT INTO log_entries(project_id, task_id, session_id, server_id, kind, text, at, plan_id) VALUES(?,?,?,?,?,?,?,?)`,
+		nullable(sc.ProjectID), nullable(sc.TaskID), nullable(sc.SessionID), nullable(s.Self), kind, text, at, nullablePositive(sc.PlanID))
 	if err != nil {
 		return 0, err
 	}
@@ -175,7 +177,7 @@ func (s *Store) ReviseLog(ctx context.Context, id int64, text, by string, sc Sco
 	var newID int64
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		if newID, err = s.insertLog(ctx, tx, Scope{ProjectID: old.ProjectID, TaskID: old.TaskID, SessionID: sc.SessionID}, old.Kind, text); err != nil {
+		if newID, err = s.insertLog(ctx, tx, Scope{ProjectID: old.ProjectID, TaskID: old.TaskID, SessionID: sc.SessionID, PlanID: old.PlanID}, old.Kind, text); err != nil {
 			return err
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE log_entries SET status = 'superseded', status_at = ?, status_by = ?, replaced_by = ?
@@ -197,7 +199,7 @@ func (s *Store) ReviseLog(ctx context.Context, id int64, text, by string, sc Sco
 const logSelect = `SELECT e.id, coalesce(e.project_id, ''), coalesce(p.name, ''), coalesce(e.task_id, ''), coalesce(t.name, ''),
 	coalesce(sv.name, ''), coalesce(e.session_id, ''), e.kind, e.text, e.at, e.status, coalesce(e.status_at, ''),
 	coalesce(e.status_reason, ''), coalesce(e.status_by, ''), coalesce(e.replaced_by, 0), coalesce(r.text, ''),
-	coalesce((SELECT o.id FROM log_entries o WHERE o.replaced_by = e.id LIMIT 1), 0)
+	coalesce((SELECT o.id FROM log_entries o WHERE o.replaced_by = e.id LIMIT 1), 0), coalesce(e.plan_id, 0)
 	FROM log_entries e LEFT JOIN projects p ON p.id = e.project_id LEFT JOIN tasks t ON t.id = e.task_id
 	LEFT JOIN servers sv ON sv.id = e.server_id LEFT JOIN log_entries r ON r.id = e.replaced_by `
 
@@ -211,7 +213,7 @@ func (s *Store) queryLog(ctx context.Context, where string, args ...any) ([]LogE
 	for rows.Next() {
 		var e LogEntry
 		if err := rows.Scan(&e.ID, &e.ProjectID, &e.ProjectName, &e.TaskID, &e.TaskName, &e.ServerName, &e.SessionID, &e.Kind, &e.Text, &e.At,
-			&e.Status, &e.StatusAt, &e.StatusReason, &e.StatusBy, &e.ReplacedBy, &e.Replacement, &e.Replaces); err != nil {
+			&e.Status, &e.StatusAt, &e.StatusReason, &e.StatusBy, &e.ReplacedBy, &e.Replacement, &e.Replaces, &e.PlanID); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -230,6 +232,7 @@ type LogFilter struct {
 	// Empty means active entries only, what agents see; "all" adds revoked and
 	// superseded ones; any one status picks just those.
 	Status string
+	PlanID int64
 }
 
 func (s *Store) Log(ctx context.Context, f LogFilter) ([]LogEntry, error) {
@@ -246,6 +249,10 @@ func (s *Store) Log(ctx context.Context, f LogFilter) ([]LogEntry, error) {
 	if f.Kind != "" {
 		where = append(where, "e.kind = ?")
 		args = append(args, f.Kind)
+	}
+	if f.PlanID > 0 {
+		where = append(where, "e.plan_id = ?")
+		args = append(args, f.PlanID)
 	}
 	if f.Query != "" {
 		where = append(where, "instr(lower(e.text), lower(?)) > 0")
@@ -340,9 +347,9 @@ func (s *Store) CreateTodo(ctx context.Context, sc Scope, n NewTodo) (Todo, erro
 			}
 		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO todos(handle, project_id, task_id, session_id, server_id, text, supersedes, created_at,
-			kind, gate_kind, gate_repo, gate_number, gate_date, gate_text) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			kind, gate_kind, gate_repo, gate_number, gate_date, gate_text, plan_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			handle, nullable(sc.ProjectID), nullable(sc.TaskID), nullable(sc.SessionID), nullable(s.Self), text, supersedes, s.at(),
-			nullable(kind), nullable(gate.Kind), nullable(gate.Repo), gate.number(), nullable(gate.Date), nullable(gate.Text))
+			nullable(kind), nullable(gate.Kind), nullable(gate.Repo), gate.number(), nullable(gate.Date), nullable(gate.Text), nullablePositive(sc.PlanID))
 		if err != nil {
 			return err
 		}
@@ -365,7 +372,8 @@ const todoSelect = `SELECT d.id, d.handle, coalesce(d.project_id, ''), coalesce(
 	coalesce(sv.name, ''), d.text, d.status, coalesce(old.handle, ''), d.created_at, coalesce(d.closed_at, ''), coalesce(ct.name, ''),
 	coalesce(d.queued_at, ''), coalesce(d.assigned_task_id, ''), coalesce(ast.name, ''), coalesce(d.assigned_at, ''),
 	coalesce(d.assigned_session, ''), coalesce(d.returned_from_task_id, ''), coalesce(rft.name, ''), coalesce(d.kind, ''), coalesce(d.gate_kind, ''), coalesce(d.gate_repo, ''),
-	coalesce(d.gate_number, 0), coalesce(d.gate_date, ''), coalesce(d.gate_text, ''), coalesce(d.gate_opened_at, ''), coalesce(d.gate_opened_by, '')
+	coalesce(d.gate_number, 0), coalesce(d.gate_date, ''), coalesce(d.gate_text, ''), coalesce(d.gate_opened_at, ''), coalesce(d.gate_opened_by, ''),
+	coalesce(d.plan_id, 0)
 	FROM todos d LEFT JOIN projects p ON p.id = d.project_id LEFT JOIN tasks t ON t.id = d.task_id
 	LEFT JOIN servers sv ON sv.id = d.server_id LEFT JOIN todos old ON old.id = d.supersedes
 	LEFT JOIN tasks ct ON ct.id = d.closed_by_task LEFT JOIN tasks ast ON ast.id = d.assigned_task_id
@@ -383,7 +391,7 @@ func (s *Store) queryTodos(ctx context.Context, where string, args ...any) ([]To
 		var g TodoGate
 		if err := rows.Scan(&d.ID, &d.Handle, &d.ProjectID, &d.ProjectName, &d.TaskID, &d.TaskName, &d.ServerName, &d.Text, &d.Status,
 			&d.Supersedes, &d.CreatedAt, &d.ClosedAt, &d.ClosedBy, &d.QueuedAt, &d.AssignedTaskID, &d.AssignedTaskName, &d.AssignedAt,
-			&d.AssignedSession, &d.ReturnedFromTaskID, &d.ReturnedFromTaskName, &d.Kind, &g.Kind, &g.Repo, &g.Number, &g.Date, &g.Text, &g.OpenedAt, &g.OpenedBy); err != nil {
+			&d.AssignedSession, &d.ReturnedFromTaskID, &d.ReturnedFromTaskName, &d.Kind, &g.Kind, &g.Repo, &g.Number, &g.Date, &g.Text, &g.OpenedAt, &g.OpenedBy, &d.PlanID); err != nil {
 			return nil, err
 		}
 		if g.Kind != "" {
@@ -407,6 +415,7 @@ type TodoFilter struct {
 	OrAssigned bool
 	// With no Status: the open ones and those closed since then (RFC 3339).
 	ClosedSince string
+	PlanID      int64
 }
 
 func (s *Store) Todos(ctx context.Context, f TodoFilter) ([]Todo, error) {
@@ -442,6 +451,10 @@ func (s *Store) Todos(ctx context.Context, f TodoFilter) ([]Todo, error) {
 	if f.Query != "" {
 		where = append(where, "instr(lower(d.text), lower(?)) > 0")
 		args = append(args, f.Query)
+	}
+	if f.PlanID > 0 {
+		where = append(where, "d.plan_id = ?")
+		args = append(args, f.PlanID)
 	}
 	switch f.Kind {
 	case "":

@@ -1,6 +1,26 @@
 {{define "content"}}
 <div class="narrow">
-<h1>New task</h1>
+<h1>New</h1>
+<p class="seg" role="group" aria-label="What to make"><a href="/new"{{if eq .Kind "task"}} class="on" aria-current="true"{{end}}>Task</a><a href="/new?kind=project"{{if eq .Kind "project"}} class="on" aria-current="true"{{end}}>Project</a><a href="/new?kind=plan{{with .PlanProject}}&amp;project={{.}}{{end}}"{{if eq .Kind "plan"}} class="on" aria-current="true"{{end}}>Plan</a></p>
+{{if eq .Kind "project"}}
+<p class="note">A project groups tasks, and its master coordinates them. It starts empty.</p>
+<form method="post" action="/projects" hx-post="/projects" hx-push-url="true" hx-headers='{"X-Iwork-Nav":"1"}' class="stack">
+  <label>Name <input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._-]*" placeholder="new-project" autofocus></label>
+  <button>Create project</button>
+</form>
+{{else if eq .Kind "plan"}}
+<p class="note">A plan works out a feature before any task starts: what it is and why, its stories and acceptance criteria, and the steps that will build it. Its own agent, the lead, writes it with you in the project's workspace; the project's master is not involved.</p>
+{{with .Error}}<p class="error">{{.}}</p>{{end}}
+{{if not .Spawn}}<p class="note">Starting agents from the panel is off on this server: the plan is made, and you start its lead with <code>iwork plan lead</code> in a terminal.</p>{{end}}
+<form method="post" action="/plans" hx-post="/plans" hx-push-url="true" hx-headers='{"X-Iwork-Nav":"1"}' class="stack">
+  <label>Title <input name="title" required placeholder="Tenant self-service move-out" value="{{.PlanTitle}}" autofocus></label>
+  <label>Project <input name="project" required list="plan-projects" placeholder="pick one, or type a new name" value="{{.PlanProject}}" pattern="[A-Za-z0-9][A-Za-z0-9._-]*">
+    <span class="small">a name that is not a project yet makes one</span></label>
+  <datalist id="plan-projects">{{range .Projects}}<option value="{{.Name}}">{{end}}</datalist>
+  <label>First message to the lead (optional) <textarea name="message" rows="6" placeholder="What the feature is about, and where to start">{{.PlanMessage}}</textarea></label>
+  <button data-doing="Starting the lead…">{{if .Spawn}}Make the plan and start its lead{{else}}Make the plan{{end}}</button>
+</form>
+{{else}}
 {{if .Spawn}}<p class="note">Runs <code>iwork --detach</code> on {{with .Me}}{{.Name}}{{end}}, as a master would: worktrees are created on this machine, the agent starts in a background window, and your tmux client stays where it is.</p>
 {{else}}<p class="note">Starting tasks from the panel is off on this server (it runs without <code>--allow-spawn</code>). The form below still puts the task together: save the brief to a file and run <code>iwork --brief &lt;file&gt; &lt;branch&gt; -r &lt;repos&gt; -p &lt;project&gt;</code> in a terminal. The todos stay in the queue.</p>{{end}}
 {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
@@ -53,5 +73,6 @@
   <label>First prompt (optional) <textarea name="message" rows="6" placeholder="What the agent should do first">{{with .Req}}{{.Message}}{{end}}</textarea></label>
   <button data-doing="Starting…">Start task</button>
 </form>
+{{end}}
 </div>
 {{end}}

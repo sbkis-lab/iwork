@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -233,6 +234,9 @@ func (s *Store) ProjectContext(ctx context.Context, projectID, except string, lo
 	if !master {
 		b.WriteString("not running\n")
 	}
+	if err := s.writePlans(ctx, &b, p.ID, sessions); err != nil {
+		return "", err
+	}
 
 	tasks, err := s.Tasks(ctx, TaskFilter{ProjectID: p.ID, Status: "active"})
 	if err != nil {
@@ -372,6 +376,33 @@ func (s *Store) ProjectContext(ctx context.Context, projectID, except string, lo
 		}
 	}
 	return b.String(), nil
+}
+
+// writePlans lists the project's open plans. Each is its lead's to work on,
+// in a session of its own, so a master that took one up would be a second
+// author of it.
+func (s *Store) writePlans(ctx context.Context, b *strings.Builder, projectID string, live []Session) error {
+	plans, err := s.Plans(ctx, PlanFilter{ProjectID: projectID, Open: true})
+	if err != nil || len(plans) == 0 {
+		return err
+	}
+	panel := ""
+	if me, err := s.Server(ctx, s.Self); err == nil {
+		panel = strings.TrimRight(me.PanelURL, "/")
+	}
+	b.WriteString("\nPlans (each has its own lead; do not take one over. iwork plan show <id> reads one):\n")
+	for _, pl := range plans {
+		lead := "lead not running"
+		if slices.ContainsFunc(live, func(x Session) bool { return x.PlanID == pl.ID }) {
+			lead = "lead live"
+		}
+		fmt.Fprintf(b, "  %s  %s  (%s, %s)", pl.Ref(), pl.Title, pl.State, lead)
+		if panel != "" {
+			fmt.Fprintf(b, "  %s/plans/%d", panel, pl.ID)
+		}
+		b.WriteString("\n")
+	}
+	return nil
 }
 
 func unknownMark(x Session) string {

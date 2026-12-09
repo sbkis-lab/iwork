@@ -299,6 +299,7 @@ func (s *Server) routes() {
 	m.HandleFunc("/mcp", s.mcp)
 	s.agentRoutes(m)
 	s.repoRoutes(m)
+	s.planRoutes(m)
 	s.uiRoutes()
 }
 
@@ -345,6 +346,9 @@ func fail(w http.ResponseWriter, err error, what string) {
 func failText(err error, what string) (int, string) {
 	switch {
 	case errors.Is(err, ErrNotFound):
+		if msg, ok := strings.CutPrefix(err.Error(), ErrNotFound.Error()+": "); ok {
+			return http.StatusNotFound, msg
+		}
 		return http.StatusNotFound, what + " not found"
 	case errors.Is(err, ErrExists):
 		return http.StatusConflict, what + " already exists"
@@ -391,6 +395,18 @@ func (s *Server) scope(w http.ResponseWriter, r *http.Request) (Scope, *Project,
 	}
 	if id := strings.TrimSpace(r.Header.Get("X-Iwork-Session")); id != "" && s.store.SessionExists(ctx, id) {
 		sc.SessionID = id
+	}
+	if ref := r.FormValue("plan"); ref != "" {
+		p, err := s.store.ResolvePlan(ctx, ref)
+		if err != nil {
+			fail(w, err, "plan '"+ref+"'")
+			return sc, nil, nil, false
+		}
+		if p.ProjectID != sc.ProjectID {
+			writeText(w, http.StatusConflict, fmt.Sprintf("plan %s belongs to project '%s'", p.Ref(), p.ProjectName))
+			return sc, nil, nil, false
+		}
+		sc.PlanID = p.ID
 	}
 	return sc, proj, task, true
 }
@@ -1416,7 +1432,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
 	}
 	pid, _ := strconv.Atoi(r.FormValue("pid"))
 	n := NewSession{ID: r.FormValue("id"), Agent: r.FormValue("agent"), Role: r.FormValue("role"), TaskID: sc.TaskID,
-		ProjectID: sc.ProjectID, PID: pid, Pane: r.FormValue("pane"), Transcript: r.FormValue("transcript")}
+		ProjectID: sc.ProjectID, PID: pid, Pane: r.FormValue("pane"), Transcript: r.FormValue("transcript"), PlanID: sc.PlanID}
 	role, note, err := s.store.RegisterSession(r.Context(), n)
 	if err != nil {
 		fail(w, err, "session")
@@ -1532,11 +1548,21 @@ func (s *Server) resetTemplate(w http.ResponseWriter, r *http.Request) {
 // render fills a template for a task or project: what goes into a CLAUDE.md,
 // or what a session hook prints.
 func (s *Server) renderTemplate(w http.ResponseWriter, r *http.Request) {
-	_, proj, task, ok := s.requireScope(w, r)
+	sc, proj, task, ok := s.requireScope(w, r)
 	if !ok {
 		return
 	}
-	text, err := s.store.Render(r.Context(), r.PathValue("name"), task, proj)
+	var text string
+	var err error
+	if name := r.PathValue("name"); name == "plan-session" {
+		if sc.PlanID == 0 {
+			writeText(w, http.StatusBadRequest, "name the plan")
+			return
+		}
+		text, err = s.store.RenderPlanSession(r.Context(), sc.PlanID)
+	} else {
+		text, err = s.store.Render(r.Context(), name, task, proj)
+	}
 	if err != nil {
 		fail(w, err, "template")
 		return

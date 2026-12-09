@@ -33,7 +33,7 @@ var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 var pages = map[string]*template.Template{}
 
 func init() {
-	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs", "settings", "search_log", "agents", "agent_type", "task_template", "review_template", "consults", "reviews", "archived", "cleanup", "review", "code_reviews", "repos"} {
+	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs", "settings", "search_log", "agents", "agent_type", "task_template", "review_template", "consults", "reviews", "archived", "cleanup", "review", "code_reviews", "repos", "plan"} {
 		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/nav.html", "web/templates/assistant.html", "web/templates/"+page+".html"))
 	}
 }
@@ -552,6 +552,10 @@ func flash(w http.ResponseWriter, r *http.Request, msg string) {
 		trigger(w, map[string]any{"iwork:notice": map[string]any{"message": msg}})
 		return
 	}
+	setFlashCookie(w, msg)
+}
+
+func setFlashCookie(w http.ResponseWriter, msg string) {
 	http.SetCookie(w, &http.Cookie{Name: flashCookie, Value: url.QueryEscape(msg), Path: "/", MaxAge: 60, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 }
 
@@ -568,6 +572,24 @@ func refuse(w http.ResponseWriter, r *http.Request, status int, msg, fallback st
 	}
 	flash(w, r, msg)
 	back(w, r, fallback)
+}
+
+// land takes a form's post to another page, saying msg there. A form that
+// navigates follows the redirect itself, so its message rides in the cookie
+// the page it lands on reads; any other htmx post is told where to go.
+func land(w http.ResponseWriter, r *http.Request, to, msg string) {
+	switch {
+	case navigating(r):
+		setFlashCookie(w, msg)
+	case background(r):
+		flash(w, r, msg)
+		w.Header().Set("HX-Location", to)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	default:
+		flash(w, r, msg)
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 func back(w http.ResponseWriter, r *http.Request, fallback string) {
@@ -625,6 +647,7 @@ func (s *Server) uiRoutes() {
 	m.HandleFunc("GET /templates/{name}", s.uiTemplate)
 	m.HandleFunc("POST /templates/{name}", s.uiSaveTemplate)
 	m.HandleFunc("GET /new", s.uiNew)
+	s.planUIRoutes(m)
 	m.HandleFunc("POST /new", s.uiSpawn)
 	m.HandleFunc("GET /tools", s.uiTools)
 	m.HandleFunc("GET /tools/chips", s.uiToolChips)
@@ -1222,7 +1245,13 @@ func (s *Server) uiProject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	master, tasks, grid := s.projectSessions(w, r, sum, b)
+	plans, _ := s.store.Plans(ctx, PlanFilter{ProjectID: p.ID, Open: true})
+	leads := map[int64]bool{}
+	for _, x := range sum.Sessions {
+		leads[x.PlanID] = x.PlanID > 0
+	}
 	s.render(w, r, "project", pageData{
+		"Plans": plans, "PlanLeads": leads,
 		"Doing":  s.doingNow(p.ID),
 		"Master": master, "TaskRows": tasks, "Grid": grid, "HasMaster": hasMaster(master),
 		"TemplateOpts": templateOpts(templates, s.store.ProjectTemplate(ctx, p.ID), "the default ("+global+")"),
@@ -1566,7 +1595,7 @@ func (s *Server) row(w http.ResponseWriter, known map[string]bool, name string, 
 // storeMessage is a store error as the operator reads it, without the
 // sentinel's prefix.
 func storeMessage(err error) string {
-	for _, e := range []error{ErrConflict, ErrInvalid} {
+	for _, e := range []error{ErrConflict, ErrInvalid, ErrNotFound} {
 		if errors.Is(err, e) {
 			return strings.TrimPrefix(err.Error(), e.Error()+": ")
 		}
@@ -2012,7 +2041,7 @@ func (s *Server) uiSaveTemplate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) uiNew(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	data := pageData{"Selected": r.URL.Query().Get("project")}
+	data := pageData{"Selected": r.URL.Query().Get("project"), "Kind": r.URL.Query().Get("kind"), "PlanProject": r.URL.Query().Get("project")}
 	var chosen []string
 	if id, err := strconv.ParseInt(r.URL.Query().Get("action"), 10, 64); err == nil {
 		if a, err := s.store.Action(ctx, id); err == nil && a.Task != nil {
@@ -2068,8 +2097,13 @@ func todoBrief(todos []Todo) string {
 // newTaskPage fills in what the form offers to pick from, so nothing has to be
 // typed from memory.
 func (s *Server) newTaskPage(ctx context.Context, data pageData, chosen []string) pageData {
-	data["Title"] = "New task"
+	data["Title"] = "New"
 	data["Live"] = false
+	switch data["Kind"] {
+	case "project", "plan":
+	default:
+		data["Kind"] = "task"
+	}
 	req, _ := data["Req"].(SpawnRequest)
 	data["ModelOpts"], data["EffortOpts"] = s.modelOpts(req.Agent, req.Model, "the template's"), effortOpts(req.Effort, "the template's")
 	data["ModelsJSON"] = s.modelsJSON()
