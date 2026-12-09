@@ -17,6 +17,8 @@
   <label>Project <input name="project" required list="plan-projects" placeholder="pick one, or type a new name" value="{{.PlanProject}}" pattern="[A-Za-z0-9][A-Za-z0-9._-]*">
     <span class="small">a name that is not a project yet makes one</span></label>
   <datalist id="plan-projects">{{range .Projects}}<option value="{{.Name}}">{{end}}</datalist>
+  <label>Template <select name="template">{{range .PlanTemplateOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+    <span class="small muted">the lead's agent type and the companions it may consult (Agents, Plan templates)</span></label>
   <label>First message to the lead (optional) <textarea name="message" rows="6" placeholder="What the feature is about, and where to start">{{.PlanMessage}}</textarea></label>
   <button data-doing="Starting the lead…">{{if .Spawn}}Make the plan and start its lead{{else}}Make the plan{{end}}</button>
 </form>

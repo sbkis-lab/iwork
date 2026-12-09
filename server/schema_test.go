@@ -335,7 +335,7 @@ func TestUpgradeFromEverySchemaVersion(t *testing.T) {
 
 // seeded are the rows a migration adds to a table older than itself: new
 // built-in agent types. They are not data an older database held.
-var seeded = map[int][]string{22: {reviewMasterSlug, reviewFinderSlug}}
+var seeded = map[int][]string{22: {reviewMasterSlug, reviewFinderSlug}, 36: {planLeadSlug, planAnalyzerSlug}}
 
 func withoutSeeds(t *testing.T, s *Store, from int) {
 	t.Helper()
@@ -548,7 +548,7 @@ func TestWriteSchemaFixture(t *testing.T) {
 func writePlans(t *testing.T, s *Store, p Project) {
 	t.Helper()
 	ctx := context.Background()
-	pl, err := s.CreatePlan(ctx, Scope{ProjectID: p.ID}, "Paid plans")
+	pl, err := s.CreatePlan(ctx, Scope{ProjectID: p.ID}, "Paid plans", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -585,6 +585,36 @@ func writePlans(t *testing.T, s *Store, p Project) {
 		if _, err := s.AddLink(ctx, pl.ID, ref, l[0], l[1], "sess-lead"); err != nil {
 			t.Fatal(err)
 		}
+	}
+	writePlanTemplates(t, s, p)
+}
+
+// writePlanTemplates fills what schema v36 added: an edit of the built-in
+// plan template, one of the operator's, a plan made with it, and a consult
+// its lead asked.
+func writePlanTemplates(t *testing.T, s *Store, p Project) {
+	t.Helper()
+	ctx := context.Background()
+	def := builtinPlanTemplate()
+	def.ReadyNeeds = planAnalyzerSlug
+	if _, err := s.SavePlanTemplate(ctx, def, false, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SavePlanTemplate(ctx, PlanTemplate{Slug: "with-sparring", Name: "With sparring", Lead: planLeadSlug, LeadInstructions: "Keep it small.",
+		Companions: []PlanCompanion{{AgentType: planAnalyzerSlug}, {AgentType: "sparring-partner", Max: 3}}}, true, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	pl, err := s.CreatePlan(ctx, Scope{ProjectID: p.ID}, "Refunds", "with-sparring")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.startConsult(ctx, Consult{PlanID: pl.ID, ProjectID: p.ID, Template: "with-sparring", AgentType: planAnalyzerSlug, Question: "Does today hold?",
+		Agent: "claude", Model: "claude-opus-5-5", Effort: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.finishConsult(ctx, id, "Holds: the refund table exists.", 0.4, 90*time.Second, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -990,6 +1020,39 @@ func writeSearchLog(t *testing.T, s *Store) {
 
 // 0015 adds the briefs the server holds for tasks about to start: a v14
 // database opens with none, and keeps one until it is used.
+// 0036 seeds plan-lead and plan-analyzer; a type the operator already made
+// under one of those names stays theirs, as their edit of the built-in.
+func TestAV35OperatorsPlanLeadBecomesTheBuiltinsEdit(t *testing.T) {
+	body, err := os.ReadFile("testdata/db/v35.db")
+	if err != nil {
+		t.Skip("no v35 fixture")
+	}
+	path := filepath.Join(t.TempDir(), "iwork.db")
+	_ = os.WriteFile(path, body, 0o600)
+	raw := openRaw(t, path)
+	if _, err := raw.Exec(`INSERT INTO agent_types(slug, name, description, instructions, agent, model, effort, access, knowledge, answer_format, limits, builtin, created_at, updated_at)
+		VALUES('plan-lead', 'Our lead', 'Ours', 'Plan in our way.', 'codex', '', '', 'can-edit', '{}', 'free', '{}', 0, '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	s, err := OpenStore(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	at, err := s.AgentType(ctx, planLeadSlug)
+	if err != nil || !at.Builtin || at.Name != "Our lead" || at.Instructions != "Plan in our way." || at.Agent != "codex" {
+		t.Fatalf("%v %+v", err, at)
+	}
+	if err := s.DeleteAgentType(ctx, planLeadSlug); !errors.Is(err, ErrConflict) {
+		t.Fatalf("a built-in is not deleted: %v", err)
+	}
+	if at, err := s.ResetAgentType(ctx, planLeadSlug, "operator"); err != nil || at.Name != "Plan lead" {
+		t.Fatalf("reset gives the shipped one: %v %+v", err, at)
+	}
+}
+
 func TestAV14DatabaseGainsPendingBriefs(t *testing.T) {
 	body, err := os.ReadFile("testdata/db/v14.db")
 	if err != nil {

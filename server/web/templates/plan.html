@@ -24,6 +24,11 @@
   <ul class="rows">{{range $v.Ready}}<li>{{if .OK}}<span class="ok">✓</span>{{else}}<span class="err">✗</span>{{end}} {{.Check}}{{with .Missing}}<ul class="small muted">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}</li>{{end}}</ul>
 </section>
 
+<section class="panel" id="consults">
+  <div class="head"><h2>Consults <span class="count">{{len $v.Consults}}</span></h2><span class="muted small"><a href="/agents/plans/{{$v.Template.Slug}}">{{$v.Template.Name}}</a> · {{range $i, $c := $v.Companions}}{{if $i}}, {{end}}{{$c.Type.Name}} {{$c.Used}} of {{$c.Max}}{{else}}no companions{{end}}</span></div>
+  {{range $v.Consults}}{{template "consult" .}}{{else}}<p class="quiet-line">{{if $v.Companions}}The lead has not consulted a companion yet.{{else}}Its template names no companion to consult.{{end}}</p>{{end}}
+</section>
+
 {{$sections := false}}{{range $v.Sections}}{{if .Written}}{{$sections = true}}{{end}}{{end}}
 <section class="panel" id="sections">
   <div class="head"><h2>Sections</h2><span class="muted small">{{range $v.Sections}}{{if not .Written}}<span title="{{.About}}">{{.Kind}}</span> {{end}}{{end}}not written</span></div>

@@ -1,6 +1,6 @@
 {{define "content"}}
 <div class="page-head">
-  <div class="title-line"><h1>Agents</h1><span class="muted small">agent types and task templates, shared by every machine on the database · <a href="/agents/consults">Consult log</a></span></div>
+  <div class="title-line"><h1>Agents</h1><span class="muted small">agent types and templates for tasks, reviews and plans, shared by every machine on the database · <a href="/agents/consults">Consult log</a></span></div>
 </div>
 <section class="panel settings" id="defaults">
   <div class="head"><h2>Defaults</h2></div>
@@ -25,6 +25,17 @@
   <tbody>{{range .Reviews}}<tr><td><a href="/agents/reviews/{{.Slug}}">{{.Name}}</a> <code class="muted">{{.Slug}}</code>{{with .Description}}<div class="muted small">{{.}}</div>{{end}}</td><td>{{or .LeadName .Lead}}</td>
     <td>{{range $i, $m := .Members}}{{if $i}}, {{end}}{{$m.Label}}{{else}}<span class="muted">nobody</span>{{end}}</td>
     <td>{{if eq .Slug $.ActiveReview}}<span class="badge working">new reviews</span> {{end}}{{if .Builtin}}{{if .Edited}}<span class="badge working">edited</span>{{else}}<span class="muted">built in</span>{{end}}{{end}}</td></tr>{{end}}</tbody>
+  </table>
+</section>
+<section class="panel" id="plans">
+  <div class="head"><h2>Plan templates <span class="count">{{len .Plans}}</span></h2><a class="button mini" href="/agents/plans/new?from=default">New plan template</a></div>
+  <p class="muted small">How a plan is worked out: the agent type its lead runs as, and the companions it may consult. The New page offers them when you make a plan; a plan keeps the one it was made with.</p>
+  <table class="tasks">
+  <thead><tr><th>Template</th><th>Lead</th><th>Companions</th><th>Ready after</th><th></th></tr></thead>
+  <tbody>{{range .Plans}}<tr><td><a href="/agents/plans/{{.Slug}}">{{.Name}}</a> <code class="muted">{{.Slug}}</code>{{with .Description}}<div class="muted small">{{.}}</div>{{end}}</td><td>{{or .LeadName .Lead}}</td>
+    <td>{{range $i, $c := .Companions}}{{if $i}}, {{end}}{{or $c.Name $c.AgentType}}{{else}}<span class="muted">none</span>{{end}}</td>
+    <td>{{if .ReadyNeeds}}{{.ReadyNeedsName}}{{else}}<span class="muted">-</span>{{end}}</td>
+    <td>{{if .Builtin}}{{if .Edited}}<span class="badge working">edited</span>{{else}}<span class="muted">built in</span>{{end}}{{end}}</td></tr>{{end}}</tbody>
   </table>
 </section>
 <section class="panel" id="templates">

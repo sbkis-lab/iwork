@@ -94,9 +94,11 @@
     };
     // A file's diff once fetched, and a comment being written on a line, are
     // not in the page the server sends.
-    Idiomorph.defaults.callbacks.beforeNodeMorphed = function (el) {
+    Idiomorph.defaults.callbacks.beforeNodeMorphed = function (el, to) {
       if (!el.classList) return true;
       if (el.classList.contains("cr-hunks") && el.dataset.loaded) return false;
+      // Nor is a drawn diagram, which stays while its source does.
+      if (el.dataset.mermaid !== undefined && to && to.textContent === el.dataset.mermaid) return false;
       // Nor is what an open menu fetched.
       return !(el.matches(".pop-body[hx-get]") && el.parentNode.open);
     };
@@ -1974,6 +1976,80 @@
     var theirs = x && x.getResponseHeader && x.getResponseHeader("X-Iwork-Asset");
     if (theirs && theirs !== mine) location.reload();
   });
+})();
+
+// Diagrams: a markdown block fenced as mermaid is drawn in place, in the
+// panel's light or dark. A page that has one loads mermaid with it; one that
+// arrives by a swap or a refresh loads it here. A drawn block keeps its
+// source, so a refresh that brings the same source leaves the drawing be.
+(function () {
+  var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
+  var waiting = null;
+  var seq = 0;
+  // Keyed by source: a refresh morphs the block back to fresh markup.
+  var failed = new Set();
+  function load(then) {
+    if (window.mermaid) return then();
+    if (!waiting) {
+      waiting = [];
+      var s = document.createElement("script");
+      var asset = document.querySelector('meta[name="iwork-asset"]');
+      s.src = "/static/mermaid.tiny.js" + (asset ? "?v=" + asset.content : "");
+      s.onload = function () {
+        var q = waiting;
+        waiting = null;
+        q.forEach(function (f) { f(); });
+      };
+      // Left unset, a failed load would hold every later draw in the queue.
+      s.onerror = function () {
+        waiting = null;
+        s.remove();
+        console.warn("iwork: could not load " + s.src + "; diagrams stay as text");
+      };
+      document.head.appendChild(s);
+    }
+    waiting.push(then);
+  }
+  function draw() {
+    var codes = Array.prototype.filter.call(document.querySelectorAll("pre > code.language-mermaid"), function (code) {
+      return !failed.has(code.textContent);
+    });
+    if (!codes.length) return;
+    load(function () {
+      mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark && dark.matches ? "dark" : "default" });
+      codes.forEach(function (code) {
+        var pre = code.parentNode;
+        var src = code.textContent;
+        var id = "mermaid-" + ++seq;
+        mermaid.render(id, src).then(function (r) {
+          if (code.parentNode !== pre || !pre.isConnected) return;
+          pre.dataset.mermaid = src;
+          pre.classList.add("mermaid-drawn");
+          pre.innerHTML = r.svg;
+        }).catch(function (err) {
+          failed.add(src);
+          console.warn("iwork: a diagram could not be drawn", err);
+          var left = document.getElementById("d" + id);
+          if (left) left.remove();
+        });
+      });
+    });
+  }
+  // A change of theme draws every diagram again from its source.
+  if (dark) dark.addEventListener("change", function () {
+    document.querySelectorAll("pre[data-mermaid]").forEach(function (pre) {
+      var code = document.createElement("code");
+      code.className = "language-mermaid";
+      code.textContent = pre.dataset.mermaid;
+      pre.replaceChildren(code);
+      pre.classList.remove("mermaid-drawn");
+      delete pre.dataset.mermaid;
+    });
+    draw();
+  });
+  if (document.readyState === "complete") draw();
+  else document.addEventListener("DOMContentLoaded", draw);
+  document.addEventListener("htmx:afterSettle", draw);
 })();
 
 // A template's companions: add, remove and reorder rows in place; the

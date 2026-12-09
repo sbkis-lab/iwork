@@ -63,6 +63,10 @@ type TemplateData struct {
 	Plan       *Plan
 	Sections   []PlanSectionKind
 	AgentTypes []AgentType
+	// PlanTemplate is the template the plan is worked out with, and
+	// Companions those its lead may consult.
+	PlanTemplate *PlanTemplate
+	Companions   []Companion
 }
 
 func DefaultTemplate(name string) (string, error) {
@@ -155,7 +159,10 @@ func templateSamples(name string) []TemplateData {
 		return []TemplateData{forProject}
 	case "plan-session":
 		return []TemplateData{{Project: project, Server: server, Plan: &Plan{ID: 1, ProjectID: project.ID, ProjectName: project.Name, Title: "A sample plan", State: "drafting"},
-			Sections: PlanSections, AgentTypes: []AgentType{*role}}}
+			Sections: PlanSections, AgentTypes: []AgentType{*role}, Role: role,
+			PlanTemplate: &PlanTemplate{Slug: "sample", Name: "Sample", Lead: "sample-type", LeadInstructions: "Plan the sample.", ReadyNeeds: "sample-peer",
+				Companions: []PlanCompanion{{AgentType: "sample-peer", Name: "Sample peer", Max: 3}}},
+			Companions: []Companion{{Type: AgentType{Slug: "sample-peer", Name: "Sample peer", Description: "Checks the sample."}, Role: "consult", Max: 3}}}}
 	case "turn-classifier":
 		return []TemplateData{{Server: server, Operator: "Fix the export.", Message: "Done. Anything else?", Questions: []QuestionItem{{ID: 1, Text: "Which plan?"}}}, {Server: server}}
 	case "assistant":
@@ -235,8 +242,12 @@ func (s *Store) RenderPlanSession(ctx context.Context, planID int64) (string, er
 	if err != nil {
 		return "", err
 	}
-	data := TemplateData{Project: &project, Plan: &p, Sections: PlanSections}
-	data.AgentTypes, _ = s.AgentTypes(ctx)
+	t := s.planTemplate(ctx, p)
+	data := TemplateData{Project: &project, Plan: &p, Sections: PlanSections, PlanTemplate: &t, Companions: s.planCompanions(ctx, p, t)}
+	data.AgentTypes, _ = s.stepAgentTypes(ctx)
+	if lead, err := s.AgentType(ctx, t.Lead); err == nil {
+		data.Role = &lead
+	}
 	return s.execTemplate(ctx, "plan-session", body, data)
 }
 

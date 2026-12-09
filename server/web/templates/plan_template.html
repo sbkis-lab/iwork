@@ -1,0 +1,43 @@
+{{define "content"}}
+{{$t := .T}}
+<p class="crumbs"><a href="/agents#plans">Agents</a></p>
+<h1>{{if .New}}New plan template{{else}}{{$t.Name}} {{if $t.Builtin}}{{if $t.Edited}}<span class="badge working">edited</span>{{else}}<span class="badge">built in</span>{{end}}{{end}}{{end}}</h1>
+{{with .Error}}<p class="error">{{.}}</p>{{end}}
+<p class="muted small">A plan template is how a plan is worked out: the agent type its lead runs as, and the companions the lead may consult. Each consult starts a companion afresh with the plan and the question; it reads, and changes nothing. A plan keeps the template it was made with, so an edit here reaches the plans that use it.</p>
+<form method="post" action="/agents/plans/{{if .New}}new{{else}}{{$t.Slug}}{{end}}" hx-post="/agents/plans/{{if .New}}new{{else}}{{$t.Slug}}{{end}}" hx-push-url="true" hx-headers='{"X-Iwork-Nav":"1"}' class="stack wide">
+  {{if .New}}<label>Slug <input name="slug" required pattern="[a-z0-9][a-z0-9-]{0,39}" placeholder="with-db-architect" value="{{$t.Slug}}" autocomplete="off" spellcheck="false"></label>{{end}}
+  <label>Name <input name="name" required maxlength="80" value="{{$t.Name}}"></label>
+  <label>Description <textarea name="description" rows="2" maxlength="600">{{$t.Description}}</textarea></label>
+  <fieldset class="choices">
+    <legend>Lead</legend>
+    <label>Agent type <span class="small">its model and effort; a lead always runs claude</span> <select name="lead">{{range .LeadOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <label>Extra instructions <span class="small">added to what every lead is told, for plans made with this template</span>
+      <textarea name="lead_instructions" rows="6" spellcheck="false" class="mono">{{$t.LeadInstructions}}</textarea></label>
+  </fieldset>
+  <fieldset class="choices">
+    <legend>Companions</legend>
+    <p class="small muted">The lead may consult each, up to its number of consults per plan. Leave the number empty for the agent type's own limit.</p>
+    <table class="tasks members" id="members">
+    <thead><tr><th>Agent type</th><th>Consults per plan</th><th></th></tr></thead>
+    <tbody>{{range .Members}}{{template "pmemberrow" .}}{{end}}</tbody>
+    </table>
+    <p class="quiet-line" id="members-none"{{if .Members}} hidden{{end}}>No companions: the lead works alone.</p>
+    <template id="member-new">{{template "pmemberrow" .NewRow}}</template>
+    <div><button type="button" class="mini" id="member-add">+ Add companion</button></div>
+    <label>Ready only after an answer from <select name="ready_needs">{{range .ReadyOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+      <span class="small muted">the plan's ready check waits until this companion has answered a consult about it</span></label>
+  </fieldset>
+  <div><button>Save</button></div>
+</form>
+{{if not .New}}<div class="row-acts">
+<a class="button mini quiet" href="/agents/plans/new?from={{$t.Slug}}">Copy into a new template</a>
+{{if and $t.Builtin $t.Edited}}<form method="post" action="/agents/plans/{{$t.Slug}}/reset" hx-post="/agents/plans/{{$t.Slug}}/reset" hx-swap="none" class="inline"><button class="quiet">Back to iwork's default</button></form>{{end}}
+{{if not $t.Builtin}}<form method="post" action="/agents/plans/{{$t.Slug}}/delete" hx-post="/agents/plans/{{$t.Slug}}/delete" hx-swap="none" class="inline"><button class="quiet">Delete</button></form>{{end}}
+</div>{{end}}
+{{end}}
+
+{{define "pmemberrow"}}<tr class="member">
+  <td><input type="hidden" name="member_pos" value="{{.Position}}"><select name="member_type" aria-label="Agent type">{{range .Types}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></td>
+  <td><input name="member_max" type="number" min="1" max="1000" value="{{if .Max}}{{.Max}}{{end}}" placeholder="the type's" aria-label="Consults per plan"></td>
+  <td class="member-acts"><button type="button" class="mini quiet" data-move="-1" title="Move up" aria-label="Move up">↑</button><button type="button" class="mini quiet" data-move="1" title="Move down" aria-label="Move down">↓</button><button type="button" class="mini quiet" data-remove title="Remove" aria-label="Remove">×</button></td>
+</tr>{{end}}

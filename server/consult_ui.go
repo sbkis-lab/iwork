@@ -52,7 +52,11 @@ func (s *Server) uiConsults(w http.ResponseWriter, r *http.Request) {
 		if c.State == "failed" {
 			st.Failed++
 		}
-		tasks[c.AgentType][c.TaskID] = true
+		asker := c.TaskID
+		if c.PlanID > 0 {
+			asker = c.PlanRef()
+		}
+		tasks[c.AgentType][asker] = true
 		st.AvgSeconds += float64(c.DurationMS) / 1000
 		st.CostUSD += c.CostUSD
 		total += c.CostUSD

@@ -6981,9 +6981,11 @@ start_master() {
 }
 
 # The master type's model and effort, unless --model or --effort said
-# otherwise. Fields: type, slug, agent, model, effort.
+# otherwise; a plan's lead uses it for its template's lead type. Fields: type,
+# slug, agent, model, effort.
 apply_master_type() {
   local line="$1"
+  local who="${2:-a master}"
   local agent="" model="" effort=""
 
   [[ -n "$line" ]] || return 0
@@ -6991,7 +6993,7 @@ apply_master_type() {
   model="$(field "$line" 4)"
   effort="$(field "$line" 5)"
   if [[ "$agent" == "codex" ]]; then
-    warn "the master type says codex, but a master runs claude (its role arrives through the Claude SessionStart hook); using claude, without the type's model"
+    warn "the agent type of $who says codex, but $who runs claude (its role arrives through the Claude SessionStart hook); using claude, without the type's model"
     model=""
   fi
   [[ -z "$model" || -n "$AGENT_MODEL" ]] || AGENT_MODEL="$model"
@@ -10431,7 +10433,9 @@ its stories with acceptance criteria, and the steps that will build it. A
 plan's lead, a session of its own in the project's workspace, writes it with
 the operator; the project's master is not involved.
 
-  iwork plan new "<title>" [-p <project>]      a plan in the project
+  iwork plan new "<title>" [-p <project>] [--template <slug>]
+                                               a plan in the project, worked out with a
+                                               plan template (the panel's Agents page)
   iwork plan list [-a] [-p <project>]          the project's open plans (-a: all)
   iwork plan show [<plan>] [--json]            everything in it, and what it still lacks
   iwork plan lead [<plan>] [-m "<message>"]    start its lead, or go to the one running
@@ -10510,6 +10514,7 @@ cmd_plan() {
 plan_new() {
   local proj=""
   local title=""
+  local template=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -10518,14 +10523,20 @@ plan_new() {
         proj="$2"
         shift 2
         ;;
+      --template)
+        [[ $# -ge 2 ]] || die "--template needs a plan template's slug"
+        template="$2"
+        shift 2
+        ;;
       -*) die "unknown option '$1'" ;;
       *) title="${title:+$title }$1"; shift ;;
     esac
   done
-  [[ -n "$title" ]] || die "usage: iwork plan new \"<title>\" [-p <project>]"
+  [[ -n "$title" ]] || die "usage: iwork plan new \"<title>\" [-p <project>] [--template <slug>]"
+  [[ -z "$template" ]] || server_supports plan-templates || die_server_predates "plan new --template"
   resolve_project_context "$proj"
   scope_args
-  server_post /api/plans ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "title=$(oneline "$title")" || die_server "could not make the plan"
+  server_post /api/plans ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "title=$(oneline "$title")" ${template:+"template=$template"} || die_server "could not make the plan"
   echo "Made plan $SERVER_BODY in project '$RESOLVED_PROJECT'. 'iwork plan lead $SERVER_BODY' starts its lead."
 }
 
@@ -10755,6 +10766,7 @@ plan_lead() {
     focus_live_lead "$live"
     return 0
   fi
+  apply_master_type "$(printf '%s\n' "$info" | grep '^type' || true)" "a plan's lead"
 
   project_lookup "$(field "$info" 4)" || die "no such project: $(field "$info" 5)"
   ensure_project_workspace "$PROJECT_NAME" "$PROJECT_ID"
@@ -10817,7 +10829,9 @@ usage: iwork consult <companion> "<question>" [--diff] [--doc <path>]...
   prints its answer. It reads the task's worktrees and changes nothing; it
   remembers your earlier consults with it in this task. --diff attaches the
   task's change against main so far, uncommitted work included; --doc attaches
-  an iwork document by path. It can take a few minutes; if you stop waiting,
+  an iwork document by path. In a plan's lead it asks one of the plan's
+  companions (its plan template names them), which reads the plan, its
+  sections and the repositories its steps name. It can take a few minutes; if you stop waiting,
   'iwork consult show <cN>' prints the answer once it is there. The answer is
   advice.
 EOF
@@ -10859,8 +10873,13 @@ cmd_consult() {
   [[ -n "$agent" && -n "$question" ]] || die "usage: iwork consult <companion> \"<question>\" [--diff] [--doc <path>]"
 
   resolve_scope ""
-  [[ -n "$RESOLVED_TASK_ID" ]] || die "iwork consult is for a task's agent: run it in the task's folder"
   scope_args
+  if [[ -z "$RESOLVED_TASK_ID" && "${IWORK_PLAN_OF:-}" =~ ^[pP]?[0-9]+$ ]]; then
+    server_supports plan-templates || die_server_predates "consult from a plan's lead"
+    SCOPE_ARGS+=("plan=$IWORK_PLAN_OF")
+  elif [[ -z "$RESOLVED_TASK_ID" ]]; then
+    die "iwork consult is for a task's agent or a plan's lead: run it in the task's folder, or in the lead"
+  fi
   server_supports consult || die_server_predates "consult"
   SERVER_TIMEOUT=60 server_post /api/consult ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} "agent=$agent" "question=$question" \
     ${diff:+"diff=1"} ${docs[@]+"${docs[@]}"} || die_server "the consult did not start"

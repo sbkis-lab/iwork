@@ -6701,6 +6701,24 @@ test_consult_asks_only_a_companion() {
     "$(iw_in "$d" consult sparring-partner "Which helper?" 2>&1)"
 }
 
+test_consult_from_a_plans_lead_names_the_plan() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local ws="$SB_PROJECTS/myproj" out
+  assert_contains "an unknown plan template is refused" "no plan template 'nope'" "$(iw_in "$ws" plan new "Paid plans" --template nope 2>&1)"
+  iw_in "$ws" plan new "Paid plans" --template default >/dev/null 2>&1
+  out="$(iw_in "$ws" plan show p1 2>&1)"
+  assert_contains "show names the plan's template" "Template: iwork default (default)" "$out"
+  assert_contains "and the companions its lead may consult" "plan-analyzer  Plan analyzer; 0 of 10 used" "$out"
+
+  assert_contains "outside a task or a lead there is nobody to ask for" "a task's agent or a plan's lead" \
+    "$(iw_in "$ws" consult plan-analyzer "Does today hold?" 2>&1)"
+  out="$(WANT_PLAN_OF=p1 iw_in "$ws" consult sparring-partner "Does today hold?" 2>&1)"
+  assert_contains "a lead's consult reaches the server as the plan's" "not a companion of this plan; it can consult plan-analyzer" "$out"
+  out="$(WANT_PLAN_OF=p1 iw_in "$ws" consult plan-analyzer "Does today hold?" --diff 2>&1)"
+  assert_contains "a plan has no diff to attach" "a plan has none" "$out"
+}
+
 test_ask_and_waiting_say_what_a_turn_ended_on() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1

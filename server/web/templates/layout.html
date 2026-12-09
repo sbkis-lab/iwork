@@ -230,6 +230,18 @@
 
 {{define "infoinner"}}{{if or .Line .Subagents}}<div class="tm"><span class="muted" title="{{.Product}}{{with .Version}} {{.}}{{end}}{{with .Permission}}, {{.}} mode{{end}}">{{.Line}}</span>{{with .Running}}<span class="sub-run">{{.}} subagent{{if ne . 1}}s{{end}} running</span>{{end}}</div>{{template "subagents" .Subagents}}{{end}}{{end}}
 
+{{define "consult"}}<details class="consult" id="{{.Ref}}">
+  <summary><span class="muted">{{.Ref}}</span> <b>{{.TypeName}}</b>{{if eq .Role "sign-off"}} <span class="badge">sign-off</span>{{end}} for {{if .PlanID}}<a href="/plans/{{.PlanID}}">plan {{.PlanRef}}</a>{{with .PlanTitle}} {{.}}{{end}}{{else if .TaskName}}<a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{else}}<span class="muted">a removed task</span>{{end}}
+    · {{if eq .State "failed"}}<span class="err">failed</span>{{else if eq .State "running"}}<span class="badge working">running</span>{{else}}{{.Duration}}{{end}}
+    · <span class="muted">{{ago .StartedAt}}</span>
+    <div class="consult-q">{{.Question}}</div></summary>
+  <div class="consult-body">
+    <p class="muted small">{{.Agent}}{{with .Model}} {{.}}{{end}}{{with .Effort}}, {{.}}{{end}}{{if .Attach.Diff}} · with the task's diff{{end}}{{range .Attach.Docs}} · {{.}}{{end}}{{if .CostUSD}} · ${{printf "%.2f" .CostUSD}}{{end}}</p>
+    {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+    {{if .Answer}}<div class="md">{{md .Answer}}</div>{{end}}
+  </div>
+</details>{{end}}
+
 {{define "subagents"}}{{if .}}<div class="sas">{{range .}}<div class="sa {{.State}}" title="{{.Tip}}"><span class="d">{{.Description}}</span><span class="m">{{.Label}}</span><span class="e">{{.StateLabel}}</span></div>{{end}}</div>{{end}}{{end}}
 
 {{define "tilepoll"}}<div class="tb">{{template "tilebody" .Items}}</div><div id="info-{{.ID}}" hx-swap-oob="innerHTML">{{template "infoinner" .Info}}</div>{{end}}

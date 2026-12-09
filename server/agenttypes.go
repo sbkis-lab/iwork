@@ -22,6 +22,8 @@ const (
 	masterTypeSlug      = "project-master"
 	reviewMasterSlug    = "review-master"
 	reviewFinderSlug    = "review-finder"
+	planLeadSlug        = "plan-lead"
+	planAnalyzerSlug    = "plan-analyzer"
 
 	// Settings keys of the scope defaults; the Agents page edits them, not the
 	// Settings form, since their values are rows of these tables.
@@ -113,6 +115,11 @@ var builtinAgentTypes = []AgentType{
 		Instructions: instructionsReviewMaster, Agent: "claude", Model: "claude-opus-5-5", Effort: "high", Access: "read-only", AnswerFormat: "free"},
 	{Slug: reviewFinderSlug, Name: "Review bug finder", Description: "Reads the same pull requests beside the review master and looks for bugs, regressions, promises the code does not keep and mismatches between repositories.",
 		Instructions: instructionsReviewFinder, Agent: "claude", Model: "claude-sonnet-5-5", Effort: "high", Access: "read-only", AnswerFormat: "free"},
+	{Slug: planLeadSlug, Name: "Plan lead", Description: "Works out a feature with the operator and writes it into a plan: stories, criteria, steps and decisions. Does not write code or start tasks.",
+		Agent: "claude", Access: "can-edit", AnswerFormat: "free"},
+	{Slug: planAnalyzerSlug, Name: "Plan analyzer", Description: "Checks a plan before it is approved: its claims about today against the code, whether the approach is feasible, and gaps, contradictions and missing steps. Answers holds, does not hold or unclear, with evidence.",
+		Instructions: instructionsPlanAnalyzer, Agent: "claude", Model: "claude-opus-5-5", Effort: "high", Access: "read-only", AnswerFormat: "free",
+		Limits: Limits{MaxConsults: 20, TimeoutSeconds: 900}},
 }
 
 var builtinTemplates = []TaskTemplate{
@@ -160,6 +167,17 @@ const instructionsReviewFinder = `You look for what is wrong in a change: bugs, 
 - Follow failure: a retry, a duplicate event, a missing row, two requests at once, a job that runs again.
 - A changed or deleted test assertion is behaviour that changed. Check that it was meant to.
 - Report only what you traced to the line that causes it. Style and naming are not findings.`
+
+const instructionsPlanAnalyzer = `You check a plan before the operator approves it. Its lead asks you, and the plan comes with the question.
+
+Check these, and nothing else:
+- Claims about today. Every statement of how things work now (a story's today, the Today section, "the API already returns X" in a brief): find the code that shows it holds, or that it does not.
+- Feasibility. Whether the approach can work with the code, data and contracts as they are: a table that cannot take the change, an endpoint other clients depend on, data a migration would not survive.
+- Gaps. Contradictions between sections, stories and steps; a story no step covers; a missing step; a step that depends on something it does not name, or comes before what it needs; a criterion nobody could check.
+
+Answer one line per claim or concern, the most serious first: holds, does not hold, or unclear; the evidence (file:line, or the part of the plan it contradicts); and for what does not hold, what the plan should say instead. End with the one thing to fix before approval.
+
+You read; you never edit. When a repository you need is not in front of you, say which: the lead can bring it with iwork look <repo>.`
 
 func builtinType(slug string) (AgentType, bool) {
 	for _, t := range builtinAgentTypes {
@@ -377,6 +395,9 @@ func (s *Store) DeleteAgentType(ctx context.Context, slug string) error {
 	}
 	if used := s.reviewTemplateUsing(ctx, slug); used != "" {
 		return conflictf("'%s' is in the review template '%s'", t.Name, used)
+	}
+	if used := s.planTemplateUsing(ctx, slug); used != "" {
+		return conflictf("'%s' is in the plan template '%s'", t.Name, used)
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_types WHERE slug = ?`, slug); err != nil {

@@ -143,6 +143,32 @@ from the sidebar).
   Accounting validator to sign off). Builtins can be edited, and reset to how
   they shipped; they cannot be deleted. A type a template uses, the master
   type and a default template cannot be deleted either.
+- **Plan templates** (`plan_templates`, migration 0036; body is JSON): the
+  agent type a plan's lead runs as, extra instructions for the lead, the
+  companions the lead may consult, each with its consults per plan (empty:
+  the type's own limit), and optionally the companion whose answered consult
+  the plan's ready check waits on: its done consult must have started no
+  earlier than the plan's last change (its rows or a section). The built-in
+  `default` lives in the server (a row for it is the operator's edit): the
+  Plan lead, with the Plan analyzer to consult up to 10 times, and the ready
+  check waiting on the analyzer. A plan records its
+  template's slug (`plans.template`; empty, for a plan from before, is the
+  default), so an edit reaches its plans; a template an open plan uses cannot
+  be deleted. Builtin types for it: Plan lead (claude, can-edit) and Plan
+  analyzer (claude-opus-5-5, high, read-only, 15-minute consults), which checks
+  a plan's claims about today against the code, the approach's feasibility,
+  and gaps, and answers holds, does not hold or unclear per point with
+  evidence; its instructions are its type's, edited like any other. A type
+  the operator already had under either slug becomes their edit of the
+  built-in. A step's agent type cannot be a role iwork starts itself (master,
+  review, plan lead or analyzer) nor a type a plan template leads or consults.
+- **Plan consults.** A plan's lead asks with `iwork consult` as a task's agent
+  does. The consult names the plan (`consults.plan_id`, task_id empty), runs in
+  the project's workspace on the server's machine, and is counted against the
+  plan's cap; only the session that leads the plan may ask (403 for another).
+  The companion gets the plan as `iwork plan show` prints it, its written
+  sections, and read access to the `iwork look` copies of the repos the
+  plan's steps name, brought to their newest main first, and no others.
 - **Defaults per scope**, which replace per-run model settings: the type
   masters start as (`master_agent_type` in `settings`), the template of a task
   in a project (`template_in_project`) and of one outside any project
@@ -695,11 +721,18 @@ session as waiting.
   showed, when a `notice` change arrives and when it reconnects; its tabs take
   turns, so each is shown once. Which kinds are shown is in Settings. They need
   the panel open in a tab: there is no push service.
-- **Agents** (`/agents`). The agent types and task templates (above): lists,
-  an edit page for each (a type's every field, its instructions in a text
-  area; a template's executor and companions, added, removed and reordered by
-  number), new ones, reset for builtins, delete for the operator's own, and
+- **Agents** (`/agents`). The agent types, and the task, review and plan
+  templates (above): lists, an edit page for each (a type's every field, its
+  instructions in a text area; a template's lead or executor and companions,
+  added, removed and reordered by number; `/agents/plans/{slug}` for a plan
+  template), new ones, reset for builtins, delete for the operator's own, and
   the defaults per scope. A request from an agent's session is refused.
+- **Diagrams.** A markdown block fenced as `mermaid` is drawn in the panel's
+  light or dark theme by Mermaid (`@mermaid-js/tiny`, vendored as
+  `web/static/mermaid.tiny.js` with its version and checksum in its header,
+  served by iworkd like htmx; nothing is loaded from outside). Only a page that
+  has such a block loads it in its head; a diagram that arrives by a swap or a
+  refresh has `app.js` load it then.
 - **Search log** (`/search/log`, linked from Search and Tools). Every search the
   server answers is logged: `iwork search` (source `cli`, or `assistant` when
   the assistant on Now ran it), the Search page (`panel`) and the Cmd-K
@@ -1048,12 +1081,13 @@ project's plans (a lead's decisions and questions, and the lead itself).
 | `GET`, `PUT`, `DELETE /api/templates/{name}`, `GET /api/render/{name}` | templates; one rendered for a task or project |
 | `GET`, `PUT`, `DELETE /api/repo-groups/{name}` | `@groups`, shared by every machine |
 | `GET /api/events` | Server-Sent Events, one per row of `changes` |
-| `GET`, `POST /api/plans` | a project's plans (`project=`; open ones unless `all=1`): `ref state project title lead`; create one (`project title`, 201 with its ref, `p<N>`). Advertised as `plans` |
-| `GET`, `POST /api/plans/{ref}` | the plan with its sections, stories, criteria, steps, links, decisions, open questions, lead and ready check (text as `iwork plan show` prints it, or JSON); set `title` or `state` (`drafting`, `dropped`) |
+| `GET`, `POST /api/plans` | a project's plans (`project=`; open ones unless `all=1`): `ref state project title lead`; create one (`project title`, and `template`, a plan template's slug, else the default; 201 with its ref, `p<N>`). Advertised as `plans`; `template`, plan consults and the lead's type as `plan-templates` |
+| `GET`, `POST /api/plans/{ref}` | the plan with its sections, stories, criteria, steps, links, decisions, open questions, lead, template, companions, consults and ready check (text as `iwork plan show` prints it, or JSON, which leaves out the companions and consults); set `title` or `state` (`drafting`, `dropped`) |
 | `POST /api/plans/{ref}/{stories\|criteria\|steps}`, `POST`, `DELETE …/{n}` | add (201, its number), edit or remove one; only the fields sent change. Stories take `actor title change today planned`, criteria `story text` (no story: the feature's definition of done), steps `title brief dod repos size agent_type model`; all take `position` |
 | `POST /api/plans/{ref}/{links\|unlink}` `from relation to` | `step:N depends_on step:N\|todo:<id>\|task:<ref>\|plan:<ref>`, `step:N covers story:N`, `step:N builds_on section:<kind>\|doc:<path>`; a dependency cycle is a 409 |
 | `GET`, `PUT /api/plans/{ref}/sections/{kind}` | a section, stored as the project document `plans/<N>/<kind>.md`; `PUT` takes the raw body |
-| `GET /api/plans/{ref}/lead` | `plan ref id project_id project state title`, and the live lead (`live session machine pane self`) |
+| `GET /api/plans/{ref}/lead` | `plan ref id project_id project state title`, the agent type its template's lead runs as (`type slug agent model effort`), and the live lead (`live session machine pane self`) |
+| `POST /api/consult` `agent question [doc...] [diff=1]` | ask a companion (202 with its ref, `c<N>`); `task=` asks as that task's agent, `plan=` as the plan's lead (no `diff`). `GET /api/consults/{ref}` is its answer: 202 while it runs, 502 when it failed |
 | `POST /mcp` | iwork's MCP server for the assistant (see The assistant on Now); `GET` and `DELETE` are 405 |
 | `POST /api/briefs` (body: the markdown) | hold a brief for a task about to start; the reply is its id, 201. The panel and proposals do this themselves; it is how a client without the database starts a task by reference |
 | `GET /api/briefs/{id}` | the held brief as text; 404 for an unknown id, 409 once it was stored as a task's. Advertised as `briefs` in `X-Iwork-Features` |

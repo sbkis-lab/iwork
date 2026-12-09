@@ -910,9 +910,29 @@ prints it all, with a "Ready to execute?" check: every story has criteria, no
 open question or todo blocks a step, and every step has a brief, a definition of done
 and its dependencies.
 
+A plan is made from a **plan template** (`--template <slug>`; the panel's
+Agents page lists, edits and makes them): the agent type the lead runs as,
+extra instructions for it, and the companions it may consult, each with a cap
+of consults per plan. The default is a lead plus a **plan analyzer**, a
+read-only companion on Opus that checks the plan's claims about today against
+the code, whether the approach is feasible, and gaps, contradictions and
+missing steps, answering holds, does not hold or unclear for each, with
+file:line evidence. Its instructions are its agent type's, so you edit them
+like any other. The lead asks it with `iwork consult plan-analyzer "<what to
+check>"`, as a task's agent asks its companions; each consult starts the
+companion afresh with the plan, its sections and the code its steps name, and
+is shown on the plan's page and the Consult log. A template can make the ready
+check wait until a named companion has reviewed the plan as it is now; the
+default waits on the analyzer, so a change after its answer needs another
+consult.
+
+Diagrams in a plan's sections or any document, in a block fenced as
+`mermaid`, are drawn on the page by a copy of Mermaid that iworkd serves
+itself; a page without one does not load it.
+
 In the panel, New offers a task, a project or a plan; a plan takes a title, a
-project (an existing one, or a new name) and a first message to the lead, and
-lands on the plan's page. A project page lists its open plans, and the
+project (an existing one, or a new name), a template and a first message to the
+lead, and lands on the plan's page. A project page lists its open plans, and the
 master's context names them. One lead per plan: `iwork plan lead` again
 focuses the one running. Turning an approved plan into tasks comes later.
 

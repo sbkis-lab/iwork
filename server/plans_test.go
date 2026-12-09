@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -21,11 +22,11 @@ func TestAPlanIsReadyOnlyWhenItsStoriesStepsAndQuestionsAre(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
 	proj, _ := s.CreateProject(ctx, "billing", "")
-	p, err := s.CreatePlan(ctx, Scope{ProjectID: proj.ID}, "Paid plans")
+	p, err := s.CreatePlan(ctx, Scope{ProjectID: proj.ID}, "Paid plans", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreatePlan(ctx, Scope{}, "no project"); !errors.Is(err, ErrInvalid) {
+	if _, err := s.CreatePlan(ctx, Scope{}, "no project", ""); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("a plan belongs to a project: %v", err)
 	}
 	ready := func() PlanView {
@@ -36,7 +37,7 @@ func TestAPlanIsReadyOnlyWhenItsStoriesStepsAndQuestionsAre(t *testing.T) {
 		}
 		return v
 	}
-	if v := ready(); v.IsReady() || len(v.Ready) != 3 {
+	if v := ready(); v.IsReady() || len(v.Ready) != 4 {
 		t.Fatalf("an empty plan is not ready: %+v", v.Ready)
 	}
 
@@ -116,8 +117,23 @@ func TestAPlanIsReadyOnlyWhenItsStoriesStepsAndQuestionsAre(t *testing.T) {
 	if _, err := s.SetTodoStatus(ctx, lead, q.Handle, "done", 0); err != nil {
 		t.Fatal(err)
 	}
+	if v := ready(); v.IsReady() || !strings.Contains(v.Text(), "no answer from Plan analyzer since the plan last changed") {
+		t.Fatalf("the default template waits for the analyzer: %+v", v.Ready)
+	}
+	analyzed(t, s, p)
 	if v := ready(); !v.IsReady() {
-		t.Fatalf("with the question answered and the DoD written it is ready: %+v", v.Ready)
+		t.Fatalf("with the question answered, the DoD written and the analyzer heard it is ready: %+v", v.Ready)
+	}
+	clockAt(s, time.Now().Add(time.Hour))
+	if err := s.EditStep(ctx, p.ID, two.ID, StepEdit{Brief: ptr("Render the page.")}); err != nil {
+		t.Fatal(err)
+	}
+	if v := ready(); v.IsReady() || v.Ready[3].OK {
+		t.Fatalf("a change after the analyzer's answer needs another: %+v", v.Ready)
+	}
+	analyzed(t, s, p)
+	if v := ready(); !v.IsReady() {
+		t.Fatalf("the analyzer has read the plan as it is now: %+v", v.Ready)
 	}
 
 	if err := s.RemoveStep(ctx, p.ID, one.ID); err != nil {
@@ -141,11 +157,25 @@ func TestAPlanIsReadyOnlyWhenItsStoriesStepsAndQuestionsAre(t *testing.T) {
 	}
 }
 
+// analyzed records a done consult of the plan analyzer, as if the lead had
+// asked it now.
+func analyzed(t *testing.T, s *Store, p Plan) {
+	t.Helper()
+	ctx := context.Background()
+	id, err := s.startConsult(ctx, Consult{PlanID: p.ID, ProjectID: p.ProjectID, AgentType: planAnalyzerSlug, Question: "Holds?", Agent: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.finishConsult(ctx, id, "Holds.", 0, time.Second, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestItemsKeepTheirPlaceWhenOneMoves(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
 	proj, _ := s.CreateProject(ctx, "billing", "")
-	p, _ := s.CreatePlan(ctx, Scope{ProjectID: proj.ID}, "Order")
+	p, _ := s.CreatePlan(ctx, Scope{ProjectID: proj.ID}, "Order", "")
 	var ids []int64
 	for _, n := range []string{"a", "b", "c"} {
 		st, err := s.AddStep(ctx, p.ID, StepEdit{Title: ptr(n)})
@@ -174,7 +204,7 @@ func TestAPlanLeadIsAProjectSessionAndNeverTheMaster(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
 	proj, _ := s.CreateProject(ctx, "billing", "")
-	p, _ := s.CreatePlan(ctx, Scope{ProjectID: proj.ID}, "Paid plans")
+	p, _ := s.CreatePlan(ctx, Scope{ProjectID: proj.ID}, "Paid plans", "")
 	role, _, err := s.RegisterSession(ctx, NewSession{ID: "lead", Agent: "claude", Role: "master", ProjectID: proj.ID, PID: os.Getpid(), PlanID: p.ID})
 	if err != nil || role != "project" {
 		t.Fatalf("a lead registers as a project session even when asked to master: %q %v", role, err)
@@ -248,6 +278,7 @@ func TestPlansOverTheAPIAndThePanel(t *testing.T) {
 		t.Fatalf("cat section: %d %q", code, body)
 	}
 
+	analyzed(t, s, Plan{ID: 1, ProjectID: proj.ID})
 	_, text := c.do("GET", "/api/plans/p1", nil, nil)
 	for _, want := range []string{"Plan p1: Paid plans", "story 1  Operator: sees prices  (changed)", "medium; repos rent-api", "Covers: story 1: sees prices", "prices in cents", "data-model", "Ready to execute: yes"} {
 		if !strings.Contains(text, want) {
@@ -334,7 +365,7 @@ func TestADependencyCycleThroughATodoIsRefusedAndAnyOpenTodoBlocks(t *testing.T)
 	ctx := context.Background()
 	s := newStore(t)
 	proj, _ := s.CreateProject(ctx, "billing", "")
-	p, _ := s.CreatePlan(ctx, Scope{ProjectID: proj.ID}, "Paid plans")
+	p, _ := s.CreatePlan(ctx, Scope{ProjectID: proj.ID}, "Paid plans", "")
 	one, _ := s.AddStep(ctx, p.ID, StepEdit{Title: ptr("one"), Brief: ptr("b"), DoD: ptr("d")})
 	two, _ := s.AddStep(ctx, p.ID, StepEdit{Title: ptr("two"), Brief: ptr("b"), DoD: ptr("d")})
 	// Not the plan's: anyone in the project may have recorded it.
@@ -368,7 +399,7 @@ func TestOneLeadPerPlanAndOnlyLeadsCarryAPlan(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
 	proj, _ := s.CreateProject(ctx, "billing", "")
-	p, _ := s.CreatePlan(ctx, Scope{ProjectID: proj.ID}, "Paid plans")
+	p, _ := s.CreatePlan(ctx, Scope{ProjectID: proj.ID}, "Paid plans", "")
 	register := func(id string, pid int) (string, string) {
 		t.Helper()
 		role, note, err := s.RegisterSession(ctx, NewSession{ID: id, Agent: "claude", Role: "project", ProjectID: proj.ID, PID: pid, PlanID: p.ID})

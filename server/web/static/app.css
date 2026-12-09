@@ -194,6 +194,8 @@ article img { max-width: 100%; }
 .prose { line-height: 1.55; font-size: 13.5px; }
 .prose h1 { font-size: 18px; } .prose h2 { font-size: 15px; margin-top: 18px; } .prose h3 { font-size: 13.5px; text-transform: none; letter-spacing: 0; color: var(--text); }
 .prose pre { background: var(--bg); padding: 8px 10px; border-radius: 6px; overflow-x: auto; }
+pre.mermaid-drawn { background: none; text-align: center; }
+pre.mermaid-drawn svg { max-width: 100%; height: auto; }
 .prose table { border-collapse: collapse; margin: 10px 0; display: block; overflow-x: auto; }
 .prose th, .prose td { border: 1px solid var(--line); padding: 3px 8px; }
 .prose blockquote { border-left: 3px solid var(--line); margin: 0; padding-left: 12px; color: var(--muted); }

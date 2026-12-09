@@ -10,25 +10,15 @@
     <button class="mini">Filter</button>
   </form>
 </div>
-<p class="muted small">Every question an agent asked one of its task's companions with <code>iwork consult</code>, and the answer. A task can consult the companions its template names (Agents, Task templates).</p>
+<p class="muted small">Every question an agent asked one of its companions with <code>iwork consult</code>, and the answer. A task can consult the companions its template names (Agents, Task templates); a plan's lead, those its plan template names.</p>
 {{with .Error}}<p class="error">{{.}}</p>{{end}}
 {{if .Stats}}<section class="panel">
   <table class="tasks">
-  <thead><tr><th>Companion</th><th>Consults</th><th>Tasks</th><th>Failed</th><th>Time on average</th><th>Cost</th></tr></thead>
+  <thead><tr><th>Companion</th><th>Consults</th><th>Tasks and plans</th><th>Failed</th><th>Time on average</th><th>Cost</th></tr></thead>
   <tbody>{{range .Stats}}<tr><td><a href="?type={{.Type}}&range={{$.Range}}">{{.Name}}</a></td><td>{{.Count}}</td><td>{{.Tasks}}</td><td>{{if .Failed}}<span class="err">{{.Failed}}</span>{{else}}0{{end}}</td><td>{{printf "%.0f" .AvgSeconds}}s</td><td>{{if .CostUSD}}${{printf "%.2f" .CostUSD}}{{else}}<span class="muted">not reported</span>{{end}}</td></tr>{{end}}</tbody>
   </table>
 </section>{{end}}
 <section class="panel">
-{{range .Consults}}<details class="consult">
-  <summary><span class="muted">{{.Ref}}</span> <b>{{.TypeName}}</b>{{if eq .Role "sign-off"}} <span class="badge">sign-off</span>{{end}} for {{if .TaskName}}<a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{else}}<span class="muted">a removed task</span>{{end}}
-    · {{if eq .State "failed"}}<span class="err">failed</span>{{else if eq .State "running"}}<span class="badge working">running</span>{{else}}{{.Duration}}{{end}}
-    · <span class="muted">{{ago .StartedAt}}</span>
-    <div class="consult-q">{{.Question}}</div></summary>
-  <div class="consult-body">
-    <p class="muted small">{{.Agent}}{{with .Model}} {{.}}{{end}}{{with .Effort}}, {{.}}{{end}}{{if .Attach.Diff}} · with the task's diff{{end}}{{range .Attach.Docs}} · {{.}}{{end}}{{if .CostUSD}} · ${{printf "%.2f" .CostUSD}}{{end}}</p>
-    {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
-    {{if .Answer}}<div class="md">{{md .Answer}}</div>{{end}}
-  </div>
-</details>{{else}}<p class="quiet-line">No consults in this range. A task started with a template that has companions (Sparring, Accounting work) can ask them with <code>iwork consult</code>.</p>{{end}}
+{{range .Consults}}{{template "consult" .}}{{else}}<p class="quiet-line">No consults in this range. A task started with a template that has companions (Sparring, Accounting work) can ask them with <code>iwork consult</code>.</p>{{end}}
 </section>
 {{end}}

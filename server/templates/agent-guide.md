@@ -232,10 +232,18 @@ iwork plan step add "schema" --brief-file brief.md --dod "migrated" --repos "api
 iwork plan link step:2 depends_on step:1     # also covers story:N, builds_on section:<kind>
 ```
 
+A plan is made from a plan template, which names the companions its lead may
+consult (the plan analyzer, by default). Ask one with `iwork consult <slug>
+"<question>"` (`--doc <path>` adds an iwork document) exactly as a task's
+agent does: it gets the plan and its sections, reads the code, changes nothing,
+and answers in a few minutes. Ask the plan analyzer whether the plan's claims
+about today hold and its steps add up before you call the plan ready.
+
 Ready to execute means every story has acceptance criteria, no open question
 or todo blocks a step, and every step has a brief, a definition of done and
-its dependencies. Approving the plan is the operator's. A master sees the project's
-open plans in `iwork context` and leaves them to their leads.
+its dependencies; a template can also require an answer from one companion.
+Approving the plan is the operator's. A master sees the project's open plans in
+`iwork context` and leaves them to their leads.
 
 ## Not yours
 

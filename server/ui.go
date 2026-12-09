@@ -33,7 +33,7 @@ var markdown = goldmark.New(goldmark.WithExtensions(extension.GFM))
 var pages = map[string]*template.Template{}
 
 func init() {
-	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs", "settings", "search_log", "agents", "agent_type", "task_template", "review_template", "consults", "reviews", "archived", "cleanup", "review", "code_reviews", "repos", "plan"} {
+	for _, page := range []string{"overview", "project", "task", "doc", "edit", "todos", "search", "memories", "memory", "new", "templates", "template", "session", "error", "tools", "prs", "docs", "settings", "search_log", "agents", "agent_type", "task_template", "review_template", "consults", "reviews", "archived", "cleanup", "review", "code_reviews", "repos", "plan", "plan_template"} {
 		pages[page] = template.Must(template.New("").Funcs(templateFuncs).ParseFS(webFS, "web/templates/layout.html", "web/templates/nav.html", "web/templates/assistant.html", "web/templates/"+page+".html"))
 	}
 }
@@ -506,14 +506,23 @@ func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, status int
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	out := b.Bytes()
+	// Mermaid is 3 MB, so only a page that has a diagram loads it with the
+	// page; one that arrives later by a swap has app.js load it.
+	if bytes.Contains(out, mermaidBlock) {
+		out = bytes.Replace(out, []byte("</head>"), []byte(`<script src="/static/mermaid.tiny.js?v=`+assetVersion+`" defer data-mermaid></script>`+"\n</head>"), 1)
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// htmx adds an inline <style> for its indicators, hence 'unsafe-inline'
 	// for styles only.
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
 	w.WriteHeader(status)
-	_, _ = b.WriteTo(w)
+	_, _ = w.Write(out)
 }
+
+// mermaidBlock is how markdown renders a block fenced as mermaid.
+var mermaidBlock = []byte(`<code class="language-mermaid">`)
 
 func (s *Server) uiError(w http.ResponseWriter, r *http.Request, status int, msg string) {
 	if background(r) {
@@ -2111,6 +2120,15 @@ func (s *Server) newTaskPage(ctx context.Context, data pageData, chosen []string
 	projects, _ := s.store.Projects(ctx, false)
 	data["Projects"] = projects
 	s.newTaskTemplates(ctx, data, req.Template, projects)
+	if data["Kind"] == "plan" {
+		planTemplate, _ := data["PlanTemplate"].(string)
+		pts, _ := s.store.PlanTemplates(ctx)
+		var opts []opt
+		for _, t := range pts {
+			opts = append(opts, opt{t.Slug, t.Name, t.Slug == cmp.Or(planTemplate, defaultPlanTemplate)})
+		}
+		data["PlanTemplateOpts"] = opts
+	}
 	data["Groups"], _ = s.store.RepoGroups(ctx)
 	data["Repos"] = s.repoChoices(ctx)
 	var names []string

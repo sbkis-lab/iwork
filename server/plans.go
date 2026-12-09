@@ -25,6 +25,7 @@ type Plan struct {
 	TaskName    string `json:"task,omitempty"`
 	Title       string `json:"title"`
 	State       string `json:"state"`
+	Template    string `json:"template"`
 	CreatedAt   string `json:"created_at"`
 	UpdatedAt   string `json:"updated_at"`
 	ApprovedAt  string `json:"approved_at,omitempty"`
@@ -148,14 +149,14 @@ func planID(ref string) (int64, error) {
 	return id, nil
 }
 
-const planCols = `l.id, l.project_id, coalesce(p.name, ''), coalesce(l.task_id, ''), coalesce(t.name, ''), l.title, l.state,
+const planCols = `l.id, l.project_id, coalesce(p.name, ''), coalesce(l.task_id, ''), coalesce(t.name, ''), l.title, l.state, l.template,
 	l.created_at, l.updated_at, coalesce(l.approved_at, ''), l.approved_by`
 
 const planFrom = ` FROM plans l LEFT JOIN projects p ON p.id = l.project_id LEFT JOIN tasks t ON t.id = l.task_id `
 
 func scanPlan(row interface{ Scan(...any) error }) (Plan, error) {
 	var p Plan
-	err := row.Scan(&p.ID, &p.ProjectID, &p.ProjectName, &p.TaskID, &p.TaskName, &p.Title, &p.State, &p.CreatedAt, &p.UpdatedAt, &p.ApprovedAt, &p.ApprovedBy)
+	err := row.Scan(&p.ID, &p.ProjectID, &p.ProjectName, &p.TaskID, &p.TaskName, &p.Title, &p.State, &p.Template, &p.CreatedAt, &p.UpdatedAt, &p.ApprovedAt, &p.ApprovedBy)
 	return p, err
 }
 
@@ -205,9 +206,10 @@ func (s *Store) Plans(ctx context.Context, f PlanFilter) ([]Plan, error) {
 	return out, rows.Err()
 }
 
-// CreatePlan starts a plan on the scope's project; a task in the scope is the
-// task a small plan lives on.
-func (s *Store) CreatePlan(ctx context.Context, sc Scope, title string) (Plan, error) {
+// CreatePlan starts a plan on the scope's project, worked out with the plan
+// template named (empty is the default); a task in the scope is the task a
+// small plan lives on.
+func (s *Store) CreatePlan(ctx context.Context, sc Scope, title, template string) (Plan, error) {
 	title = oneline(title)
 	switch {
 	case sc.ProjectID == "":
@@ -215,11 +217,15 @@ func (s *Store) CreatePlan(ctx context.Context, sc Scope, title string) (Plan, e
 	case title == "":
 		return Plan{}, invalidf("a plan needs a title")
 	}
+	template, err := s.knownPlanTemplate(ctx, template)
+	if err != nil {
+		return Plan{}, err
+	}
 	var id int64
-	err := s.tx(ctx, func(tx *sql.Tx) error {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
 		now := s.at()
-		res, err := tx.ExecContext(ctx, `INSERT INTO plans(project_id, task_id, title, created_at, created_by, updated_at) VALUES(?,?,?,?,?,?)`,
-			sc.ProjectID, nullable(sc.TaskID), title, now, nullable(sc.SessionID), now)
+		res, err := tx.ExecContext(ctx, `INSERT INTO plans(project_id, task_id, title, template, created_at, created_by, updated_at) VALUES(?,?,?,?,?,?,?)`,
+			sc.ProjectID, nullable(sc.TaskID), title, template, now, nullable(sc.SessionID), now)
 		if err != nil {
 			return err
 		}
@@ -620,8 +626,34 @@ func (s *Store) checkAgentType(ctx context.Context, e StepEdit) error {
 		if _, err := s.AgentType(ctx, slug); err != nil {
 			return invalidf("no agent type '%s' (the panel's Agents page lists them)", slug)
 		}
+		if s.notForSteps(ctx)[slug] {
+			return invalidf("'%s' leads or checks projects, reviews or plans; a step takes a type a task runs as, such as task-executor", slug)
+		}
 	}
 	return nil
+}
+
+// stepAgentTypes are the types a step's task can run as: not the roles iwork
+// starts itself, nor any type a plan template leads or consults with.
+func (s *Store) stepAgentTypes(ctx context.Context) ([]AgentType, error) {
+	ats, err := s.AgentTypes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	not := s.notForSteps(ctx)
+	return slices.DeleteFunc(ats, func(at AgentType) bool { return not[at.Slug] }), nil
+}
+
+func (s *Store) notForSteps(ctx context.Context) map[string]bool {
+	not := map[string]bool{masterTypeSlug: true, reviewMasterSlug: true, reviewFinderSlug: true, planLeadSlug: true, planAnalyzerSlug: true}
+	pts, _ := s.PlanTemplates(ctx)
+	for _, t := range pts {
+		not[t.Lead] = true
+		for _, c := range t.Companions {
+			not[c.AgentType] = true
+		}
+	}
+	return not
 }
 
 func applyStep(st *PlanStep, e StepEdit) error {
@@ -977,6 +1009,13 @@ type PlanView struct {
 	Lead      *Session          `json:"lead,omitempty"`
 	Ready     []ReadyItem       `json:"ready"`
 	PanelURL  string            `json:"url,omitempty"`
+	Template  PlanTemplate      `json:"plan_template"`
+	// ChangedAt is when its rows or a section last changed.
+	ChangedAt string `json:"changed_at"`
+	// Companions are those the lead may consult, and Consults what it asked
+	// them, the newest first.
+	Companions []Companion `json:"-"`
+	Consults   []Consult   `json:"-"`
 }
 
 func (v PlanView) IsReady() bool {
@@ -1052,6 +1091,12 @@ func (s *Store) claimLead(ctx context.Context, n *NewSession) (note string, err 
 }
 
 func (s *Store) PlanView(ctx context.Context, id int64) (PlanView, error) {
+	return s.planView(ctx, id, true)
+}
+
+// planView is the plan, its consults with their answers or, for a reader
+// that needs only the ready check, without them.
+func (s *Store) planView(ctx context.Context, id int64, answers bool) (PlanView, error) {
 	p, err := s.Plan(ctx, id)
 	if err != nil {
 		return PlanView{}, err
@@ -1111,6 +1156,15 @@ func (s *Store) PlanView(ctx context.Context, id int64) (PlanView, error) {
 			}
 		}
 		v.Questions = append(v.Questions, pq)
+	}
+	v.Template = s.planTemplate(ctx, p)
+	v.Companions = s.planCompanions(ctx, p, v.Template)
+	v.ChangedAt = v.UpdatedAt
+	for _, sv := range v.Sections {
+		v.ChangedAt = max(v.ChangedAt, sv.UpdatedAt)
+	}
+	if v.Consults, err = s.Consults(ctx, ConsultFilter{PlanID: p.ID, NoAnswers: !answers}); err != nil {
+		return v, err
 	}
 	v.Ready = planReady(v)
 	return v, nil
@@ -1299,6 +1353,16 @@ func planReady(v PlanView) []ReadyItem {
 		}
 	}
 	out := []ReadyItem{stories, questions, steps}
+	if need := v.Template.ReadyNeeds; need != "" {
+		name := v.Template.ReadyNeedsName()
+		asked := ReadyItem{Check: name + " has reviewed the plan as it is now"}
+		// A consult started in the same second as the last change is taken to
+		// have read it: timestamps are to the second.
+		if !slices.ContainsFunc(v.Consults, func(c Consult) bool { return c.AgentType == need && c.State == "done" && c.StartedAt >= v.ChangedAt }) {
+			asked.Missing = append(asked.Missing, fmt.Sprintf("no answer from %s since the plan last changed: iwork consult %s \"<what to check>\"", name, need))
+		}
+		out = append(out, asked)
+	}
 	for i := range out {
 		out[i].OK = len(out[i].Missing) == 0
 	}
@@ -1322,6 +1386,7 @@ func (v PlanView) Text() string {
 	if v.PanelURL != "" {
 		fmt.Fprintf(&b, "Page: %s\n", v.PanelURL)
 	}
+	fmt.Fprintf(&b, "Template: %s (%s)\n", v.Template.Name, v.Template.Slug)
 	b.WriteString("\nSections (iwork plan section cat <kind>):\n")
 	for _, sv := range v.Sections {
 		if sv.Written {
@@ -1426,6 +1491,18 @@ func (v PlanView) Text() string {
 				fmt.Fprintf(&b, "  (blocks %s)", strings.Join(on, ", "))
 			}
 			b.WriteString("\n")
+		}
+	}
+	if len(v.Companions) > 0 {
+		b.WriteString("\nCompanions (iwork consult <slug> \"<question>\"):\n")
+		for _, c := range v.Companions {
+			fmt.Fprintf(&b, "  %s  %s; %d of %d used\n", c.Type.Slug, c.Type.Name, c.Used, c.Max)
+		}
+	}
+	if len(v.Consults) > 0 {
+		b.WriteString("\nConsults (iwork consult show <id> prints an answer):\n")
+		for _, c := range v.Consults[:min(len(v.Consults), 10)] {
+			fmt.Fprintf(&b, "  %s  %s, %s, %s: %s\n", c.Ref(), c.TypeName, c.State, localStamp(c.StartedAt), runePrefix(oneline(c.Question), 100))
 		}
 	}
 	if v.IsReady() {

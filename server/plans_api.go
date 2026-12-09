@@ -82,7 +82,7 @@ func (s *Server) apiNewPlan(w http.ResponseWriter, r *http.Request) {
 	if r.FormValue("on_task") != "1" {
 		sc.TaskID = ""
 	}
-	p, err := s.store.CreatePlan(r.Context(), sc, r.FormValue("title"))
+	p, err := s.store.CreatePlan(r.Context(), sc, r.FormValue("title"), r.FormValue("template"))
 	if err != nil {
 		fail(w, err, "plan")
 		return
@@ -147,15 +147,19 @@ func (s *Server) apiEditPlan(w http.ResponseWriter, r *http.Request) {
 	writeText(w, http.StatusOK, p.Ref()+"\t"+p.State+"\t"+p.Title)
 }
 
-// apiPlanLead is what 'iwork plan lead' needs: the plan and its project, and
-// the lead that runs, if one does: live, session, machine, pane, and 1 when
-// it runs on this machine.
+// apiPlanLead is what 'iwork plan lead' needs: the plan and its project; the
+// agent type its template's lead runs as: type, slug, agent, model, effort;
+// and the lead that runs, if one does: live, session, machine, pane, and 1
+// when it runs on this machine.
 func (s *Server) apiPlanLead(w http.ResponseWriter, r *http.Request) {
 	p, _, ok := s.planRef(w, r)
 	if !ok {
 		return
 	}
 	out := strings.Join([]string{"plan", p.Ref(), strconv.FormatInt(p.ID, 10), p.ProjectID, p.ProjectName, p.State, p.Title}, "\t")
+	if at, err := s.store.AgentType(r.Context(), s.store.planTemplate(r.Context(), p).Lead); err == nil {
+		out += "\n" + strings.Join([]string{"type", at.Slug, at.Agent, at.Model, at.Effort}, "\t")
+	}
 	if x, ok := s.store.LivePlanLead(r.Context(), p); ok {
 		self := ""
 		if x.ServerID == s.store.Self {

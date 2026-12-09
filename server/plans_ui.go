@@ -44,7 +44,8 @@ func (s *Server) uiNewPlan(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.FormValue("project"))
 	title := oneline(r.FormValue("title"))
 	again := func(msg string) {
-		s.render(w, r, "new", s.newTaskPage(ctx, pageData{"Kind": "plan", "Error": msg, "PlanTitle": title, "PlanProject": name, "PlanMessage": r.FormValue("message")}, nil))
+		s.render(w, r, "new", s.newTaskPage(ctx, pageData{"Kind": "plan", "Error": msg, "PlanTitle": title, "PlanProject": name, "PlanMessage": r.FormValue("message"),
+			"PlanTemplate": r.FormValue("template")}, nil))
 	}
 	if title == "" || name == "" {
 		again("A plan needs a title and a project.")
@@ -62,7 +63,7 @@ func (s *Server) uiNewPlan(w http.ResponseWriter, r *http.Request) {
 		again("Could not use project '" + name + "': " + storeMessage(err))
 		return
 	}
-	p, err := s.store.CreatePlan(ctx, Scope{ProjectID: project.ID}, title)
+	p, err := s.store.CreatePlan(ctx, Scope{ProjectID: project.ID}, title, r.FormValue("template"))
 	if err != nil {
 		again(storeMessage(err))
 		return
