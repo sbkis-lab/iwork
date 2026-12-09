@@ -1473,6 +1473,17 @@
     if (e.key === "Escape" && cr && cr.classList.contains("chat-wide")) setWide(false);
   });
   window.addEventListener("resize", placeWide);
+  // Talking to the master folds the findings away, so the conversation has the
+  // column's height; their heading opens them again, and the choice is kept.
+  document.addEventListener("focusin", function (e) {
+    if (e.target.id !== "cr-askbox") return;
+    var d = document.getElementById("cr-findings");
+    if (!d || !d.open) return;
+    d.open = false;
+    folded[d.id] = false;
+    navState["f:" + d.id] = false;
+    navSave();
+  });
   document.addEventListener("htmx:afterSettle", keepWide);
   keepWide();
   // The conversation follows its newest line unless the reader scrolled up.

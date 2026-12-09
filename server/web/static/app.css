@@ -1192,7 +1192,7 @@ ol.cr-flow li:not(:last-child)::after { content: "→"; position: absolute; righ
 .cr-side { position: sticky; top: calc(var(--top-h) + 10px); height: calc(100vh - var(--top-h) - 22px); display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .cr-box { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; margin: 0; flex: none; }
 .cr-box form { margin: 0; }
-.cr-list { flex: 0 1 auto; min-height: 0; overflow-y: auto; } .cr-list[open] { min-height: 110px; }
+.cr-list { flex: 0 1 auto; min-height: 0; overflow-y: auto; } .cr-list[open] { min-height: 110px; max-height: 55%; }
 .cr-list > summary { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; cursor: pointer; list-style: none; position: sticky; top: -9px; background: var(--panel); margin: -9px 0 0; padding-top: 9px; }
 .cr-list > summary::-webkit-details-marker { display: none; } .cr-list > summary h2 { margin-right: auto; }
 .cr-verdicts { flex: none; display: grid; gap: 7px; font-size: 13px; }
