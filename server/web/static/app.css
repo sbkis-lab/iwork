@@ -1225,3 +1225,10 @@ ol.cr-flow li:not(:last-child)::after { content: "→"; position: absolute; righ
 @media (max-width: 1280px) { .cr-pair { grid-template-columns: minmax(0, 1fr); } .cr-answers { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cr-answers > div:nth-child(3) { border-left: 0; } .cr-answers > div:nth-child(n+3) { border-top: 1px solid var(--line); } }
 @media (max-width: 1060px) { .cr { grid-template-columns: minmax(0, 1fr); } .cr-side { position: static; height: auto; } .cr-chat { max-height: 50vh; } .cr-widen { display: none; } .cr.chat-wide .cr-master { position: static; width: auto; box-shadow: none; } }
 @media (max-width: 560px) { .cr-answers { grid-template-columns: minmax(0, 1fr); } .cr-answers > div { border-left: 0; border-top: 1px solid var(--line); } .cr-f header { flex-wrap: wrap; } ol.cr-flow li:not(:last-child)::after { content: none; } }
+.prgrp { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px 2px; margin: 8px 0; list-style: none; }
+.prgrp.offer { border-style: dashed; }
+.prgrp-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 2px 0 4px; }
+.prgrp-h form { display: inline; margin-left: auto; }
+.prgrp-h > .minibtn { margin-left: auto; }
+.prgrp-n { font-weight: 600; min-width: 0; }
+.prgrp > .prs { padding-left: 12px; border-left: 2px solid var(--line); margin-left: 2px; }

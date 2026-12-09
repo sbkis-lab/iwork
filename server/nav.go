@@ -998,11 +998,22 @@ func (s *Server) uiPRs(w http.ResponseWriter, r *http.Request) {
 	}
 	merged := s.recentlyMerged(ctx, rc, b.Set, all)
 	lately, _ := windowSplit(newestFirst(mine, opened), b.Set.WindowDays, lastMoved)
+	cr := s.reviewsOnPRs(ctx, waitingPRs(b), lately)
+	placed := map[string]bool{}
+	reviews.Blocks = groupBlocks(reviews.Rows, cr, placed)
+	reviewedList.Blocks = groupBlocks(reviewedList.Rows, cr, placed)
+	offers := cr.Groups[:0:0]
+	for _, o := range cr.Groups {
+		if !placed[o.Refs] {
+			offers = append(offers, o)
+		}
+	}
+	cr.Groups = offers
 	s.render(w, r, "prs", pageData{"Title": "Pull requests", "Reviews": reviews, "Yours": s.yourOpenPRs(ctx, b, mine, grouped, all),
 		"Reviewed": reviewedList, "Account": b.Account, "Merged": merged.List, "MergedOlder": merged.Older,
 		"Mine": merged.Mine, "Approved": prList{Key: "approved", Rows: s.attended(b, newestFirst(approved, lastMoved))},
 		"Queued": prList{Key: "queued", Rows: s.attended(b, newestFirst(queued, lastMoved))}, "Open": len(b.Open), "All": all, "Older": b.PROlder(), "Window": b.Set.WindowLabel(), "Sync": s.store.PRSyncStatus(),
-		"CodeReviews": s.reviewsOnPRs(ctx, waitingPRs(b), lately), "GroupExplicit": explicit, "Grouped": grouped, "NoneURL": prsPageURL(all, false), "ProjectURL": prsPageURL(all, true),
+		"CodeReviews": cr, "GroupExplicit": explicit, "Grouped": grouped, "NoneURL": prsPageURL(all, false), "ProjectURL": prsPageURL(all, true),
 		"AllURL": prsPageURL(true, grouped), "WindowURL": prsPageURL(false, grouped), "board": b})
 }
 

@@ -100,6 +100,8 @@ func (r prRow) AskedList() string { return strings.Join(r.Asked, ", ") }
 type prList struct {
 	Key         string
 	Rows, Older []prRow
+	// Blocks are Rows with a review's PRs together, where the page groups them.
+	Blocks []prBlock
 }
 
 // prRowCtx is what rows are built from, read once per request: the open PRs
