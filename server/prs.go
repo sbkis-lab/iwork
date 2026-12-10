@@ -944,6 +944,7 @@ func (s *Store) prsToRefresh(ctx context.Context) (refs []PRRef, dormant map[str
 	rows, err := s.db.QueryContext(ctx, `SELECT repo, number, max(live) FROM (
 			SELECT l.repo, l.number, 1 AS live FROM task_prs l JOIN tasks t ON t.id = l.task_id WHERE t.status = 'active' AND l.unlinked_at IS NULL
 			UNION ALL SELECT gate_repo, gate_number, 1 FROM todos WHERE status = 'open' AND gate_kind IN ('merge', 'deploy') AND gate_opened_at IS NULL
+			UNION ALL SELECT p.repo, p.number, 1 FROM code_review_prs p JOIN code_reviews c ON c.id = p.review_id WHERE c.state != 'closed' AND p.number > 0
 			UNION ALL SELECT l.repo, l.number, 0 FROM task_prs l WHERE l.unlinked_at IS NULL) x
 		WHERE NOT EXISTS (SELECT 1 FROM pull_requests pr WHERE pr.repo = x.repo AND pr.number = x.number
 			AND (pr.state = 'closed' OR (pr.state = 'merged' AND pr.merge_commit IS NOT NULL) OR x.live = 0))

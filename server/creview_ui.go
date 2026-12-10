@@ -317,8 +317,43 @@ type prView struct {
 	Fresh  bool
 	Counts []outcomeCount
 	Now    string
-	Checks string
-	State  string
+	// PR is the pull request as GitHub last told iwork; zero when none has.
+	PR PullRequest
+}
+
+// Warn says what already happened to the PR that the verdict being chosen
+// should take into account; empty when nothing did, or the review is sent.
+func (p prView) Warn() string {
+	if p.PostState == "posted" || p.Own || p.PR.SyncedAt == "" || p.Verdict == "skip" || p.Verdict == "agent" {
+		return ""
+	}
+	switch p.PR.State {
+	case "merged":
+		return "Already merged: comments now go on a merged PR."
+	case "closed":
+		return "Already closed: comments now go on a closed PR."
+	}
+	const late = ": it may merge before the author reads this."
+	approved := p.PR.Review == "approved"
+	switch {
+	case p.PR.InQueue:
+		where := "in the merge queue"
+		if p.PR.QueuePosition > 0 {
+			where += fmt.Sprintf(" (#%d)", p.PR.QueuePosition)
+		}
+		if approved {
+			return "Approved and " + where + late
+		}
+		return "In " + strings.TrimPrefix(where, "in ") + late
+	case p.PR.AutoMerge != "":
+		if approved {
+			return "Approved, and auto-merge is on" + late
+		}
+		return "Auto-merge is on" + late
+	case approved:
+		return "Already approved on GitHub: your verdict comes on top of that."
+	}
+	return ""
 }
 
 // NewsURL is GitHub's page of just the new commits; after a force-push it can
@@ -395,7 +430,7 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 			v.Verdicts = append(v.Verdicts, verdictView{k, verdictLabels[k], p.Verdict == k})
 		}
 		if pr, err := s.store.PR(ctx, p.Ref()); err == nil {
-			v.Now, v.Checks, v.State = pr.HeadOID, pr.Checks, pr.State
+			v.Now, v.PR = pr.HeadOID, pr
 			v.Moved, v.Fresh = p.news(pr)
 			moved = moved || v.Moved
 		}
@@ -654,6 +689,8 @@ type reviewRow struct {
 	CodeReview
 	Moved   bool
 	Commits int
+	// Status is each of the review's pull requests as last synced, in its order.
+	Status []PullRequest
 }
 
 func (s *Server) uiCodeReviews(w http.ResponseWriter, r *http.Request) {
@@ -667,7 +704,9 @@ func (s *Server) uiCodeReviews(w http.ResponseWriter, r *http.Request) {
 		c := reviewRow{CodeReview: x}
 		c.Runs, _ = s.store.reviewRuns(r.Context(), c.ID)
 		for _, p := range c.PRs {
-			if pr, err := s.store.PR(r.Context(), p.Ref()); err == nil && c.State != "closed" {
+			pr, err := s.store.PR(r.Context(), p.Ref())
+			c.Status = append(c.Status, pr)
+			if err == nil && c.State != "closed" {
 				moved, counted := p.news(pr)
 				c.Moved = c.Moved || moved
 				if counted {

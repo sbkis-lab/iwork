@@ -251,7 +251,7 @@
   <colgroup><col class="w-rv-round"><col class="w-rv-cm"><col class="w-rv-pipe"><col></colgroup>
   <thead><tr><th>Round</th><th>What came</th><th>Pipeline</th><th>Triage</th></tr></thead>
   {{range .}}<tbody class="rv-group">
-  <tr class="rv-head"><td colspan="4">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer" class="prref">{{repoShort .Repo}}#{{.Number}}</a>{{else}}<span class="prref">{{repoShort .Repo}}#{{.Number}}</span>{{end}}{{with .Title}} <span class="rv-title" title="{{.}}">{{.}}</span>{{end}}
+  <tr class="rv-head"><td colspan="4">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer" class="prref">{{repoShort .Repo}}#{{.Number}}</a>{{else}}<span class="prref">{{repoShort .Repo}}#{{.Number}}</span>{{end}}{{with .PR}} {{template "prstate" .}}{{end}}{{with .Title}} <span class="rv-title" title="{{.}}">{{.}}</span>{{end}}
     <span class="muted small">· <a href="/t/{{.TaskID}}">{{.TaskName}}</a> · {{plural (len .Rounds) "round"}}{{if .Cost}} · ${{printf "%.2f" .Cost}}{{end}}</span></td></tr>
   {{range .Rounds}}<tr class="rv-{{.State}}">
     <td class="wrap"><b>#{{.Round}}</b>{{with .HeadOID}} <code class="muted">{{short7 .}}</code>{{end}}<div class="muted small" title="{{.CreatedAt}}">{{ago .CreatedAt}}</div></td>

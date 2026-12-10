@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -22,7 +23,7 @@ func (s *Server) uiReviews(w http.ResponseWriter, r *http.Request) {
 	}
 	watched, _ := s.store.watchedPRs(r.Context())
 	set := s.store.ReviewSettings(r.Context())
-	s.render(w, r, "reviews", pageData{"Title": "PR feedback", "Reviews": rs, "Groups": groupReviews(rs), "Watched": len(watched), "Set": set,
+	s.render(w, r, "reviews", pageData{"Title": "PR feedback", "Reviews": rs, "Groups": s.withPRs(r.Context(), groupReviews(rs)), "Watched": len(watched), "Set": set,
 		"Sync": s.store.PRSyncStatus(), "Type": s.triageType(r.Context(), set.AgentType), "Live": true, "Poll": "15s"})
 }
 
@@ -108,6 +109,18 @@ type reviewGroup struct {
 	Number                             int
 	Rounds                             []PRReview
 	Cost                               float64
+	// PR is its state as last synced, nil when not looked up.
+	PR *PullRequest
+}
+
+// withPRs adds each group's pull request as last synced.
+func (s *Server) withPRs(ctx context.Context, gs []reviewGroup) []reviewGroup {
+	for i, g := range gs {
+		if pr, err := s.store.PR(ctx, PRRef{g.Repo, g.Number}); err == nil {
+			gs[i].PR = &pr
+		}
+	}
+	return gs
 }
 
 // groupReviews gathers rounds by pull request, the PR with the newest round
