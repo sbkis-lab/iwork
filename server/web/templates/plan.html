@@ -46,7 +46,7 @@
   {{if not $.LeadID}}<p class="small muted">Start the lead to answer from here; it records the decision and closes the question.</p>{{end}}</section>{{end}}
 
   <section class="plan-block"><h2>Steps <span class="count">{{len $v.Steps}}</span></h2>
-  {{if $g.Steps}}<ol class="plan-steplist">{{range $g.Steps}}<li><a href="#step-{{.ID}}"><span class="sn">{{.ID}}</span> {{.Title}}</a>{{template "planstate" .}}{{range .After}}{{template "planchip" .}}{{end}}</li>{{end}}</ol>
+  {{if $g.Steps}}<ol class="plan-steplist">{{range $g.Steps}}<li><a href="#step-{{.ID}}"><span class="sn">{{.ID}}</span> {{.Name}}</a>{{template "planstate" .}}{{range .After}}{{template "planchip" .}}{{end}}</li>{{end}}</ol>
   {{else}}<p class="quiet-line">No steps yet.</p>{{end}}</section>
 </div>
 
@@ -72,11 +72,14 @@
 </div>
 
 <div class="tabpane plan-rows" id="pane-steps" role="tabpanel" aria-labelledby="tab-steps" hidden>
-  {{range $g.Steps}}{{$s := .}}<details class="cr-story plan-step" id="step-{{.ID}}"><summary><span class="sn">{{.ID}}</span><b>{{.Title}}</b>{{range .Repos}}<code class="k-repo">{{.}}</code>{{end}}{{with .Size}}<span class="cr-chip t-plain">{{.}}</span>{{end}}{{with .AgentType}}<span class="cr-chip t-area" title="Runs as {{.}}{{with $s.Model}} on {{.}}{{end}}">{{.}}</span>{{end}}{{template "planstate" .}}{{range .After}}{{template "planchip" .}}{{end}}</summary>
+  {{with $g.Shape}}{{if .Waves}}<p class="plan-shape-sum">{{.Summary}}</p>
+  <div class="plan-shape" role="group" aria-label="Steps by wave; steps in one wave can run in parallel">{{range $i, $w := .Waves}}<div class="plan-wave"><h3>Wave {{inc $i}}</h3>{{range $w}}<a class="plan-node{{if .Critical}} crit{{end}}" href="#step-{{.ID}}"><span class="sn">{{.ID}}</span><b>{{.Title}}</b>{{with .After}}<span class="muted small">after {{range $j, $d := .}}{{if $j}}, {{end}}{{$d}}{{end}}</span>{{end}}<span class="plan-node-m">{{range .Repos}}<code class="k-repo">{{.}}</code>{{end}}{{with .Model}}<span class="muted small">{{.}}</span>{{end}}</span></a>{{end}}</div>{{end}}</div>
+  {{if gt (len .Chain) 1}}<p class="small muted"><span class="plan-key"></span>longest chain: every step on it waits for the one before.</p>{{end}}{{end}}{{end}}
+  {{range $g.Steps}}{{$s := .}}<details class="cr-story plan-step" id="step-{{.ID}}"><summary><span class="sn">{{.ID}}</span><b>{{.Name}}</b>{{range .Repos}}<code class="k-repo">{{.}}</code>{{end}}{{with .Size}}<span class="cr-chip t-plain">{{.}}</span>{{end}}{{with .ModelName}}<span class="muted small" title="{{$s.Model}}">{{.}}</span>{{end}}{{if .ShowType}}<span class="cr-chip t-area" title="Runs as {{.AgentType}}">{{.AgentType}}</span>{{end}}{{range .Stories}}{{template "planchip" .}}{{end}}{{template "planstate" .}}{{range .After}}{{template "planchip" .}}{{end}}</summary>
   <div class="cr-story-b">
     {{with .Brief}}<div class="prose">{{md .}}</div>{{else}}<p class="small warn">No brief yet.</p>{{end}}
     {{with .DoD}}<p class="plan-dod"><span class="muted">Done when</span> {{.}}</p>{{else}}<p class="small warn">No definition of done yet.</p>{{end}}
-    {{if or .Covers .Builds .Model}}<p class="cr-tags">{{with .Covers}}<span class="muted small">Covers</span>{{range .}}{{template "planchip" .}}{{end}}{{end}}{{with .Builds}}<span class="muted small">Builds on</span>{{range .}}{{template "planchip" .}}{{end}}{{end}}{{with .Model}}<span class="muted small">Model</span> <code>{{.}}</code>{{end}}</p>{{end}}
+    {{if or .Builds .Model}}<p class="cr-tags">{{with .Builds}}<span class="muted small">Builds on</span>{{range .}}{{template "planchip" .}}{{end}}{{end}}{{with .Model}}<span class="muted small">Model</span> <code>{{.}}</code>{{end}}</p>{{end}}
   </div></details>
   {{else}}<p class="quiet-line">No steps yet.</p>{{end}}
 </div>

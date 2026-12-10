@@ -125,6 +125,7 @@ type planPage struct {
 	Asks      []planAsk
 	Failing   []ReadyItem
 	Steps     []planStepRow
+	Shape     planShape
 	Sections  []planSectionRow
 	Unwritten []PlanSectionView
 	Notes     []PlanSectionView
@@ -168,7 +169,9 @@ type planChip struct {
 
 type planStepRow struct {
 	PlanStep
-	After, Covers, Builds []planChip
+	After, Covers, Builds, Stories []planChip
+	Name, ModelName                string
+	ShowType                       bool
 }
 
 type planSectionRow struct {
@@ -356,8 +359,12 @@ func planGlance(v PlanView) planPage {
 		}
 	}
 	g.Designs, g.Actors = designCards(v)
+	usual := usualAgentType(v.Steps)
 	for _, st := range v.Steps {
-		row := planStepRow{PlanStep: st}
+		row := planStepRow{PlanStep: st, Name: stepTitle(st), ModelName: modelName(st.Model), ShowType: st.AgentType != "" && st.AgentType != usual}
+		for _, e := range st.Covers {
+			row.Stories = append(row.Stories, planChip{Label: "S" + e.ID, Tip: e.Label, Href: "#story-" + e.ID, Tone: map[bool]string{true: "bad", false: "plain"}[e.Gone]})
+		}
 		for _, e := range st.DependsOn {
 			row.After = append(row.After, dependencyChip(e, v.ProjectID, asked))
 		}
@@ -375,6 +382,7 @@ func planGlance(v PlanView) planPage {
 		}
 		g.Steps = append(g.Steps, row)
 	}
+	g.Shape = shapeOf(g.Steps, func(r planStepRow) string { return tidy(r.Name, 48) })
 	for _, d := range v.Decisions {
 		head := firstSentence(d.Text)
 		g.Decisions = append(g.Decisions, planDecision{LogEntry: d, Head: head, More: head != oneline(d.Text)})

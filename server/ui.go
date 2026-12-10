@@ -50,6 +50,7 @@ var assetVersion = cmp.Or(buildID, strconv.FormatInt(time.Now().Unix(), 36))
 var templateFuncs = template.FuncMap{
 	"asset":     func() string { return assetVersion },
 	"ago":       ago,
+	"inc":       func(n int) int { return n + 1 },
 	"dur":       dur,
 	"multi":     severalMachines.Load,
 	"repos":     func(rs []TaskRepo) string { return strings.Join(repoNames(rs), ", ") },
