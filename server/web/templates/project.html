@@ -80,6 +80,12 @@
   </section>
   {{end}}
 
+  <section class="panel" id="plans">
+    <div class="head"><h2>Plans <span class="count">{{len .Plans}}</span></h2><a class="small" href="/new?kind=plan&amp;project={{query $p.Name}}">new plan</a></div>
+    {{if .Plans}}<ul class="rows">{{range .Plans}}<li><a href="/plans/{{.ID}}">{{.Title}}</a> <span class="badge">{{.State}}</span>{{if index $.PlanLeads .ID}} <span class="muted small">lead live</span>{{end}}</li>{{end}}</ul>
+    {{else}}<p class="quiet-line">No open plan.</p>{{end}}
+  </section>
+
   <section class="panel queue" id="queue">
     <div class="head"><h2>{{if .Queue}}{{template "selall" "todo"}}{{end}}Work queue <span class="count">{{.QueueCount}}</span></h2><a class="small" href="?unqueued={{if not .Unqueued}}1{{end}}&revised={{if .Revised}}1{{end}}">{{if .Unqueued}}queued only{{else}}with open todos{{end}}</a></div>
     {{if .Queue}}
@@ -114,12 +120,6 @@
           <button class="mini">Record</button></div>
       </form>
     </details>
-  </section>
-
-  <section class="panel" id="plans">
-    <div class="head"><h2>Plans <span class="count">{{len .Plans}}</span></h2><a class="small" href="/new?kind=plan&amp;project={{query $p.Name}}">new plan</a></div>
-    {{if .Plans}}<ul class="rows">{{range .Plans}}<li><a href="/plans/{{.ID}}">{{.Title}}</a> <span class="badge">{{.State}}</span>{{if index $.PlanLeads .ID}} <span class="muted small">lead live</span>{{end}}</li>{{end}}</ul>
-    {{else}}<p class="quiet-line">No open plan.</p>{{end}}
   </section>
 
   <section class="panel">
