@@ -83,6 +83,18 @@ acceptance criteria an agent or a reviewer can check: given, when, then.
 Steps: each becomes a task once the plan is approved. Give each a brief that
 stands on its own and links the sections it builds on, its own definition of
 done, the steps it depends on, a size, and the agent type and model to run it.
+
+Cut steps by capability, not by layer or repository. A step can span
+repositories (--repos "rent-api rent-frontend-v2"): one agent builds the
+backend and the frontend of a capability together, opening a PR in each and
+merging them in the order they deploy. Steps that wait on each other cost
+days; steps that run side by side do not.
+- Make a step depend on another only when it needs code that step writes,
+  and say in its brief what that code is. Everything else runs in parallel.
+- Agree a contract (an endpoint's shape, a URL) in the plan rather than
+  ordering steps around it.
+- Split a step only when it is too big for one agent, needs a different
+  model, or needs the operator's sign-off before the rest can start.
 {{with .AgentTypes}}
 Agent types a step can run as (--agent-type):
 {{range .}}  {{.Slug}}: {{.Description}}
