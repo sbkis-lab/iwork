@@ -46,7 +46,7 @@ type PlanTemplate struct {
 func builtinPlanTemplate() PlanTemplate {
 	return PlanTemplate{Slug: defaultPlanTemplate, Name: "iwork default", Builtin: true,
 		Description: "A lead that works out the plan with you, and a plan analyzer it consults before it calls the plan ready.",
-		Lead:        planLeadSlug, Companions: []PlanCompanion{{AgentType: planAnalyzerSlug, Max: 10}}, ReadyNeeds: planAnalyzerSlug}
+		Lead:        planLeadSlug, Companions: []PlanCompanion{{AgentType: planAnalyzerSlug, Max: 20}}, ReadyNeeds: planAnalyzerSlug}
 }
 
 // ReadyNeedsName is the name of the companion the ready check waits on.

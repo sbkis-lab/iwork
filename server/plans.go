@@ -31,6 +31,10 @@ type Plan struct {
 	UpdatedAt   string `json:"updated_at"`
 	ApprovedAt  string `json:"approved_at,omitempty"`
 	ApprovedBy  string `json:"approved_by,omitempty"`
+	// ReviewCountedAt is when the operator counted a consult as covering the
+	// plan as it was then; the ready check takes it for a review at that time.
+	ReviewCountedAt      string `json:"review_counted_at,omitempty"`
+	ReviewCountedConsult int64  `json:"review_counted_consult,omitempty"`
 }
 
 // Ref is how a plan is named: p12.
@@ -151,13 +155,14 @@ func planID(ref string) (int64, error) {
 }
 
 const planCols = `l.id, l.project_id, coalesce(p.name, ''), coalesce(l.task_id, ''), coalesce(t.name, ''), l.title, l.summary, l.state, l.template,
-	l.created_at, l.updated_at, coalesce(l.approved_at, ''), l.approved_by`
+	l.created_at, l.updated_at, coalesce(l.approved_at, ''), l.approved_by,
+	coalesce(l.review_counted_at, ''), coalesce(l.review_counted_consult, 0)`
 
 const planFrom = ` FROM plans l LEFT JOIN projects p ON p.id = l.project_id LEFT JOIN tasks t ON t.id = l.task_id `
 
 func scanPlan(row interface{ Scan(...any) error }) (Plan, error) {
 	var p Plan
-	err := row.Scan(&p.ID, &p.ProjectID, &p.ProjectName, &p.TaskID, &p.TaskName, &p.Title, &p.Summary, &p.State, &p.Template, &p.CreatedAt, &p.UpdatedAt, &p.ApprovedAt, &p.ApprovedBy)
+	err := row.Scan(&p.ID, &p.ProjectID, &p.ProjectName, &p.TaskID, &p.TaskName, &p.Title, &p.Summary, &p.State, &p.Template, &p.CreatedAt, &p.UpdatedAt, &p.ApprovedAt, &p.ApprovedBy, &p.ReviewCountedAt, &p.ReviewCountedConsult)
 	return p, err
 }
 
@@ -1003,6 +1008,11 @@ type ReadyItem struct {
 	Check   string   `json:"check"`
 	OK      bool     `json:"ok"`
 	Missing []string `json:"missing,omitempty"`
+	// Countable is the done consult the operator may count as this check's
+	// review, and CountableAt when it started; both are set only while the
+	// check fails.
+	Countable   int64  `json:"countable_consult,omitempty"`
+	CountableAt string `json:"countable_at,omitempty"`
 }
 
 // PlanView is a plan with everything it holds, as its page and 'iwork plan
@@ -1026,6 +1036,62 @@ type PlanView struct {
 	// them, the newest first.
 	Companions []Companion `json:"-"`
 	Consults   []Consult   `json:"-"`
+}
+
+// lastReview is the newest done consult of the companion the ready check waits on.
+func (v PlanView) lastReview() (Consult, bool) {
+	i := slices.IndexFunc(v.Consults, func(c Consult) bool { return c.AgentType == v.Template.ReadyNeeds && c.State == "done" })
+	if i < 0 {
+		return Consult{}, false
+	}
+	return v.Consults[i], true
+}
+
+func (v PlanView) companion(slug string) (Companion, bool) {
+	i := slices.IndexFunc(v.Companions, func(c Companion) bool { return c.Type.Slug == slug })
+	if i < 0 {
+		return Companion{}, false
+	}
+	return v.Companions[i], true
+}
+
+// CountReview accepts the newest done consult of the ready check's companion as
+// covering the plan as it is now, and records that as a decision of the plan.
+// It leaves updated_at alone: that is when the plan changed, which the mark is
+// compared with.
+func (s *Store) CountReview(ctx context.Context, planID, consultID int64, sawChangedAt string) (Consult, error) {
+	v, err := s.PlanView(ctx, planID)
+	if err != nil {
+		return Consult{}, err
+	}
+	if !v.Open() {
+		return Consult{}, conflictf("plan %s is %s", v.Ref(), v.State)
+	}
+	if v.Template.ReadyNeeds == "" {
+		return Consult{}, conflictf("plan %s's template needs no review", v.Ref())
+	}
+	last, ok := v.lastReview()
+	if !ok {
+		return Consult{}, conflictf("%s has not answered a consult for plan %s yet", v.Template.ReadyNeedsName(), v.Ref())
+	}
+	// The operator vouches for the plan and the answer they saw; a newer answer
+	// or edit since the page was drawn needs a fresh look.
+	if last.ID != consultID || v.ChangedAt != sawChangedAt {
+		return Consult{}, conflictf("plan %s or its review changed since the page was drawn; look again", v.Ref())
+	}
+	if !slices.ContainsFunc(v.Ready, func(r ReadyItem) bool { return r.Countable == consultID }) {
+		return Consult{}, conflictf("plan %s does not need its review counted", v.Ref())
+	}
+	text := fmt.Sprintf("Counted %s's review %s as covering the plan as it was at %s, without a new consult.", v.Template.ReadyNeedsName(), last.Ref(), localStamp(v.ChangedAt))
+	return last, s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE plans SET review_counted_at = ?, review_counted_consult = ? WHERE id = ?`, s.at(), last.ID, planID); err != nil {
+			return err
+		}
+		if _, err := s.insertLog(ctx, tx, Scope{ProjectID: v.ProjectID, TaskID: v.TaskID, PlanID: planID}, "decision", text); err != nil {
+			return err
+		}
+		return s.change(ctx, tx, "plan", v.ProjectID, v.TaskID)
+	})
 }
 
 func (v PlanView) IsReady() bool {
@@ -1372,8 +1438,18 @@ func planReady(v PlanView) []ReadyItem {
 		asked := ReadyItem{Check: name + " has reviewed the plan as it is now"}
 		// A consult started in the same second as the last change is taken to
 		// have read it: timestamps are to the second.
-		if !slices.ContainsFunc(v.Consults, func(c Consult) bool { return c.AgentType == need && c.State == "done" && c.StartedAt >= v.ChangedAt }) {
-			asked.Missing = append(asked.Missing, fmt.Sprintf("no answer from %s since the plan last changed: iwork consult %s \"<what to check>\"", name, need))
+		counted := v.ReviewCountedConsult > 0 && v.ReviewCountedAt >= v.ChangedAt
+		if !counted && !slices.ContainsFunc(v.Consults, func(c Consult) bool { return c.AgentType == need && c.State == "done" && c.StartedAt >= v.ChangedAt }) {
+			last, hasLast := v.lastReview()
+			switch comp, used := v.companion(need); {
+			case used && comp.Used >= comp.Max:
+				asked.Missing = append(asked.Missing, fmt.Sprintf("All %d of %s's consults for this plan are used: the operator can raise its limit in the plan template, or count its last review.", comp.Max, name))
+			default:
+				asked.Missing = append(asked.Missing, fmt.Sprintf("no answer from %s since the plan last changed: iwork consult %s \"<what to check>\"", name, need))
+			}
+			if hasLast {
+				asked.Countable, asked.CountableAt = last.ID, last.StartedAt
+			}
 		}
 		out = append(out, asked)
 	}

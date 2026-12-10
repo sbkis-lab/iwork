@@ -17,6 +17,7 @@ func (s *Server) planUIRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /plans/{id}", s.uiPlan)
 	m.HandleFunc("POST /plans", s.uiNewPlan)
 	m.HandleFunc("POST /plans/{id}/lead", s.uiStartPlanLead)
+	m.HandleFunc("POST /plans/{id}/count-review", s.uiCountPlanReview)
 }
 
 func (s *Server) uiPlan(w http.ResponseWriter, r *http.Request) {
@@ -113,6 +114,23 @@ func (s *Server) uiStartPlanLead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flash(w, r, cmp.Or(lastLine(out), "Started the lead of "+p.Ref()+"."))
+	back(w, r, to)
+}
+
+func (s *Server) uiCountPlanReview(w http.ResponseWriter, r *http.Request) {
+	p, err := s.store.ResolvePlan(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.uiStoreError(w, r, err)
+		return
+	}
+	to := fmt.Sprintf("/plans/%d", p.ID)
+	consult, _ := strconv.ParseInt(r.FormValue("consult"), 10, 64)
+	c, err := s.store.CountReview(r.Context(), p.ID, consult, r.FormValue("changed_at"))
+	if err != nil {
+		refuse(w, r, http.StatusConflict, storeMessage(err), to)
+		return
+	}
+	flash(w, r, "Counted review "+c.Ref()+" as covering the plan as it is now.")
 	back(w, r, to)
 }
 

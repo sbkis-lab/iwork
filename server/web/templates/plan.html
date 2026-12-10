@@ -26,7 +26,7 @@
     {{if $g.Asks}}<li class="warn"><a href="#decide"><b>{{len $g.Asks}}</b> open {{if eq (len $g.Asks) 1}}question{{else}}questions{{end}}</a></li>{{else}}<li><b>0</b> open questions</li>{{end}}
   </ul>
   <div class="plan-ready" id="ready">{{if $v.IsReady}}<span class="cr-chip t-good">ready</span> <span class="muted">Ready to execute: all {{len $v.Ready}} checks pass. Approving it is yours.</span>
-  {{else}}<span class="cr-chip t-warn">not ready</span> <span class="muted">{{len $g.Failing}} of {{len $v.Ready}} checks fail</span>{{range $i, $c := $g.Failing}}<details class="plan-check" id="ready-{{$i}}"><summary>{{$c.Check}}{{with $c.Missing}} <span class="count">{{len .}}</span>{{end}}</summary>{{with $c.Missing}}<ul>{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}</details>{{end}}{{end}}</div>
+  {{else}}<span class="cr-chip t-warn">not ready</span> <span class="muted">{{len $g.Failing}} of {{len $v.Ready}} checks fail</span>{{range $i, $c := $g.Failing}}<details class="plan-check" id="ready-{{$i}}"><summary>{{$c.Check}}{{with $c.Missing}} <span class="count">{{len .}}</span>{{end}}</summary>{{with $c.Missing}}<ul>{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}{{with $c.Countable}}<form method="post" action="/plans/{{$v.ID}}/count-review" hx-post="/plans/{{$v.ID}}/count-review" hx-swap="none"><input type="hidden" name="consult" value="{{.}}"><input type="hidden" name="changed_at" value="{{$v.ChangedAt}}"><button class="mini" title="Takes that answer as covering the plan as it is now, and records it as a decision">Count the last review (c{{.}}, {{ago $c.CountableAt}})</button></form>{{end}}</details>{{end}}{{end}}</div>
 </header>
 
 <div class="tabs plan-tabs" role="tablist" id="plan-tabs" aria-label="Parts of the plan">
