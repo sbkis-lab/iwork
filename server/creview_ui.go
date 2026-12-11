@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -427,8 +428,19 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 	}
 	clock := newPageClock()
 	defer clock.report(d["Here"].(string))
+	trees := make([]*reviewTree, len(c.PRs))
+	var wg sync.WaitGroup
+	for i, p := range c.PRs {
+		wg.Go(func() { trees[i], _ = s.reviewTree(ctx, p) })
+	}
+	wg.Wait()
+	clock.mark("diffs")
+	if !s.sizeSoon(trees...) {
+		d["Sizing"] = true
+	}
+	clock.mark(fmt.Sprintf("sizes (%d trees held)", s.treesHeld()))
 	moved := false
-	for _, p := range c.PRs {
+	for i, p := range c.PRs {
 		v := prView{ReviewPR: p, Picks: c.picks(p), Counts: outcomes(c, p)}
 		for _, k := range verdictsFor(p.Own) {
 			v.Verdicts = append(v.Verdicts, verdictView{k, verdictLabels[k], p.Verdict == k})
@@ -438,13 +450,8 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 			v.Moved, v.Fresh = p.news(pr)
 			moved = moved || v.Moved
 		}
-		if tree, err := s.reviewTree(ctx, p); err == nil {
-			clock.mark("diff " + p.Short())
-			size, ok := s.sizeSoon(tree)
-			clock.mark("size " + p.Short())
-			if !ok {
-				d["Sizing"] = true
-			}
+		if tree := trees[i]; tree != nil && tree.sized.Load() {
+			size := tree.size
 			for k, n := range size.Kinds {
 				kinds[k] += n
 			}
@@ -749,7 +756,7 @@ func (s *Server) uiCodeReviews(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if c.State == "submitted" || c.State == "closed" || c.StateClass() == "ended" {
+		if c.past() {
 			past = append(past, c)
 		} else {
 			open = append(open, c)

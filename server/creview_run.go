@@ -72,7 +72,7 @@ func (s *Server) reviewTree(ctx context.Context, p ReviewPR) (*reviewTree, error
 	}
 	slot := s.creviewTrees[key]
 	if slot == nil {
-		if len(s.creviewTrees) >= 16 {
+		if len(s.creviewTrees) >= maxTrees {
 			oldest := ""
 			for k, v := range s.creviewTrees {
 				if oldest == "" || v.used.Before(s.creviewTrees[oldest].used) {
@@ -336,6 +336,7 @@ type sizedFile struct {
 func (t *reviewTree) sizeOf(ctx context.Context) reviewSize {
 	t.sizeOnce.Do(func() {
 		ctx := context.WithoutCancel(ctx)
+		t.prefetch(ctx)
 		files := make([]sizedFile, len(t.Files))
 		quiet := make([]int, len(t.Files))
 		next := make(chan int)
@@ -362,6 +363,9 @@ func (t *reviewTree) sizeOf(ctx context.Context) reviewSize {
 			}
 		}
 		t.size = out
+		t.mu.Lock()
+		t.raw = nil
+		t.mu.Unlock()
 		t.sized.Store(true)
 	})
 	return t.size
@@ -389,30 +393,75 @@ func (t *reviewTree) sizeFile(ctx context.Context, f *FileDiff) (sizedFile, int)
 	return sizedFile{File: f, Kind: k, Lines: n}, quiet
 }
 
-// sizeSoon is sizeOf for a page: if it takes longer than a moment the page is
-// drawn without it and told when it is there.
-func (s *Server) sizeSoon(t *reviewTree) (reviewSize, bool) {
-	if t.sized.Load() {
-		return t.size, true
+// sizeSoon is sizeOf for a page, for all its trees at once: if that takes
+// longer than a moment the page is drawn without it and told when it is there.
+func (s *Server) sizeSoon(ts ...*reviewTree) bool {
+	var wg sync.WaitGroup
+	busy := false
+	for _, t := range ts {
+		if t != nil && !t.sized.Load() {
+			busy = true
+			wg.Go(func() { t.sizeOf(context.Background()) })
+		}
+	}
+	if !busy {
+		return true
 	}
 	done := make(chan struct{})
-	late := make(chan struct{})
 	go func() {
-		t.sizeOf(context.Background())
+		wg.Wait()
 		close(done)
-		select {
-		case <-late:
-			s.store.events.Publish(Event{Kind: "codereview", At: s.store.at()})
-		case <-time.After(5 * time.Second):
-		}
 	}()
 	select {
 	case <-done:
-		return t.size, true
+		return true
 	case <-time.After(1500 * time.Millisecond):
-		close(late)
-		return reviewSize{}, false
+		go func() {
+			<-done
+			s.store.events.Publish(Event{Kind: "codereview", At: s.store.at()})
+		}()
+		return false
 	}
+}
+
+// maxTrees is how many pull requests' code is kept read; a review holds one for
+// each PR and one for each earlier push its findings were made on.
+const maxTrees = 48
+
+// warmReviews reads the code of the newest open reviews as the server starts,
+// so the first look at one does not wait on git and highlighting.
+func (s *Server) warmReviews(ctx context.Context) {
+	cs, err := s.store.CodeReviews(ctx, "")
+	if err != nil {
+		return
+	}
+	// Newest first, as CodeReviews lists them.
+	for _, x := range cs {
+		if x.past() {
+			continue
+		}
+		c, err := s.store.CodeReview(ctx, x.ID)
+		if err != nil {
+			continue
+		}
+		for _, p := range c.PRs {
+			if ctx.Err() != nil || s.treesHeld() >= maxTrees/2 {
+				return
+			}
+			if t, err := s.reviewTree(ctx, p); err == nil {
+				t.sizeOf(ctx)
+			}
+		}
+		// Sized first, the page is drawn without telling every open panel to
+		// redraw; drawing it reads the earlier pushes its findings were made on.
+		s.reviewPage(ctx, c)
+	}
+}
+
+func (s *Server) treesHeld() int {
+	s.creviewMu.Lock()
+	defer s.creviewMu.Unlock()
+	return len(s.creviewTrees)
 }
 
 var assertRe = regexp.MustCompile(`(?i)assert|expect|should|\btest[_( ]|\bit\(|describe\(|raises|snapshot`)

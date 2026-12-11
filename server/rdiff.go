@@ -252,6 +252,36 @@ func gitBlob(ctx context.Context, dir, commit, path string) ([]byte, error) {
 	return gitRead(ctx, dir, nil, "cat-file", "blob", commit+":"+path)
 }
 
+// gitBlobs reads many blobs by id in one git process: starting one per file is
+// most of what reading a large change costs. A missing id is left out.
+func gitBlobs(ctx context.Context, dir string, oids []string) (map[string][]byte, error) {
+	out, err := gitRead(ctx, dir, []byte(strings.Join(oids, "\n")+"\n"), "cat-file", "--batch")
+	if err != nil {
+		return nil, err
+	}
+	got := map[string][]byte{}
+	for len(out) > 0 {
+		nl := bytes.IndexByte(out, '\n')
+		if nl < 0 {
+			break
+		}
+		head := strings.Fields(string(out[:nl]))
+		out = out[nl+1:]
+		if len(head) != 3 {
+			continue
+		}
+		n, err := strconv.Atoi(head[2])
+		if err != nil || n > len(out) {
+			return got, fmt.Errorf("git cat-file cut %s short", head[0])
+		}
+		if head[1] == "blob" {
+			got[head[0]] = out[:n:n]
+		}
+		out = bytes.TrimPrefix(out[n:], []byte("\n"))
+	}
+	return got, nil
+}
+
 // anchor is whether GitHub takes a comment on a line: it must be inside one of
 // the diff's hunks, on the side it is counted on.
 func (f *FileDiff) anchor(line int, old bool) bool {

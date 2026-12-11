@@ -296,6 +296,7 @@ func cmdServe(args []string) error {
 	go handler.catchUpTurns(handler.streams)
 	go handler.reviewLoop(handler.streams)
 	go handler.codeReviewLoop(handler.streams)
+	go handler.warmReviews(ctx)
 	handler.followHeld()
 	handler.forgetUploadsDaily()
 	handler.watchAccounts()

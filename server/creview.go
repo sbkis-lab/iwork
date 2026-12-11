@@ -457,6 +457,11 @@ func (c CodeReview) Cost() float64 {
 }
 
 // StateClass is the state the badge is coloured by.
+// past is a review the list shows under its past ones.
+func (c CodeReview) past() bool {
+	return c.State == "submitted" || c.State == "closed" || c.StateClass() == "ended"
+}
+
 func (c CodeReview) StateClass() string {
 	if c.Ended != "" && (c.State == "ready" || c.State == "failed") {
 		return "ended"

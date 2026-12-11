@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"html/template"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -211,6 +213,7 @@ type reviewTree struct {
 
 	mu      sync.Mutex
 	read    map[string]*sourceFile
+	raw     map[string][]byte
 	classAt map[string]map[string][]classAt
 
 	sizeOnce sync.Once
@@ -243,19 +246,63 @@ func (t *reviewTree) file(ctx context.Context, path string, old bool) (*sourceFi
 	key := commit + ":" + path
 	t.mu.Lock()
 	f := t.read[key]
+	body, fetched := t.raw[key]
+	delete(t.raw, key)
 	t.mu.Unlock()
 	if f != nil {
 		return f, nil
 	}
-	body, err := gitBlob(ctx, t.Dir, commit, path)
-	if err != nil {
-		return nil, err
+	if !fetched {
+		var err error
+		if body, err = gitBlob(ctx, t.Dir, commit, path); err != nil {
+			return nil, err
+		}
 	}
 	f = newSourceFile(path, body)
 	t.mu.Lock()
 	t.read[key] = f
 	t.mu.Unlock()
 	return f, nil
+}
+
+// prefetch reads the files sizing opens, in a few git processes rather than
+// one per file: both sides of each that is not told apart by its path.
+func (t *reviewTree) prefetch(ctx context.Context) {
+	keys := map[string][]string{}
+	add := func(commit, path, oid string) {
+		if path != "" && strings.Trim(oid, "0") != "" {
+			keys[oid] = append(keys[oid], commit+":"+path)
+		}
+	}
+	for _, f := range t.Files {
+		p := f.Path()
+		if f.Opaque || len(f.Hunks) == 0 || generatedPathRe.MatchString(p) || testPathRe.MatchString(p) || docsPathRe.MatchString(p) {
+			continue
+		}
+		add(t.Base, f.Old, f.OldOID)
+		add(t.Head, f.New, f.NewOID)
+	}
+	if len(keys) == 0 {
+		return
+	}
+	// A batch git fails is read file by file when opened. Batches keep one
+	// answer from holding a whole large change in memory at once.
+	oids := slices.Collect(maps.Keys(keys))
+	for batch := range slices.Chunk(oids, 256) {
+		got, _ := gitBlobs(ctx, t.Dir, batch)
+		t.mu.Lock()
+		if t.raw == nil {
+			t.raw = map[string][]byte{}
+		}
+		for oid, b := range got {
+			for _, k := range keys[oid] {
+				if t.read[k] == nil {
+					t.raw[k] = b
+				}
+			}
+		}
+		t.mu.Unlock()
+	}
 }
 
 // hunkLines draws a hunk, marking what changed inside a line where a run of

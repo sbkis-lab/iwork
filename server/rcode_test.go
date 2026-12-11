@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -88,6 +90,28 @@ func TestChangedSpan(t *testing.T) {
 	}
 	if _, _, _, ok := changedSpan("return nothing_alike", "x := 12"); ok {
 		t.Error("lines with little in common are not marked")
+	}
+}
+
+func TestSizingReadsTheFilesInOneGo(t *testing.T) {
+	r := newTestRepo(t)
+	base := r.commit(map[string]string{"a.py": "x = 1\n", "b.py": "y = 1\n", "same.py": "z = 1\n"})
+	head := r.commit(map[string]string{"a.py": "x = 2\n", "!b.py": "", "c.py": "w = 3\n", "README.md": "x\n"})
+	ctx := context.Background()
+	got, err := gitBlobs(ctx, r.dir, []string{r.git("rev-parse", head+":a.py"), strings.Repeat("1", 40), r.git("rev-parse", base+":b.py")})
+	if err != nil || len(got) != 2 || string(got[r.git("rev-parse", head+":a.py")]) != "x = 2\n" {
+		t.Fatalf("two blobs, the missing one left out: %v %q", err, got)
+	}
+	tree, err := loadTree(ctx, r.dir, base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.sizeOf(ctx)
+	if len(tree.raw) != 0 || tree.read[head+":c.py"] == nil || tree.read[base+":b.py"] == nil || tree.read[head+":README.md"] != nil {
+		t.Errorf("sizing reads what it opens, keeps nothing unread: raw %d, read %v", len(tree.raw), slices.Collect(maps.Keys(tree.read)))
+	}
+	if ls, err := tree.excerpt(ctx, "a.py", false, 1, 1, nil); err != nil || plainCode(ls) != "−1|x = 1\n+1|x = 2\n" {
+		t.Errorf("a prefetched file reads as one read alone: %v\n%s", err, plainCode(ls))
 	}
 }
 
