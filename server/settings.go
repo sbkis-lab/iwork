@@ -22,7 +22,8 @@ type SettingDef struct {
 	Label string
 	// Kind is number (the default), list (comma-separated logins), bool (on or
 	// off), choice (one of Options), model (a Claude model id, picked from the
-	// known ones) or agenttype (an agent type's slug).
+	// known ones), agenttype (an agent type's slug) or prices (lines of a model id
+	// and three prices).
 	Kind    string
 	Options []string
 	Help    string
@@ -54,17 +55,18 @@ const (
 	settingCodeReviewColleagueSubmit = "code_review_colleague_submit"
 	settingCodeReviewColleagueSend   = "code_review_colleague_send"
 	// Left from before review templates: the built-in one starts from them.
-	settingCodeReviewMaster = "code_review_master"
-	settingCodeReviewFinder = "code_review_finder"
-	settingCodeReviewCap    = "code_review_cap"
-	settingCleanupDays      = "cleanup_days"
-	settingRunAgents        = "run_agents"
-	settingNotifyApproved   = "notify_approved"
-	settingNotifyChanges    = "notify_changes_requested"
-	settingNotifyComments   = "notify_commented"
-	settingNotifyReview     = "notify_review_requested"
-	settingNotifyAssigned   = "notify_assigned"
-	settingNotifyStay       = "notify_stay"
+	settingCodeReviewMaster      = "code_review_master"
+	settingCodeReviewFinder      = "code_review_finder"
+	settingCodeReviewCap         = "code_review_cap"
+	settingCodeReviewCodexPrices = "code_review_codex_prices"
+	settingCleanupDays           = "cleanup_days"
+	settingRunAgents             = "run_agents"
+	settingNotifyApproved        = "notify_approved"
+	settingNotifyChanges         = "notify_changes_requested"
+	settingNotifyComments        = "notify_commented"
+	settingNotifyReview          = "notify_review_requested"
+	settingNotifyAssigned        = "notify_assigned"
+	settingNotifyStay            = "notify_stay"
 
 	defaultClassifierModel = "claude-haiku-5-5"
 )
@@ -126,6 +128,9 @@ var settingDefs = []SettingDef{
 		Help: "Counted from the newest PR of the change, so its other PRs join the same review. PRs are one change when one author opened them in different repositories with a shared branch or ticket, or when a description links a PR by its author or one you are asked to review. With Tell questions from reports on, Haiku reads a PR's description, when it has one, beside that author's other recent PRs."},
 	{Group: "Code reviews", Key: settingCodeReviewCap, Label: "Stop an agent's turn after", Unit: "dollars", Default: "10", Min: 0, Max: 500, ZeroMeans: "no limit",
 		Help: "At API list prices: a brake for a run gone wrong. A review usually costs a few dollars."},
+	{Group: "Code reviews", Key: settingCodeReviewCodexPrices, Label: "Codex prices", Kind: "prices",
+		Default: "gpt-6.2-sol 2.00 0.10 10.00\ngpt-6-luna 0.10 0.01 0.50",
+		Help:    "Codex reports tokens, not dollars. One model per line: model, then dollars per million input, cached input and output tokens. A Codex turn on a model not listed shows its tokens without a cost."},
 	{Group: "Clean up", Key: settingCleanupPRDays, Label: "Offer a task whose PRs are all closed after", Unit: "days", Default: "3", Min: 1, Max: 365,
 		Help: "Counted from its last activity, and only with no agent working or waiting on you and no open question."},
 	{Group: "Clean up", Key: settingCleanupDays, Label: "Offer a task with no PR after", Unit: "days", Default: "2", Min: 1, Max: 365,
@@ -172,6 +177,18 @@ func (d SettingDef) normalize(v string) (string, error) {
 			return "", invalidf("%s: '%s' is not an agent type", d.Label, v)
 		}
 		return v, nil
+	case "prices":
+		var lines []string
+		for _, line := range strings.Split(v, "\n") {
+			model, _, err := parseCodexPriceLine(line)
+			if err != nil {
+				return "", invalidf("%s: %v; each line is a model id, then dollars per million input, cached input and output tokens", d.Label, err)
+			}
+			if model != "" {
+				lines = append(lines, strings.Join(strings.Fields(line), " "))
+			}
+		}
+		return strings.Join(lines, "\n"), nil
 	case "model":
 		if v == "" {
 			return d.Default, nil
@@ -469,4 +486,13 @@ func (p PRSettings) WindowLabel() string {
 		return "the last day"
 	}
 	return fmt.Sprintf("the last %d days", p.WindowDays)
+}
+
+// codexPrices is the Codex prices setting as stored, or its default.
+func (s *Store) codexPrices(ctx context.Context) string {
+	if v, ok := s.settingValues(ctx)[settingCodeReviewCodexPrices]; ok {
+		return v
+	}
+	d, _ := settingDef(settingCodeReviewCodexPrices)
+	return d.Default
 }

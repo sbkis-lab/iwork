@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -674,6 +675,9 @@ func (s *Server) runReviewer(ctx context.Context, id int64, j reviewJob) (string
 		}
 	}
 	s.learnModel(&run)
+	if run.Agent == "codex" {
+		run.Cost = codexCost(parseCodexPrices(s.store.codexPrices(ctx)), run.Model, run.Tokens)
+	}
 	bg := context.WithoutCancel(ctx)
 	if e := s.store.endReviewRun(bg, id, run); e != nil && err == nil {
 		err = e
@@ -792,11 +796,13 @@ func (s *Server) execReviewer(ctx context.Context, id int64, run *ReviewRun, res
 	// Claude Code counts a resumed session's cost, and its limit, from the
 	// session's start.
 	var spent float64
+	var spentTokens Tokens
 	if resume {
 		if c, err := s.store.CodeReview(ctx, id); err == nil {
 			for _, r := range c.Runs {
 				if r.Session == run.Session {
 					spent += r.Cost
+					spentTokens = spentTokens.add(r.Tokens)
 				}
 			}
 		}
@@ -841,6 +847,7 @@ func (s *Server) execReviewer(ctx context.Context, id int64, run *ReviewRun, res
 	waitErr := cmd.Wait()
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	run.Cost = max(out.cost-spent, 0)
+	run.Tokens = out.tokens.minus(spentTokens)
 	run.Session = cmp.Or(out.session, run.Session)
 	said := errb.String() + " " + out.failed
 	switch {
@@ -864,6 +871,7 @@ func (s *Server) execReviewer(ctx context.Context, id int64, run *ReviewRun, res
 type reviewerOut struct {
 	text, failed, session string
 	cost                  float64
+	tokens                Tokens
 }
 
 // readReviewer follows an agent's event stream, Claude Code's or Codex's, and
@@ -891,7 +899,13 @@ func readReviewer(r interface{ Read([]byte) (int, error) }, agent string, doing 
 func readClaudeEvent(line []byte, out *reviewerOut, doing func(string)) {
 	var l struct {
 		streamLine
-		Cost float64 `json:"total_cost_usd"`
+		Cost       float64 `json:"total_cost_usd"`
+		ModelUsage map[string]struct {
+			Input      int64 `json:"inputTokens"`
+			Output     int64 `json:"outputTokens"`
+			Cached     int64 `json:"cacheReadInputTokens"`
+			CacheWrite int64 `json:"cacheCreationInputTokens"`
+		} `json:"modelUsage"`
 	}
 	if json.Unmarshal(line, &l) != nil {
 		return
@@ -906,6 +920,10 @@ func readClaudeEvent(line []byte, out *reviewerOut, doing func(string)) {
 		}
 	case "result":
 		out.cost = l.Cost
+		out.tokens = Tokens{}
+		for _, u := range l.ModelUsage {
+			out.tokens = out.tokens.add(Tokens{u.Input, u.Cached, u.CacheWrite, u.Output})
+		}
 		if l.IsError || (l.Subtype != "" && l.Subtype != "success") {
 			out.failed = cmp.Or(strings.TrimSpace(l.Result), map[string]string{"error_max_budget_usd": "it reached the spending limit in Settings"}[l.Subtype], strings.ReplaceAll(l.Subtype, "_", " "), "the agent failed")
 			return
@@ -920,7 +938,13 @@ func readCodexEvent(line []byte, out *reviewerOut, doing func(string)) {
 		ThreadID string `json:"thread_id"`
 		Message  string
 		Error    struct{ Message string }
-		Item     struct {
+		Usage    struct {
+			Input      int64 `json:"input_tokens"`
+			Cached     int64 `json:"cached_input_tokens"`
+			CacheWrite int64 `json:"cache_write_input_tokens"`
+			Output     int64 `json:"output_tokens"`
+		}
+		Item struct {
 			Type, Text, Command, Tool string
 			Arguments                 json.RawMessage
 		}
@@ -946,6 +970,9 @@ func readCodexEvent(line []byte, out *reviewerOut, doing func(string)) {
 		out.failed = cmp.Or(l.Error.Message, l.Message, "codex failed")
 	case "turn.completed":
 		out.failed = ""
+		// Codex's input count includes what was read from the cache, and its
+		// output count includes reasoning.
+		out.tokens = Tokens{max(l.Usage.Input-l.Usage.Cached, 0), l.Usage.Cached, l.Usage.CacheWrite, l.Usage.Output}
 	}
 }
 
@@ -1941,4 +1968,50 @@ func (s *Server) forgetCommits(ctx context.Context, c CodeReview) {
 			_ = s.gitWrite(ctx, dir, "update-ref", "-d", ref)
 		}
 	}
+}
+
+// codexPrice is dollars per million tokens.
+type codexPrice struct{ Input, Cached, Output float64 }
+
+// parseCodexPrices reads the Codex prices setting: one model per line, then its
+// prices for input, cached input and output. A line that does not fit is left
+// out; the setting is checked when it is saved.
+func parseCodexPrices(v string) map[string]codexPrice {
+	out := map[string]codexPrice{}
+	for _, line := range strings.Split(v, "\n") {
+		if model, p, err := parseCodexPriceLine(line); err == nil && model != "" {
+			out[model] = p
+		}
+	}
+	return out
+}
+
+// parseCodexPriceLine is one line of the setting; a blank line has no model.
+func parseCodexPriceLine(line string) (string, codexPrice, error) {
+	f := strings.Fields(line)
+	if len(f) == 0 {
+		return "", codexPrice{}, nil
+	}
+	if len(f) != 4 || !modelIDRe.MatchString(f[0]) {
+		return "", codexPrice{}, fmt.Errorf("'%s' is not a model id and three prices", strings.TrimSpace(line))
+	}
+	var n [3]float64
+	for i, x := range f[1:] {
+		v, err := strconv.ParseFloat(x, 64)
+		if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+			return "", codexPrice{}, fmt.Errorf("'%s' is not a price of at least 0", x)
+		}
+		n[i] = v
+	}
+	return f[0], codexPrice{n[0], n[1], n[2]}, nil
+}
+
+// codexCost is what a Codex turn cost at the listed prices, 0 for a model not
+// listed. Cache writes are charged as input.
+func codexCost(prices map[string]codexPrice, model string, t Tokens) float64 {
+	p, ok := prices[model]
+	if !ok {
+		return 0
+	}
+	return (float64(t.Input)*p.Input + float64(t.Cached)*p.Cached + float64(t.CacheWrite)*p.Input + float64(t.Output)*p.Output) / 1e6
 }

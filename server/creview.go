@@ -329,11 +329,78 @@ type ReviewNote struct {
 	CreatedAt string
 }
 
+// Tokens is what a turn used, the same for both agents: Input is uncached input,
+// Cached what was read from the cache, CacheWrite what was written to it, and
+// Output includes reasoning.
+type Tokens struct {
+	Input, Cached, CacheWrite, Output int64
+}
+
+func (t Tokens) Total() int64 { return t.Input + t.Cached + t.CacheWrite + t.Output }
+
+// Breakdown spells the counts out for a tooltip, leaving out any that are 0.
+func (t Tokens) Breakdown() string {
+	var parts []string
+	for _, p := range []struct {
+		n     int64
+		label string
+	}{{t.Input, "input"}, {t.Cached, "cached"}, {t.CacheWrite, "cache writes"}, {t.Output, "output"}} {
+		if p.n != 0 {
+			parts = append(parts, commas(p.n)+" "+p.label)
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+// commas writes n with thousands separators.
+func commas(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	if neg {
+		s = "-" + s
+	}
+	return s
+}
+
+// tokenCount is a short count for the page: 850, 12.3k, 1.2M.
+func tokenCount(n int64) string {
+	// tenths rounds half up, so 1,250,000 reads 1.3M.
+	short := func(n, unit int64, suffix string) string {
+		t := (n*10 + unit/2) / unit
+		out := strconv.FormatInt(t/10, 10)
+		if t%10 != 0 {
+			out += "." + strconv.FormatInt(t%10, 10)
+		}
+		return out + suffix
+	}
+	switch {
+	case n < 1000:
+		return strconv.FormatInt(n, 10)
+	case n < 999950: // from here it would round to 1000k
+		return short(n, 1000, "k")
+	}
+	return short(n, 1000000, "M")
+}
+
+func (t Tokens) add(o Tokens) Tokens {
+	return Tokens{t.Input + o.Input, t.Cached + o.Cached, t.CacheWrite + o.CacheWrite, t.Output + o.Output}
+}
+
+// minus is t less o, each kind floored at 0.
+func (t Tokens) minus(o Tokens) Tokens {
+	return Tokens{max(t.Input-o.Input, 0), max(t.Cached-o.Cached, 0), max(t.CacheWrite-o.CacheWrite, 0), max(t.Output-o.Output, 0)}
+}
+
 type ReviewRun struct {
 	ID                                        int64
 	Role, Step, Agent, Model, Effort, Session string
 	State, Note                               string
 	Cost                                      float64
+	Tokens                                    Tokens
 	StartedAt, FinishedAt                     string
 }
 
@@ -353,6 +420,7 @@ type Reviewer struct {
 	Role, Who string
 	Ran       []string
 	Cost      float64
+	Tokens    Tokens
 }
 
 func (r Reviewer) Now() string { return r.Ran[len(r.Ran)-1] }
@@ -377,6 +445,7 @@ func (c CodeReview) Reviewers() []Reviewer {
 				continue
 			}
 			v.Who, v.Cost = roleName(role), v.Cost+r.Cost
+			v.Tokens = v.Tokens.add(r.Tokens)
 			if ran := r.Ran(); len(v.Ran) == 0 || v.Now() != ran {
 				v.Ran = append(v.Ran, ran)
 			}
@@ -462,6 +531,14 @@ func (c CodeReview) Cost() float64 {
 	var sum float64
 	for _, r := range c.Runs {
 		sum += r.Cost
+	}
+	return sum
+}
+
+func (c CodeReview) Tokens() Tokens {
+	var sum Tokens
+	for _, r := range c.Runs {
+		sum = sum.add(r.Tokens)
 	}
 	return sum
 }
@@ -700,7 +777,7 @@ func findingLess(a, b Finding) bool {
 }
 
 func (s *Store) reviewRuns(ctx context.Context, id int64) ([]ReviewRun, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, role, step, agent, model, effort, session, state, note, cost_usd, started_at, coalesce(finished_at, '') FROM code_review_runs WHERE review_id = ? ORDER BY id`, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, role, step, agent, model, effort, session, state, note, cost_usd, input_tokens, cached_tokens, cache_write_tokens, output_tokens, started_at, coalesce(finished_at, '') FROM code_review_runs WHERE review_id = ? ORDER BY id`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -708,7 +785,7 @@ func (s *Store) reviewRuns(ctx context.Context, id int64) ([]ReviewRun, error) {
 	var out []ReviewRun
 	for rows.Next() {
 		var r ReviewRun
-		if err := rows.Scan(&r.ID, &r.Role, &r.Step, &r.Agent, &r.Model, &r.Effort, &r.Session, &r.State, &r.Note, &r.Cost, &r.StartedAt, &r.FinishedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Role, &r.Step, &r.Agent, &r.Model, &r.Effort, &r.Session, &r.State, &r.Note, &r.Cost, &r.Tokens.Input, &r.Tokens.Cached, &r.Tokens.CacheWrite, &r.Tokens.Output, &r.StartedAt, &r.FinishedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -1177,7 +1254,7 @@ func (s *Store) startReviewRun(ctx context.Context, id int64, r ReviewRun) (Revi
 
 func (s *Store) endReviewRun(ctx context.Context, id int64, r ReviewRun) error {
 	return s.reviewWrite(ctx, id, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE code_review_runs SET state = ?, note = ?, session = ?, model = ?, effort = ?, cost_usd = ?, finished_at = ? WHERE id = ?`, r.State, r.Note, r.Session, r.Model, r.Effort, r.Cost, s.at(), r.ID)
+		_, err := tx.ExecContext(ctx, `UPDATE code_review_runs SET state = ?, note = ?, session = ?, model = ?, effort = ?, cost_usd = ?, input_tokens = ?, cached_tokens = ?, cache_write_tokens = ?, output_tokens = ?, finished_at = ? WHERE id = ?`, r.State, r.Note, r.Session, r.Model, r.Effort, r.Cost, r.Tokens.Input, r.Tokens.Cached, r.Tokens.CacheWrite, r.Tokens.Output, s.at(), r.ID)
 		return err
 	})
 }
