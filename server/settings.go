@@ -48,6 +48,11 @@ const (
 	settingCodeReviewAuto   = "code_review_auto"
 	settingCodeReviewOwn    = "code_review_auto_own"
 	settingCodeReviewSettle = "code_review_settle"
+
+	settingCodeReviewOwnSubmit       = "code_review_own_submit"
+	settingCodeReviewOwnSend         = "code_review_own_send"
+	settingCodeReviewColleagueSubmit = "code_review_colleague_submit"
+	settingCodeReviewColleagueSend   = "code_review_colleague_send"
 	// Left from before review templates: the built-in one starts from them.
 	settingCodeReviewMaster = "code_review_master"
 	settingCodeReviewFinder = "code_review_finder"
@@ -68,7 +73,14 @@ const (
 const notifyGroup = "Browser notifications"
 
 // settingGroups is the order the form shows its sections in.
-var settingGroups = []string{notifyGroup, "Agents", "Pull requests", "PR comment triage", "Code reviews", "Clean up", "Search"}
+var settingGroups = []string{notifyGroup, "Agents", "Pull requests", "PR comment triage", ownReviewsGroup, colleagueReviewsGroup, "Code reviews", "Clean up", "Search"}
+
+const (
+	ownReviewsGroup       = "Code reviews: your own PRs"
+	colleagueReviewsGroup = "Code reviews: colleagues' PRs"
+)
+
+var sendChoices = []string{"blocking", "blocking and should fix", "all"}
 
 var settingDefs = []SettingDef{
 	{Group: notifyGroup, Key: settingNotifyApproved, Label: "Someone approves your PR", Kind: "bool", Default: "on",
@@ -98,10 +110,18 @@ var settingDefs = []SettingDef{
 		Help: "One of the types on the Agents page, where its instructions, model and effort are set. It runs read-only on Claude Code."},
 	{Group: "PR comment triage", Key: settingReviewIgnore, Label: "Ignore comments from", Kind: "list", Default: "codecov[bot], dependabot[bot], renovate[bot], vercel[bot], netlify[bot], changeset-bot[bot]",
 		Help: "Logins whose comments are status reports, not review. github-actions is left out on purpose: its schema-diff comment flags breaking changes."},
-	{Group: "Code reviews", Key: settingCodeReviewAuto, Label: "Review a colleague's PR when you are asked for one", Kind: "bool", Default: "off",
-		Help: "Asked of you by name, after you turn this on. It is ready when you open it, with the other PRs of the same change. Nothing is ever posted by itself."},
-	{Group: "Code reviews", Key: settingCodeReviewOwn, Label: "Review your own PRs when they open", Kind: "bool", Default: "off",
-		Help: "Those opened after you turn this on; a draft once it is ready. You hand what it finds to the PR's agent. Nothing is ever posted by itself."},
+	{Group: ownReviewsGroup, Key: settingCodeReviewOwn, Label: "Review your own PRs when they open", Kind: "bool", Default: "off",
+		Help: "Those opened after you turn this on; a draft once it is ready. Starting a review sends nothing: you hand what it finds to the PR's agent, unless the next setting does."},
+	{Group: ownReviewsGroup, Key: settingCodeReviewOwnSubmit, Label: "Hand the findings to the PR's agent by itself", Kind: "bool", Default: "off",
+		Help: "Only on reviews iwork started by itself for a PR it covers, and only those that start after you turn this on. When the review is ready, and again when an update finds something new, the new findings of the kinds chosen below that have a comment are written into a document in the PR's task, and its agent is told to read it and fix each one. Nothing is posted on GitHub. It leaves alone a PR you chose a verdict for, wrote a summary for or ticked a finding on, and findings you dismissed or that were sent before. One that fails is not tried again."},
+	{Group: ownReviewsGroup, Key: settingCodeReviewOwnSend, Label: "Findings it hands over", Kind: "choice", Options: sendChoices, Default: "blocking and should fix",
+		Help: "All includes questions."},
+	{Group: colleagueReviewsGroup, Key: settingCodeReviewAuto, Label: "Review a colleague's PR when you are asked for one", Kind: "bool", Default: "off",
+		Help: "Asked of you by name, after you turn this on. It is ready when you open it, with the other PRs of the same change. Starting a review posts nothing on GitHub; only the next setting does."},
+	{Group: colleagueReviewsGroup, Key: settingCodeReviewColleagueSubmit, Label: "Post the findings on GitHub by itself", Kind: "bool", Default: "off",
+		Help: "Only on reviews iwork started by itself because you were asked, and only those that start after you turn this on. When the review is ready, and again after an update only once your review is requested again, the new findings of the kinds chosen below that have a comment are posted under your GitHub account as a review with comments, without you reading them first; an @name in them is put in code so nobody is notified. It never approves and never requests changes. It leaves alone a PR you chose a verdict for, wrote a summary for or ticked a finding on, and findings you dismissed or that were sent before. One that fails is not tried again."},
+	{Group: colleagueReviewsGroup, Key: settingCodeReviewColleagueSend, Label: "Findings it posts", Kind: "choice", Options: sendChoices, Default: "blocking and should fix",
+		Help: "All includes questions."},
 	{Group: "Code reviews", Key: settingCodeReviewSettle, Label: "Wait before starting one", Unit: "minutes", Default: "10", Min: 1, Max: 240,
 		Help: "Counted from the newest PR of the change, so its other PRs join the same review. PRs are one change when one author opened them in different repositories with a shared branch or ticket, or when a description links a PR by its author or one you are asked to review. With Tell questions from reports on, Haiku reads a PR's description, when it has one, beside that author's other recent PRs."},
 	{Group: "Code reviews", Key: settingCodeReviewCap, Label: "Stop an agent's turn after", Unit: "dollars", Default: "10", Min: 0, Max: 500, ZeroMeans: "no limit",

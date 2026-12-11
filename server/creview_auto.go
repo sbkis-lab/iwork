@@ -20,8 +20,8 @@ import (
 // newest PR of its change, so the PRs of one change that open minutes apart
 // end in one review, or join the open review one of them is in already. PRs are
 // one change when reviewTogether says so, when a description links another,
-// or, failing both, when the classifier reads them as one. Nothing is ever
-// posted by itself.
+// or, failing both, when the classifier reads them as one. Starting one sends
+// nothing; autoSubmit does, where its own setting is on.
 
 const (
 	// Another PR by the same author is put to the classifier when it opened
@@ -68,12 +68,9 @@ type autoAnswer struct {
 
 func prKey(r PRRef) string { return strings.ToLower(r.String()) }
 
-func (c CodeReviewSettings) autoColleagues() bool { return c.Auto && c.AutoSince != "" }
-func (c CodeReviewSettings) autoOwn() bool        { return c.Own && c.OwnSince != "" }
-
 func (s *Server) autoReview(ctx context.Context) {
 	set := s.store.CodeReviewSettings(ctx)
-	if !set.autoColleagues() && !set.autoOwn() {
+	if !set.Colleagues.starts() && !set.Own.starts() {
 		return
 	}
 	reviews := s.openReviews(ctx)
@@ -106,15 +103,15 @@ func autoTrigger(set CodeReviewSettings, account string, mine map[string]bool, r
 		return ""
 	}
 	if mine[strings.ToLower(p.Author)] {
-		if at := max(p.CreatedAt, ready[prKey(p.Ref())]); set.autoOwn() && at >= set.OwnSince {
+		if at := max(p.CreatedAt, ready[prKey(p.Ref())]); set.Own.starts() && at >= set.Own.StartSince {
 			return at
 		}
 		return ""
 	}
-	if !set.autoColleagues() || account == "" || !p.WaitingFor(account) {
+	if !set.Colleagues.starts() || account == "" || !p.WaitingFor(account) {
 		return ""
 	}
-	if at := p.RequestedAt(account); at >= set.AutoSince {
+	if at := p.RequestedAt(account); at >= set.Colleagues.StartSince {
 		return at
 	}
 	return ""
@@ -378,6 +375,231 @@ func (s *Server) autoJoin(ctx context.Context, id int64, refs []PRRef) {
 	if len(added) > 0 {
 		s.doUpdate(ctx, id, added)
 	}
+}
+
+// autoSubmit sends what one read of a review iwork started found, the findings
+// with an ID above after, where the policy of the PR's audience says to: on the
+// operator's own PR to its agent, on a colleague's as a comment review, never
+// an approval or a change request. Each PR goes on its own, so one that fails
+// leaves the others to go. Each read is tried once, as later reads pass only
+// their own findings; the review's log says what happened.
+func (s *Server) autoSubmit(ctx context.Context, id, after int64) {
+	c, err := s.store.CodeReview(ctx, id)
+	if err != nil || c.StartedBy != "iwork" || c.State != "ready" {
+		return
+	}
+	for _, p := range c.PRs {
+		s.autoSend(ctx, id, p.Ref(), after)
+	}
+}
+
+// autoSend sends one PR's new findings if it is still the auto-review's to
+// send: one the auto-review covers, whose audience sends by itself, and on
+// which the operator has not started settling it, by a verdict, a summary or a
+// finding ticked.
+func (s *Server) autoSend(ctx context.Context, id int64, ref PRRef, after int64) {
+	set := s.store.CodeReviewSettings(ctx)
+	c, err := s.store.CodeReview(ctx, id)
+	if err != nil {
+		return
+	}
+	p, ok := c.pr(ref.String())
+	if !ok {
+		return
+	}
+	pol := set.For(p.Own)
+	verdict, did := "comment", "posted as a comment review"
+	if p.Own {
+		verdict, did = "agent", "handed to its agent"
+	}
+	if !pol.submits() || c.StartedBy != "iwork" || c.State != "ready" || c.CreatedAt < pol.SubmitSince || !s.autoCovers(ctx, set, ref) {
+		return
+	}
+	var ids []int64
+	for _, f := range c.Findings {
+		if f.ID > after && f.Number == p.Number && strings.EqualFold(f.Repo, p.Repo) && f.State == "open" && f.Stale == "" && strings.TrimSpace(f.Comment) != "" && slices.Contains(pol.Severities, f.Severity) {
+			ids = append(ids, f.ID)
+		}
+	}
+	if len(ids) == 0 || autoSettled(c, *p, ids) != nil || p.Verdict != "" && !(p.Own && p.Verdict == "agent") {
+		return
+	}
+	// The operator may have chosen a verdict meanwhile; only the own PR's agent
+	// verdict, which a later round sets by itself, is taken as it is.
+	claimed, err := s.store.claimVerdict(ctx, id, ref, verdict)
+	if err != nil || !claimed && (!p.Own || p.Verdict != verdict) {
+		return
+	}
+	var refs []string
+	if err = s.store.pickOpen(ctx, id, ids); err == nil {
+		c, err = s.store.CodeReview(ctx, id)
+	}
+	for _, f := range c.picks(*p) {
+		if err == nil && slices.Contains(ids, f.ID) {
+			refs = append(refs, f.Ref())
+		}
+	}
+	if len(refs) == 0 {
+		if claimed {
+			_ = s.store.releaseVerdict(ctx, id, ref, verdict)
+		}
+		return
+	}
+	what := fmt.Sprintf("%s on %s, %s", strings.Join(refs, ", "), p.Short(), did)
+	note := "Sent automatically: " + what + "."
+	if _, err := s.sendReviews(ctx, id, []PRRef{ref}, autoChoose(ids, verdict)); err != nil {
+		// Unsent, the PR waits for the operator's verdict like any other.
+		if claimed {
+			_ = s.store.releaseVerdict(ctx, id, ref, verdict)
+		}
+		note = "Not sent automatically: " + what + ". " + sentence(strings.TrimPrefix(err.Error(), ErrConflict.Error()+": ")) +
+			" It is not tried again; what was ticked stays for you to send from this page."
+	}
+	_, _ = s.store.AddReviewNote(ctx, id, "iwork", note, "")
+}
+
+// autoSettled says why a PR is the operator's to send now, if it is: it is
+// sent, or they wrote its summary or ticked a finding of their own on it.
+func autoSettled(c CodeReview, p ReviewPR, ids []int64) error {
+	switch {
+	case p.PostState != "":
+		return conflictf("%s is sent or being sent", p.Short())
+	case strings.TrimSpace(p.Summary) != "":
+		return conflictf("%s has a summary you wrote", p.Short())
+	case slices.ContainsFunc(c.picks(p), func(f Finding) bool { return !slices.Contains(ids, f.ID) }):
+		return conflictf("%s has findings you ticked", p.Short())
+	}
+	return nil
+}
+
+// autoChoose sends the findings ids alone, and only with the verdict the
+// auto-review sets; it is asked again once the PR is claimed, so whatever the
+// operator did meanwhile wins.
+func autoChoose(ids []int64, verdict string) func(CodeReview, ReviewPR) ([]Finding, error) {
+	return func(c CodeReview, p ReviewPR) ([]Finding, error) {
+		if err := autoSettled(c, p, ids); err != nil {
+			return nil, err
+		}
+		if p.Verdict != verdict {
+			return nil, conflictf("%s has a verdict you chose", p.Short())
+		}
+		var out []Finding
+		for _, f := range c.picks(p) {
+			if !p.Own {
+				f.Comment = quietMentions(f.Comment)
+			}
+			out = append(out, f)
+		}
+		if len(out) == 0 {
+			return nil, conflictf("nothing on %s is left to send", p.Short())
+		}
+		return out, nil
+	}
+}
+
+// autoCovers is whether the auto-review would start a review of the PR itself:
+// a colleague's asked of the operator, or the operator's own, each since its
+// setting was turned on. One that only joined by a link is not.
+func (s *Server) autoCovers(ctx context.Context, set CodeReviewSettings, ref PRRef) bool {
+	pr, err := s.store.PR(ctx, ref)
+	if err != nil {
+		return false
+	}
+	s.auto.mu.Lock()
+	ready := maps.Clone(s.auto.ready)
+	s.auto.mu.Unlock()
+	return autoTrigger(set, s.store.GHAccount(ctx), s.store.ghAccounts(ctx), ready, pr) != ""
+}
+
+var (
+	// A login, or org/team, not ending in punctuation; what comes before it must
+	// not be a letter or digit, as in an email address.
+	mentionRe = regexp.MustCompile(`(^|[^A-Za-z0-9])@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:/[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?)?)`)
+	// URLs, link destinations and autolinks, where an @ is part of an address.
+	addressRe     = regexp.MustCompile(`(?i)(?:https?|ftp)://[^\s<>]*|www\.[^\s<>]*|\]\([^)\s]*\)|<[^>\s]*>`)
+	backtickRunRe = regexp.MustCompile("`+")
+	blankLineRe   = regexp.MustCompile(`\n[ \t]*\n`)
+)
+
+// quietMentions puts each @name in code, so a comment an agent wrote from what
+// a pull request says notifies nobody under the operator's name. Fenced
+// blocks, inline code and addresses are left as they are.
+func quietMentions(text string) string {
+	var out, para []string
+	flush := func() {
+		if para != nil {
+			out = append(out, quietProse(strings.Join(para, "\n")))
+			para = nil
+		}
+	}
+	fence := ""
+	for _, line := range strings.Split(text, "\n") {
+		t := strings.TrimLeft(line, " \t")
+		switch {
+		case fence != "":
+			if strings.HasPrefix(t, fence) && strings.TrimRight(strings.TrimLeft(t, fence[:1]), " \t") == "" {
+				fence = ""
+			}
+			out = append(out, line)
+		default:
+			if fence = codeFenceRe.FindString(t); fence != "" {
+				flush()
+				out = append(out, line)
+				continue
+			}
+			para = append(para, line)
+		}
+	}
+	flush()
+	return strings.Join(out, "\n")
+}
+
+// quietProse quiets text without fenced blocks, a paragraph at a time, since an
+// inline code span can cross a line but not a blank one.
+func quietProse(text string) string {
+	var b strings.Builder
+	at := 0
+	for _, gap := range append(blankLineRe.FindAllStringIndex(text, -1), []int{len(text), len(text)}) {
+		b.WriteString(quietParagraph(text[at:gap[0]]))
+		b.WriteString(text[gap[0]:gap[1]])
+		at = gap[1]
+	}
+	return b.String()
+}
+
+func quietParagraph(p string) string {
+	// Spans to keep: each code span, closed by the next run of as many
+	// backticks (a run with none is a literal backtick), then each address.
+	var keep [][2]int
+	runs := backtickRunRe.FindAllStringIndex(p, -1)
+	for i := 0; i < len(runs); i++ {
+		n := runs[i][1] - runs[i][0]
+		for j := i + 1; j < len(runs); j++ {
+			if runs[j][1]-runs[j][0] == n {
+				keep = append(keep, [2]int{runs[i][0], runs[j][1]})
+				i = j
+				break
+			}
+		}
+	}
+	var b strings.Builder
+	at := 0
+	prose := func(s string) {
+		last := 0
+		for _, m := range addressRe.FindAllStringIndex(s, -1) {
+			b.WriteString(mentionRe.ReplaceAllString(s[last:m[0]], "$1`@$2`"))
+			b.WriteString(s[m[0]:m[1]])
+			last = m[1]
+		}
+		b.WriteString(mentionRe.ReplaceAllString(s[last:], "$1`@$2`"))
+	}
+	for _, k := range keep {
+		prose(p[at:k[0]])
+		b.WriteString(p[k[0]:k[1]])
+		at = k[1]
+	}
+	prose(p[at:])
+	return b.String()
 }
 
 // try says whether what key names may be attempted now and records it, so one

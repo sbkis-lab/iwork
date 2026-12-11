@@ -68,7 +68,8 @@ func buildReview(p ReviewPR, picks []Finding, onLine func(path string, line int,
 			if f.OldSide {
 				commit = p.BaseOID
 			}
-			body = append(body, fmt.Sprintf("[%s:%d](https://github.com/%s/blob/%s/%s#L%d): %s", f.Path, f.Line, p.Repo, commit, (&url.URL{Path: f.Path}).EscapedPath(), f.Line, text))
+			// In code, a path such as @scope/pkg mentions nobody.
+			body = append(body, fmt.Sprintf("[%s](https://github.com/%s/blob/%s/%s#L%d): %s", codeSpan(fmt.Sprintf("%s:%d", f.Path, f.Line)), p.Repo, commit, (&url.URL{Path: f.Path}).EscapedPath(), f.Line, text))
 		}
 	}
 	// GitHub wants words with a comment or a change request.
@@ -77,6 +78,19 @@ func buildReview(p ReviewPR, picks []Finding, onLine func(path string, line int,
 	}
 	out.Body = strings.Join(body, "\n\n")
 	return out
+}
+
+// codeSpan is s as Markdown inline code, fenced by more backticks than it holds.
+func codeSpan(s string) string {
+	longest := 0
+	for _, run := range backtickRunRe.FindAllString(s, -1) {
+		longest = max(longest, len(run))
+	}
+	fence := strings.Repeat("`", longest+1)
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") {
+		s = " " + s + " "
+	}
+	return fence + s + fence
 }
 
 // githubLines asks GitHub for its diff of the commits reviewed, since a comment
@@ -177,6 +191,13 @@ func (s *Store) endPost(ctx context.Context, id int64, ref PRRef, state, note, l
 // submitReview sends the reviews of the PRs given, or of every PR that is
 // settled and not sent yet, and says how each went.
 func (s *Server) submitReview(ctx context.Context, id int64, refs []PRRef) (string, error) {
+	return s.sendReviews(ctx, id, refs, func(c CodeReview, p ReviewPR) ([]Finding, error) { return c.picks(p), nil })
+}
+
+// sendReviews is submitReview with the findings each PR's review carries chosen
+// by choose, which can refuse to send a PR as it is; it is asked again once the
+// PR is claimed, when nothing about it can change any more.
+func (s *Server) sendReviews(ctx context.Context, id int64, refs []PRRef, choose func(CodeReview, ReviewPR) ([]Finding, error)) (string, error) {
 	c, err := s.store.CodeReview(ctx, id)
 	if err != nil {
 		return "", err
@@ -200,7 +221,10 @@ func (s *Server) submitReview(ctx context.Context, id int64, refs []PRRef) (stri
 			continue
 		}
 		// Everything is checked before anything is sent.
-		switch picks := c.picks(p); {
+		picks, refused := choose(c, p)
+		switch {
+		case refused != nil:
+			return "", refused
 		case p.PostState == "posted":
 			return "", conflictf("the review of %s has been submitted", p.Short())
 		case p.PostState == "posting":
@@ -241,12 +265,14 @@ func (s *Server) submitReview(ctx context.Context, id int64, refs []PRRef) (stri
 			failed = append(failed, p.Short()+" is already being sent.")
 			continue
 		}
-		picks := c.picks(p)
+		picks, err := choose(c, p)
 		var link, note string
 		unsure := false
-		if p.Verdict == "agent" {
+		switch {
+		case err != nil:
+		case p.Verdict == "agent":
 			err = s.handReview(ctx, c, p, picks)
-		} else {
+		default:
 			link, unsure, err = s.postReview(ctx, p, picks)
 		}
 		state := "posted"

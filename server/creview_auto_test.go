@@ -152,7 +152,7 @@ func TestAutoReviewStartsForColleaguesAndOwnPRsAfterEachIsTurnedOn(t *testing.T)
 
 	r.now = start
 	r.set(settingCodeReviewAuto, "on")
-	if set := r.store.CodeReviewSettings(ctx); !set.Auto || set.Own || set.AutoSince != start.Format(time.RFC3339) || set.Settle != 10*time.Minute {
+	if set := r.store.CodeReviewSettings(ctx); !set.Colleagues.Start || set.Own.Start || set.Colleagues.StartSince != start.Format(time.RFC3339) || set.Settle != 10*time.Minute {
 		t.Fatalf("settings: %+v", set)
 	}
 	r.now = start.Add(20 * time.Minute)
@@ -164,7 +164,7 @@ func TestAutoReviewStartsForColleaguesAndOwnPRsAfterEachIsTurnedOn(t *testing.T)
 	r.set(settingCodeReviewAuto, "off")
 	r.set(settingCodeReviewOwn, "on")
 	ownSince := r.now
-	if set := r.store.CodeReviewSettings(ctx); set.Auto || !set.Own || set.OwnSince != ownSince.Format(time.RFC3339) {
+	if set := r.store.CodeReviewSettings(ctx); set.Colleagues.Start || !set.Own.Start || set.Own.StartSince != ownSince.Format(time.RFC3339) {
 		t.Fatalf("settings: %+v", set)
 	}
 	r.pr("acme/api#6", "me", "f", r.at(1), "")
@@ -406,7 +406,8 @@ func TestAutoReviewStartsApartFromAStoppedReviewOnce(t *testing.T) {
 func TestAutoReviewSettingsAreOnTheSettingsPage(t *testing.T) {
 	s, c := newTestServer(t, ServeConfig{})
 	_, page := c.do("GET", "/settings", nil, nil)
-	for _, want := range []string{`name="code_review_auto"`, `name="code_review_auto_own"`, `name="code_review_settle"`, "Review a colleague&#39;s PR when you are asked for one", "Review your own PRs when they open"} {
+	for _, want := range []string{`name="code_review_auto"`, `name="code_review_auto_own"`, `name="code_review_settle"`, "Review a colleague&#39;s PR when you are asked for one", "Review your own PRs when they open",
+		`name="code_review_own_submit"`, `name="code_review_colleague_send"`, "Code reviews: your own PRs", "Code reviews: colleagues&#39; PRs", "never approves"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the settings page lacks %q", want)
 		}
@@ -414,7 +415,7 @@ func TestAutoReviewSettingsAreOnTheSettingsPage(t *testing.T) {
 	if err := s.SetSettings(context.Background(), map[string]string{settingCodeReviewOwn: "on"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, page = c.do("GET", "/review", nil, nil); !strings.Contains(page, "A review starts by itself for your own PR when it opens.") {
+	if _, page = c.do("GET", "/review", nil, nil); !strings.Contains(page, "A review starts by itself for your own PR when it opens. Nothing is sent unless you send it.") {
 		t.Errorf("the reviews page says what starts by itself")
 	}
 }

@@ -68,6 +68,8 @@ type reviewGH struct {
 	patch  string
 	posted []ghReview
 	fail   error
+	// failOn limits fail to the posts whose arguments contain it.
+	failOn string
 	list   string
 	talk   string
 }
@@ -90,7 +92,7 @@ func (g *reviewGH) run(_ context.Context, args ...string) ([]byte, error) {
 		if g.during != nil {
 			g.during()
 		}
-		if g.fail != nil {
+		if g.fail != nil && strings.Contains(line, g.failOn) {
 			return nil, g.fail
 		}
 		b, err := os.ReadFile(args[len(args)-1])
@@ -400,7 +402,7 @@ func TestCodeReviewFromStartToGitHub(t *testing.T) {
 	}
 	api, web := r.gh.posted[0], r.gh.posted[1]
 	if api.Event != "REQUEST_CHANGES" || len(api.Comments) != 1 || api.Comments[0] != (ghReviewComment{"app/leases.py", 10, "RIGHT", "My own words."}) || api.CommitID != c.PRs[0].HeadOID ||
-		!strings.HasPrefix(api.Body, "Two things.\n\n[app/migrations/0002_drop.py:2](https://github.com/acme/api/blob/") || !strings.HasSuffix(api.Body, "Copy the dates first.") {
+		!strings.HasPrefix(api.Body, "Two things.\n\n[`app/migrations/0002_drop.py:2`](https://github.com/acme/api/blob/") || !strings.HasSuffix(api.Body, "Copy the dates first.") {
 		t.Errorf("api's review: %+v", api)
 	}
 	if web.Event != "APPROVE" || web.Body != "" || len(web.Comments) != 0 {

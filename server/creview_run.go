@@ -1246,7 +1246,10 @@ func (s *Server) firstRead(ctx context.Context, id int64) error {
 	if len(failed) > 0 {
 		note = sentence("Not every agent could finish, so this review is without them. " + strings.Join(failed, "; "))
 	}
-	_, err = s.store.moveCodeReview(ctx, id, active, "ready", note)
+	moved, err := s.store.moveCodeReview(ctx, id, active, "ready", note)
+	if moved && err == nil {
+		s.autoSubmit(context.WithoutCancel(ctx), id, 0)
+	}
 	return err
 }
 
@@ -1450,7 +1453,9 @@ func (s *Server) doUpdate(ctx context.Context, id int64, added []PRRef) {
 				to = "ready"
 			}
 		}
-		_, _ = s.store.moveCodeReview(bg, id, []string{"checking"}, to, note)
+		if moved, _ := s.store.moveCodeReview(bg, id, []string{"checking"}, to, note); moved && to == "ready" && err == nil {
+			s.autoSubmit(bg, id, before.lastFinding())
+		}
 	}
 }
 

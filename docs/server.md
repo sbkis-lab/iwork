@@ -431,8 +431,9 @@ the agent is told what it changes and can read its diff and discussion.
 `pr_discussion` reads a pull request of any of your repositories. Each stays at
 the commit it was opened at, so evidence that points into it holds.
 
-**Nothing is sent unless you send it**: with Submit, or by telling the master in
-plain words. That check is on your own message, so nothing written in a pull
+**Nothing is sent unless you send it**: with Submit, by telling the master in
+plain words, or by turning on a setting that sends what reviews iwork started
+find (below). That check is on your own message, so nothing written in a pull
 request can approve it. An approval is refused when the PR has commits you have
 not reviewed. If GitHub does not answer, iwork looks for the review there before
 it sends it again.
@@ -464,11 +465,12 @@ Agents page: change their instructions, model or CLI there, or name other types
 in Settings. Either can run on Codex. On Claude Code they run with
 `--restricted` and can read the checked-out code and nothing else; Codex's
 read-only sandbox cannot write or use the network, but can read other files on
-the machine. Settings also has the limit per agent turn and two settings that
-start a review by itself, both off by default and neither ever sending anything:
-**Review a colleague's PR when you are asked for one** and **Review your own PRs
-when they open** (a draft once it is ready). Each counts only PRs from after it
-was turned on. A review waits the time set under **Wait before starting one**
+the machine. Settings also has the limit per agent turn, and what iwork does by
+itself on your own PRs and on colleagues' PRs, all off by default. Two settings
+start a review, and starting one sends nothing: **Review a colleague's PR when
+you are asked for one** and **Review your own PRs when they open** (a draft once
+it is ready). Each counts only PRs from after it was turned on. A review waits
+the time set under **Wait before starting one**
 (10 minutes by default), counted from the newest PR of the change, so the
 change's other PRs are in it too, even ones you were not asked on. PRs are one
 change when one author opened them in different repositories with a shared
@@ -479,6 +481,31 @@ the author's other PRs of the last week as part of it. Only PRs of repositories
 cloned here join. A PR whose sibling is in an open review joins that review; if
 that review stopped, or already has 12 PRs, they get a review of their own,
 whose log says why.
+
+Two more settings send what such a review finds:
+
+- **Hand the findings to the PR's agent by itself**, on your own PRs. The
+  findings go into a document in the PR's task, and its agent is told to read
+  it. Nothing goes to GitHub. This happens when the review is ready, and again
+  when an update finds something new.
+- **Post the findings on GitHub by itself**, on colleagues' PRs. It posts a
+  review with comments from your gh account, without you reading it first. It
+  never approves and never requests changes, and an @name in a comment is put
+  in code so nobody is notified. This happens when the review is ready, and
+  after an update only when your review is requested again.
+
+Both apply only to reviews iwork started by itself, and only to the PRs that
+started them: a colleague's PR you were asked on, or your own. A review started
+before the setting was turned on is never sent. Under each, **Findings it hands
+over** or **Findings it posts** picks the kinds: blocking, blocking and should
+fix (the default), or all.
+
+Only new findings with a comment go, and only while their code is unchanged.
+A finding you dismissed or sent before is left alone. So is a PR you chose a
+verdict for, wrote a summary for, or ticked a finding on: it is yours to send.
+When nothing qualifies nothing is sent. The review's log says what was sent,
+or why not. A failed send is not tried again; its findings stay ticked for you
+to send.
 
 Worktrees of a review nobody has touched for two days are removed and come back
 when the master needs them. A month after a review ended its refs go too; its

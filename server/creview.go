@@ -173,6 +173,15 @@ func (f Finding) Ref() string {
 func (f Finding) Picked() bool { return f.State == "picked" }
 func (f Finding) PR() PRRef    { return PRRef{f.Repo, f.Number} }
 
+// lastFinding is the newest finding's ID: those made later have higher ones.
+func (c CodeReview) lastFinding() int64 {
+	var last int64
+	for _, f := range c.Findings {
+		last = max(last, f.ID)
+	}
+	return last
+}
+
 // Where is the line its comment goes on.
 func (f Finding) Where() string {
 	s := repoName(f.Repo) + "#" + strconv.Itoa(f.Number)
@@ -926,6 +935,19 @@ func (s *Store) settleFindingWhy(ctx context.Context, reviewID, id int64, state,
 	})
 }
 
+// pickOpen ticks those of the findings that are still open, so one the operator
+// set aside meanwhile stays as they left it.
+func (s *Store) pickOpen(ctx context.Context, reviewID int64, ids []int64) error {
+	return s.reviewWrite(ctx, reviewID, func(tx *sql.Tx) error {
+		for _, id := range ids {
+			if _, err := tx.ExecContext(ctx, `UPDATE code_review_findings SET state = 'picked', updated_at = ? WHERE id = ? AND review_id = ? AND state = 'open'`+notSending, s.at(), id, reviewID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // EditComment keeps the operator's wording; no refresh is sent, since the page
 // it was typed on already shows it.
 func (s *Store) EditComment(ctx context.Context, reviewID, id int64, text string) error {
@@ -1182,6 +1204,31 @@ func (s *Store) setVerdict(ctx context.Context, id int64, ref PRRef, verdict str
 	})
 }
 
+// claimVerdict sets the verdict of a PR nobody has chosen one for; false when
+// someone has, or it has been sent.
+func (s *Store) claimVerdict(ctx context.Context, id int64, ref PRRef, verdict string) (bool, error) {
+	set := false
+	err := s.reviewWrite(ctx, id, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE code_review_prs SET verdict = ? WHERE review_id = ? AND repo = ? AND number = ? AND verdict = '' AND post_state = ''`, verdict, id, ref.Repo, ref.Number)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		set = n > 0
+		return err
+	})
+	return set, err
+}
+
+// releaseVerdict takes back a verdict claimVerdict set, unless someone changed
+// it since or it was sent.
+func (s *Store) releaseVerdict(ctx context.Context, id int64, ref PRRef, verdict string) error {
+	return s.reviewWrite(ctx, id, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE code_review_prs SET verdict = '' WHERE review_id = ? AND repo = ? AND number = ? AND verdict = ? AND post_state = ''`, id, ref.Repo, ref.Number, verdict)
+		return err
+	})
+}
+
 // resetVerdict puts a PR back to what the operator had chosen.
 func (s *Store) resetVerdict(ctx context.Context, id int64, ref PRRef, verdict string) error {
 	return s.reviewWrite(ctx, id, func(tx *sql.Tx) error {
@@ -1212,15 +1259,41 @@ func verdictsFor(own bool) []string {
 	return []string{"approve", "comment", "changes", "skip"}
 }
 
-// CodeReviewSettings: Auto starts reviews of colleagues' PRs asked of the
-// operator, Own of the operator's own; each counts only what came after it was
-// turned on.
-type CodeReviewSettings struct {
-	Auto, Own           bool
-	AutoSince, OwnSince string
-	Settle              time.Duration
-	Cap                 int
+// AutoReviewPolicy is what iwork does by itself for one audience's PRs: Start
+// starts their reviews, Submit sends what those reviews find of Severities.
+// Each counts only what came after it was turned on.
+type AutoReviewPolicy struct {
+	Start       bool
+	StartSince  string
+	Submit      bool
+	SubmitSince string
+	Severities  []string
 }
+
+func (p AutoReviewPolicy) starts() bool  { return p.Start && p.StartSince != "" }
+func (p AutoReviewPolicy) submits() bool { return p.Submit && p.SubmitSince != "" }
+
+type CodeReviewSettings struct {
+	Own, Colleagues AutoReviewPolicy
+	Settle          time.Duration
+	Cap             int
+}
+
+func (s CodeReviewSettings) For(own bool) AutoReviewPolicy {
+	if own {
+		return s.Own
+	}
+	return s.Colleagues
+}
+
+// autoReviewKeys are the settings of one audience's policy.
+type autoReviewKeys struct{ start, submit, send string }
+
+var (
+	ownReviewKeys       = autoReviewKeys{settingCodeReviewOwn, settingCodeReviewOwnSubmit, settingCodeReviewOwnSend}
+	colleagueReviewKeys = autoReviewKeys{settingCodeReviewAuto, settingCodeReviewColleagueSubmit, settingCodeReviewColleagueSend}
+	sendSeverities      = map[string][]string{"blocking": {"blocking"}, "blocking and should fix": {"blocking", "should_fix"}, "all": findingSeverities}
+)
 
 func (s *Store) CodeReviewSettings(ctx context.Context) CodeReviewSettings {
 	stored := s.settingValues(ctx)
@@ -1236,16 +1309,20 @@ func (s *Store) CodeReviewSettings(ctx context.Context) CodeReviewSettings {
 		_ = s.db.QueryRowContext(ctx, `SELECT updated_at FROM settings WHERE key = ?`, key).Scan(&at)
 		return at
 	}
-	set := CodeReviewSettings{Auto: get(settingCodeReviewAuto) == "on", Own: get(settingCodeReviewOwn) == "on"}
+	policy := func(k autoReviewKeys) AutoReviewPolicy {
+		p := AutoReviewPolicy{Start: get(k.start) == "on", Submit: get(k.submit) == "on", Severities: sendSeverities[get(k.send)]}
+		if p.Start {
+			p.StartSince = since(k.start)
+		}
+		if p.Submit {
+			p.SubmitSince = since(k.submit)
+		}
+		return p
+	}
+	set := CodeReviewSettings{Own: policy(ownReviewKeys), Colleagues: policy(colleagueReviewKeys)}
 	set.Cap, _ = strconv.Atoi(get(settingCodeReviewCap))
 	minutes, _ := strconv.Atoi(get(settingCodeReviewSettle))
 	set.Settle = time.Duration(max(minutes, 1)) * time.Minute
-	if set.Auto {
-		set.AutoSince = since(settingCodeReviewAuto)
-	}
-	if set.Own {
-		set.OwnSince = since(settingCodeReviewOwn)
-	}
 	return set
 }
 
