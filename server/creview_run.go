@@ -375,7 +375,7 @@ func (t *reviewTree) sizeFile(ctx context.Context, f *FileDiff) (sizedFile, int)
 	k := t.fileKind(ctx, f)
 	n, quiet := f.Adds+f.Dels, 0
 	if k == kindCode {
-		if old, new, err := t.sides(ctx, f); err == nil {
+		if old, new, err := t.sidesOf(ctx, f, false); err == nil {
 			for _, h := range f.Hunks {
 				if quietHunk(h, old, new) {
 					for _, l := range h.Lines {

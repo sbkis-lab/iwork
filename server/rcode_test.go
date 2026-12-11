@@ -107,8 +107,11 @@ func TestSizingReadsTheFilesInOneGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	tree.sizeOf(ctx)
-	if len(tree.raw) != 0 || tree.read[head+":c.py"] == nil || tree.read[base+":b.py"] == nil || tree.read[head+":README.md"] != nil {
-		t.Errorf("sizing reads what it opens, keeps nothing unread: raw %d, read %v", len(tree.raw), slices.Collect(maps.Keys(tree.read)))
+	if len(tree.raw) != 0 || len(tree.read) != 0 {
+		t.Errorf("sizing keeps none of the files it opened: raw %d, read %v", len(tree.raw), slices.Collect(maps.Keys(tree.read)))
+	}
+	if n := tree.size.Kinds[kindCode]; n != 4 {
+		t.Errorf("sizing counts both sides of a.py, the deleted b.py and the new c.py: %d", n)
 	}
 	if ls, err := tree.excerpt(ctx, "a.py", false, 1, 1, nil); err != nil || plainCode(ls) != "−1|x = 1\n+1|x = 2\n" {
 		t.Errorf("a prefetched file reads as one read alone: %v\n%s", err, plainCode(ls))

@@ -239,6 +239,13 @@ func loadTree(ctx context.Context, dir, base, head string) (*reviewTree, error) 
 }
 
 func (t *reviewTree) file(ctx context.Context, path string, old bool) (*sourceFile, error) {
+	return t.open(ctx, path, old, true)
+}
+
+// open reads one side of a file. Sizing opens every changed file and keeps
+// none: holding them all costs far more memory than reading again the few a
+// page shows.
+func (t *reviewTree) open(ctx context.Context, path string, old, keep bool) (*sourceFile, error) {
 	commit := t.Head
 	if old {
 		commit = t.Base
@@ -246,6 +253,18 @@ func (t *reviewTree) file(ctx context.Context, path string, old bool) (*sourceFi
 	key := commit + ":" + path
 	t.mu.Lock()
 	slot := t.read[key]
+	if slot == nil && !keep {
+		body, fetched := t.raw[key]
+		delete(t.raw, key)
+		t.mu.Unlock()
+		if !fetched {
+			var err error
+			if body, err = gitBlob(ctx, t.Dir, commit, path); err != nil {
+				return nil, err
+			}
+		}
+		return newSourceFile(path, body), nil
+	}
 	if slot == nil {
 		slot = &fileSlot{}
 		t.read[key] = slot
@@ -363,13 +382,17 @@ func hunkLines(h DiffHunk, old, new *sourceFile) []CodeLine {
 // sides reads the two versions of a changed file; one that does not exist on a
 // side is nil.
 func (t *reviewTree) sides(ctx context.Context, f *FileDiff) (old, new *sourceFile, err error) {
+	return t.sidesOf(ctx, f, true)
+}
+
+func (t *reviewTree) sidesOf(ctx context.Context, f *FileDiff, keep bool) (old, new *sourceFile, err error) {
 	if f.Old != "" {
-		if old, err = t.file(ctx, f.Old, true); err != nil {
+		if old, err = t.open(ctx, f.Old, true, keep); err != nil {
 			return nil, nil, err
 		}
 	}
 	if f.New != "" {
-		new, err = t.file(ctx, f.New, false)
+		new, err = t.open(ctx, f.New, false, keep)
 	}
 	return old, new, err
 }
@@ -479,7 +502,7 @@ func (t *reviewTree) fileKind(ctx context.Context, f *FileDiff) string {
 	case schemaPathRe.MatchString(p):
 		return kindCode
 	}
-	if src, err := t.file(ctx, p, f.New == ""); err == nil && generatedHeadRe.MatchString(strings.Join(src.Lines[:min(4, len(src.Lines))], "\n")) {
+	if src, err := t.open(ctx, p, f.New == "", false); err == nil && generatedHeadRe.MatchString(strings.Join(src.Lines[:min(4, len(src.Lines))], "\n")) {
 		return kindGenerated
 	}
 	return kindCode
