@@ -40,8 +40,8 @@ kbd { font: 10.5px var(--mono); line-height: 15px; border: 1px solid var(--line)
 .live.on { color: var(--work); background: var(--work-soft); }
 .live.on::before { content: "● "; }
 
-.shell { display: grid; grid-template-columns: 236px minmax(0, 1fr); }
-main { max-width: 1640px; width: 100%; padding: 14px 20px 48px; min-width: 0; }
+.shell { display: grid; grid-template-columns: clamp(236px, 13vw, 320px) minmax(0, 1fr); }
+main { width: 100%; padding: 14px 20px 48px; min-width: 0; }
 section { margin-bottom: 12px; }
 .panel { display: block; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
@@ -69,8 +69,8 @@ section { margin-bottom: 12px; }
 .warn { color: var(--wait); }
 .id { font-family: var(--mono); font-size: 12px; font-weight: 400; }
 
-.cols { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 12px; align-items: start; }
-.columns { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 12px; align-items: start; }
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) clamp(330px, 22vw, 560px); gap: 12px; align-items: start; }
+.columns { display: grid; grid-template-columns: minmax(0, 1fr) clamp(330px, 22vw, 560px); gap: 12px; align-items: start; }
 .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
 .split > .panel { margin-bottom: 12px; }
 @media (max-width: 1100px) { .cols, .columns { grid-template-columns: minmax(0, 1fr); } }
@@ -359,8 +359,8 @@ form.queue-add input[name=text] { flex: 1; min-width: 160px; }
 .list .agent-meta { white-space: normal; }
 .list .sas { padding: 0 0 2px 0; max-height: none; }
 .am { font-size: 11.5px; margin-left: 4px; }
-.fullbody { max-width: 1100px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 14px 12px; font-size: 13px; line-height: 1.5; }
-.tile-info.wide { max-width: 1100px; margin-bottom: 8px; }
+.fullbody { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 14px 12px; font-size: 13px; line-height: 1.5; }
+.tile-info.wide { margin-bottom: 8px; }
 .earlier { text-align: center; padding: 4px 0 8px; }
 
 .tools { display: flex; gap: 6px; align-items: center; }
