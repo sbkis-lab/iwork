@@ -1112,6 +1112,40 @@ iwork project delete -f  auth-rewrite                # deletes the memory, asks 
 iwork project delete -rf auth-rewrite                # and every task still attached
 ```
 
+#### Turning a task into a project
+
+A task that started as one long session sometimes turns out to be a project's
+worth of work. `project from-task` makes its live session the project's master
+without ending the conversation, so what it knows stays in its context while it
+starts the rest as parallel tasks:
+
+```bash
+iwork project from-task feat-big --name big-rewrite   # a new project
+iwork project from-task feat-big -p auth-rewrite      # or one that exists
+iwork project from-task feat-big                      # a task already in one
+```
+
+The task joins the project as with `project add` (markers, workspace). Its one
+live Claude Code session becomes the master (`--session <id>` picks one of
+several; Codex sessions and plan leads cannot), retiring a live master the way
+the panel's Make master does, and is told so, and to write the task a handoff
+with `iwork handoff --task -f <file>` before anything else. The task's open
+todos become plain open todos of the project, for the master to queue (a line
+in the log says how many); its decisions, documents, PRs and log stay with it,
+and open questions stay with the session. The session still runs in the task
+folder and its tmux window stays where it is: on every compaction, `/clear` or
+resume it is registered as the master again, and the iwork commands it runs
+there act for the project (`--task`, `brief` and `report` still reach the
+task). Any other session there, another project's master included, acts for
+the task as before. While the master runs there, `rm`, `archive`, `cull` and
+`project rm` leave the task alone and say why: retire the master, or move it
+out, first (when the server cannot say, they leave it alone too, unless it is
+down). Archiving or deleting the whole project takes the master with it.
+Once it has moved out of the task's window, start a fresh agent on the task
+the usual way (`iwork claude feat-big`) and point it at the handoff. It is
+the operator's: an agent is refused. The task page in the panel has the same,
+as Turn into a project.
+
 #### Deleting a project that still has tasks
 
 `delete` refuses while anything is attached, because the memory it destroys is

@@ -162,6 +162,9 @@ func (s *Store) TaskContext(ctx context.Context, taskID string, logLines int) (s
 	}
 	b.WriteString("\nThis task's documents:\n")
 	writeDocs(&b, docs, contextDocLines)
+	if h := latestHandoff(docs); h != "" {
+		fmt.Fprintf(&b, "\nLatest handoff for this task: %s  (iwork doc cat --task %s)\n", h, h)
+	}
 	if t.ProjectID == "" {
 		revised, err := s.queryLog(ctx, `WHERE e.task_id = ? AND e.project_id IS NULL AND e.status != 'active' AND e.status_at >= ?
 			ORDER BY e.status_at DESC, e.id DESC LIMIT ?`, t.ID, s.revisedSince(), logLines)
@@ -182,6 +185,18 @@ func (s *Store) TaskContext(ctx context.Context, taskID string, logLines int) (s
 		b.WriteString(pc)
 	}
 	return b.String(), nil
+}
+
+// latestHandoff is the path of the newest handoff among docs: their names
+// sort by time.
+func latestHandoff(docs []Document) string {
+	latest := ""
+	for _, d := range docs {
+		if d.Kind == "handoff" && (latest == "" || path.Base(d.Path) > path.Base(latest)) {
+			latest = d.Path
+		}
+	}
+	return latest
 }
 
 // ProjectContext is the project's part. except is the task asking, which is
@@ -350,9 +365,8 @@ func (s *Store) ProjectContext(ctx context.Context, projectID, except string, lo
 	if err != nil {
 		return "", err
 	}
-	if len(handoffs) > 0 {
-		sort.Slice(handoffs, func(i, j int) bool { return path.Base(handoffs[i].Path) > path.Base(handoffs[j].Path) })
-		fmt.Fprintf(&b, "\nLatest handoff: %s  (iwork doc cat %s)\n", handoffs[0].Path, handoffs[0].Path)
+	if h := latestHandoff(handoffs); h != "" {
+		fmt.Fprintf(&b, "\nLatest handoff: %s  (iwork doc cat %s)\n", h, h)
 	}
 	docs, err := s.Docs(ctx, DocFilter{ProjectID: p.ID})
 	if err != nil {

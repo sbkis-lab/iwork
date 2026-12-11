@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +11,9 @@ import (
 func (s *Server) masterRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /p/{ref}/master/make", s.uiMakeMaster)
 	m.HandleFunc("POST /p/{ref}/master/retire", s.uiRetireMaster)
+	m.HandleFunc("POST /api/tasks/{ref}/master", s.apiTaskToMaster)
+	m.HandleFunc("GET /api/tasks/{ref}/master", s.apiTaskMaster)
+	m.HandleFunc("POST /t/{ref}/project", s.uiTaskToProject)
 }
 
 // uiMakeMaster makes one of a project's live sessions its master from the
@@ -36,25 +40,34 @@ func (s *Server) uiMakeMaster(w http.ResponseWriter, r *http.Request) {
 		s.uiStoreError(w, r, err)
 		return
 	}
-	brief, err := s.store.Render(ctx, "master-session", nil, &p)
-	if err != nil {
-		s.uiStoreError(w, r, err)
-		return
-	}
-	text := fmt.Sprintf("The operator has made this session the master of project '%s'. It started as a plain project session, so what follows replaces what it was told then. Run 'iwork context' to see the project as it stands.\n\n%s", p.Name, brief)
+	untold := s.tellMaster(ctx, p, id, fmt.Sprintf("The operator has made this session the master of project '%s'. It started as a plain project session, so what follows replaces what it was told then. Run 'iwork context' to see the project as it stands.", p.Name))
 	msg := "This session is now the master."
 	if len(retired) > 0 {
 		msg += " The one before it keeps running as a plain project session."
 	}
-	if _, err := s.sendMessage(ctx, id, text, false); err != nil {
-		var ref *refusal
-		if errors.As(err, &ref) {
-			err = errors.New(ref.Msg)
-		}
-		msg += " It could not be told so (" + err.Error() + "): tell it to run 'iwork context'."
+	if untold != "" {
+		msg += " It could not be told so (" + untold + "): tell it to run 'iwork context'."
 	}
 	flash(w, r, msg)
 	back(w, r, "/p/"+p.ID)
+}
+
+// tellMaster sends a session just made the master intro and the master's
+// brief, and says why it could not, if it could not. The session is the
+// master by then either way.
+func (s *Server) tellMaster(ctx context.Context, p Project, id, intro string) (untold string) {
+	brief, err := s.store.Render(ctx, "master-session", nil, &p)
+	if err != nil {
+		return "its brief could not be rendered: " + err.Error()
+	}
+	if _, err := s.sendMessage(ctx, id, intro+"\n\n"+brief, false); err != nil {
+		var ref *refusal
+		if errors.As(err, &ref) {
+			return ref.Msg
+		}
+		return err.Error()
+	}
+	return ""
 }
 
 // uiRetireMaster takes the role from the project's master, which keeps

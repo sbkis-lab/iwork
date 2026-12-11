@@ -208,6 +208,27 @@ from the sidebar).
   session tail <project>`, `iwork context`, which names it by session) uses the
   registered master only. A session records the type it started as
   (`sessions.agent_type`).
+- **A task's session as the master.** `iwork project from-task` (and Turn
+  into a project on the task page, which runs it) attaches the task, then
+  `POST /api/tasks/{ref}/master` (`session=`, `check=1` to only ask which
+  session it would take) makes the task's one live Claude Code session the
+  master of its project, in one transaction with retiring a live master: its
+  task is cleared and recorded as the one it was promoted from
+  (`sessions.promoted_from`), and the task's open todos become plain open
+  todos of the project, with a log line saying how many. Then it is sent the
+  `master-session` brief; if that fails it is the master all the same, and
+  the answer says why it was not told. The operator's only: a request with
+  `X-Iwork-Session` gets 403. Registering from that task's folder, as the
+  hooks do on every start, keeps it the master: the same session, or a new one
+  in its process after a `/clear` (its predecessor ended by `clear`, or still
+  live with its pid alive since it was last seen; a pane alone is not enough).
+  Retired, or registering from another task's folder, it is a task's session.
+  `GET /api/tasks/{ref}/master` answers the live master promoted from the
+  task: the CLI acts for the project when the session asking is it (unless the
+  command asks for the task), and `rm`, `archive` and `cull` leave the task
+  alone while it runs there, as the panel's Archive and `POST
+  /api/tasks/{ref}/detach` (409) do, naming it. Retiring clears
+  `promoted_from`; a new session after a `/clear` inherits it.
 
 ## Revisions and the work queue
 
@@ -714,7 +735,8 @@ session as waiting.
   documents, agents, past tasks, and the master's Claude memory.
 - **Task.** Its id, project, the template and agent type it started as,
   where it was created and where it lives, its brief, report, log, todos,
-  documents, agents, history, and its Claude memory.
+  documents, agents, history, and its Claude memory. Turn into a project,
+  for a task on this machine with a live Claude Code session.
 - **Rows.** Every todo has a tick (decisions too, for revoke); shift-click
   ticks a range and a list's header box ticks the list. A bar at the bottom
   applies done, drop, queue, unqueue, reopen, a kind, a gate, or one revoke
@@ -1098,6 +1120,8 @@ project's plans (a lead's decisions and questions, and the lead itself).
 | `GET`, `POST /api/tasks` | list (`project`, `status`, `server=self`); create (`name branch project path repo=<r>:<branch> base_task base_ref`) |
 | `GET /api/tasks/{ref}` | one task: `name id status project project_id branch server path` |
 | `POST /api/tasks/{ref}/{attach\|detach\|repos\|unrepo\|close\|move}` | change it |
+| `POST /api/tasks/{ref}/master` `session check=1` | its live session becomes its project's master (see the master); answers `session project moved retired untold`. Advertised as `task-master` |
+| `GET /api/tasks/{ref}/master` | the live master promoted from the task: `live session project machine`, or nothing |
 | `GET`, `POST /api/log` | entries, active ones unless `status=all` (or `revoked`, `superseded`); append (`kind text once`) |
 | `POST /api/log/{id}/{revoke\|revise}` | `d123` or `123`; revoke with `reason`, or record `text` in its place. A request naming a scope reaches only that scope's entries |
 | `GET`, `POST /api/todos`, `POST /api/todos/{handle}/{done\|drop\|reopen\|queue\|unqueue}` | todos; `GET` lists open ones of a scope (`project=`, or `task=` and `only_task=1` for the task's own and those assigned to it, or `all=1`), narrowed by `kind=` and `state=` (`in-progress`, `queued`, `waiting`, `ready`, `open`, or `all` for those closed in the last week too), each with its `state`; `format=text` groups them for `iwork todos` (advertised as `todo-list`). Exact handle, then prefix, also among those assigned to the task; 409 lists candidates for `nth`. `POST` takes `kind` (`fix`, `improve`, `check`, `decide`; none is unsorted, which stays valid) and `after` (a gate as written; `gate_repo=<owner/name>` names the owner of a `repo#N` in it) |

@@ -39,6 +39,9 @@ func (s *Server) operatorOnly(w http.ResponseWriter, r *http.Request) bool {
 
 // archivableHere says why a task cannot be archived from this panel, if not.
 func (s *Server) archivableHere(t Task) string {
+	if m, ok := s.store.PromotedMaster(context.Background(), t); ok {
+		return fmt.Sprintf("its folder and window run the master of project %s (session %s), which was its agent; retire the master or move it out of the task first", m.ProjectName, m.ID)
+	}
 	switch {
 	case !s.spawnOn():
 		return "archiving from the panel is off on this server (iworkd serve --allow-spawn --iwork <path>)"

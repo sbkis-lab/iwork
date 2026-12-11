@@ -1820,6 +1820,15 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 			roleName = role.Name
 		}
 	}
+	var projects []Project
+	var claude []Session
+	toProject := t.Status == "active" && s.spawnOn() && s.store.TaskHere(ctx, t.ID)
+	if toProject {
+		claude = masterCandidates(sessions, t.ID)
+		if t.ProjectID == "" && len(claude) > 0 {
+			projects, _ = s.store.Projects(ctx, false)
+		}
+	}
 	s.render(w, r, "task", pageData{
 		"Doing":        s.doingNow(t.ID),
 		"TemplateName": tmplName, "RoleName": roleName,
@@ -1828,6 +1837,7 @@ func (s *Server) uiTask(w http.ResponseWriter, r *http.Request) {
 		"Siblings":    strip, "SibMore": more, "AllSiblings": siblings, "Events": events, "Repos": repos, "OtherPRs": otherPRs, "Log": entries, "Todos": todos, "InProgress": inProgress, "TodoCount": len(todos) + len(inProgress), "Docs": docs,
 		"Sessions": sessions, "Tiles": tiles, "Agents": agents, "State": combineState(sessions), "Brief": string(brief.Body), "Report": string(report.Body), "Reviews": reviews, "ReviewGroups": s.withPRs(ctx, groupReviews(reviews)),
 		"MemorySlug": slug, "MemoryFiles": files, "Asked": asked, "AskedForms": s.answerForms(ctx, asked, waiting, false), "Sent": sent, "Assumed": s.store.QuestionsAssumed(ctx, t.ID),
+		"ToProject": toProject && len(claude) > 0, "JoinProjects": projects, "MasterCandidates": claude,
 	})
 }
 
