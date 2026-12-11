@@ -113,6 +113,7 @@ var templateFuncs = template.FuncMap{
 	},
 	"since":  since,
 	"plural": plural,
+	"tokens": tokenCount,
 	"title": func(s string) string {
 		if s == "" {
 			return s

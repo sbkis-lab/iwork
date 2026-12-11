@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -720,6 +721,86 @@ func TestAReviewDrawsItsOverviewWithTheColumnsReadFromTheCode(t *testing.T) {
 		`<td class="muted"></td><td>A refund is recorded.`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the review page lacks %q", want)
+		}
+	}
+}
+
+func TestReviewerTokensClaude(t *testing.T) {
+	var out reviewerOut
+	line := `{"type":"result","subtype":"success","result":"ok","session_id":"s","total_cost_usd":1.5,"usage":{"input_tokens":999},"modelUsage":{"claude-opus-5":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":300,"cacheCreationInputTokens":4000,"costUSD":1.2},"claude-haiku-5-5":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4,"costUSD":0.3}}}`
+	readClaudeEvent([]byte(line), &out, func(string) {})
+	if want := (Tokens{Input: 11, Cached: 303, CacheWrite: 4004, Output: 22}); out.tokens != want {
+		t.Fatalf("tokens = %+v, want %+v", out.tokens, want)
+	}
+	if out.cost != 1.5 {
+		t.Fatalf("cost = %v", out.cost)
+	}
+}
+
+func TestReviewerTokensCodex(t *testing.T) {
+	var out reviewerOut
+	line := `{"type":"turn.completed","usage":{"input_tokens":56675,"cached_input_tokens":28288,"cache_write_input_tokens":5,"output_tokens":900,"reasoning_output_tokens":400}}`
+	readCodexEvent([]byte(line), &out, func(string) {})
+	want := Tokens{Input: 28387, Cached: 28288, CacheWrite: 5, Output: 900}
+	if out.tokens != want {
+		t.Fatalf("tokens = %+v, want %+v", out.tokens, want)
+	}
+	if got := out.tokens.minus(Tokens{Input: 30000, Cached: 1000}); got != (Tokens{0, 27288, 5, 900}) {
+		t.Fatalf("minus = %+v", got)
+	}
+}
+
+func TestParseCodexPrices(t *testing.T) {
+	d, _ := settingDef(settingCodeReviewCodexPrices)
+	got := parseCodexPrices(d.Default + "\nbroken line\ngpt-x 1 2")
+	if len(got) != 2 || got["gpt-6.2-sol"] != (codexPrice{2, 0.1, 10}) || got["gpt-6-luna"] != (codexPrice{0.1, 0.01, 0.5}) {
+		t.Fatalf("prices = %+v", got)
+	}
+	if _, err := d.normalize(d.Default); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"gpt-x 1 2", "gpt-x 1 2 -3", "gpt-x a b c", "gpt-x 1 2 3 4"} {
+		if _, err := d.normalize(bad); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+}
+
+func TestCodexCost(t *testing.T) {
+	prices := parseCodexPrices("gpt-6.2-sol 2.00 0.10 10.00")
+	tk := Tokens{Input: 1_000_000, Cached: 2_000_000, CacheWrite: 500_000, Output: 100_000}
+	// 1M*2 + 2M*0.10 + 0.5M*2 + 0.1M*10 = 2 + 0.2 + 1 + 1
+	if got := codexCost(prices, "gpt-6.2-sol", tk); math.Abs(got-4.2) > 1e-9 {
+		t.Fatalf("cost = %v, want 4.2", got)
+	}
+	if got := codexCost(prices, "gpt-unknown", tk); got != 0 {
+		t.Fatalf("unknown model cost = %v, want 0", got)
+	}
+}
+
+func TestTokenCount(t *testing.T) {
+	for _, c := range []struct {
+		n    int64
+		want string
+	}{{0, "0"}, {850, "850"}, {12000, "12k"}, {12345, "12.3k"}, {999949, "999.9k"}, {999950, "1M"}, {1200000, "1.2M"}, {1250000, "1.3M"}} {
+		if got := tokenCount(c.n); got != c.want {
+			t.Errorf("tokenCount(%d) = %q, want %q", c.n, got, c.want)
+		}
+	}
+}
+
+func TestTokensBreakdown(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		in   Tokens
+		want string
+	}{
+		{"zero", Tokens{}, ""},
+		{"mix", Tokens{Input: 12345, Cached: 1200000, Output: 8000}, "12,345 input · 1,200,000 cached · 8,000 output"},
+		{"all", Tokens{12345, 1200000, 3000, 8000}, "12,345 input · 1,200,000 cached · 3,000 cache writes · 8,000 output"},
+	} {
+		if got := c.in.Breakdown(); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
 }
