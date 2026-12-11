@@ -25,11 +25,13 @@ func (r *crig) autoStarted(refs ...PRRef) CodeReview {
 func (r *crig) waitRest(id int64) CodeReview {
 	r.t.Helper()
 	for range 600 {
+		// Idle first: a review read before its job ended may be from mid-send.
+		idle := r.s.reviewDoing(id) == nil
 		c, err := r.store.CodeReview(context.Background(), id)
 		if err != nil {
 			r.t.Fatal(err)
 		}
-		if (c.State == "ready" || c.State == "submitted") && r.s.reviewDoing(id) == nil {
+		if (c.State == "ready" || c.State == "submitted") && idle {
 			return c
 		}
 		if c.State == "failed" {

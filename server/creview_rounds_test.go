@@ -36,11 +36,13 @@ func (r *crig) update(state string) CodeReview {
 	before, _ := r.store.CodeReview(context.Background(), 1)
 	r.must("/review/1/update", nil)
 	for range 600 {
+		// Idle first: a review read before its job ended may be from mid-send.
+		idle := r.s.reviewDoing(1) == nil
 		c, err := r.store.CodeReview(context.Background(), 1)
 		if err != nil {
 			r.t.Fatal(err)
 		}
-		if len(c.Runs) > len(before.Runs) && c.State == state && r.s.reviewDoing(1) == nil {
+		if len(c.Runs) > len(before.Runs) && c.State == state && idle {
 			return c
 		}
 		time.Sleep(20 * time.Millisecond)

@@ -184,11 +184,13 @@ func (r *crig) read(name string) string {
 func (r *crig) wait(id int64, state string) CodeReview {
 	r.t.Helper()
 	for range 600 {
+		// Idle first: a review read before its job ended may be from mid-send.
+		idle := r.s.reviewDoing(id) == nil
 		c, err := r.store.CodeReview(context.Background(), id)
 		if err != nil {
 			r.t.Fatal(err)
 		}
-		if c.State == state && r.s.reviewDoing(id) == nil {
+		if c.State == state && idle {
 			return c
 		}
 		if c.State == "failed" && state != "failed" {
