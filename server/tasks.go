@@ -432,6 +432,9 @@ func (s *Store) DetachTask(ctx context.Context, taskID, sessionID string) error 
 	if t.ProjectID == "" {
 		return invalidf("task %q is not in a project", t.Name)
 	}
+	if m, ok := s.PromotedMaster(ctx, t); ok {
+		return conflictf("task %q runs the master of project %s (session %s), which was its agent; retire the master or move it out of the task first", t.Name, m.ProjectName, m.ID)
+	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET project_id = NULL WHERE id = ?`, taskID); err != nil {
 			return err

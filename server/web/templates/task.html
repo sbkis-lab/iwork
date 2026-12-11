@@ -13,7 +13,7 @@
       {{with $t.Template}}<span class="muted" title="The template it started with, and the agent type it runs as">template <a href="/agents/templates/{{.}}">{{$.TemplateName}}</a>{{with $.RoleName}} as {{.}}{{end}} · </span>{{end}}
       <span class="muted">opened {{ago $t.CreatedAt}}{{if $t.ClosedAt}} · closed {{ago $t.ClosedAt}}{{end}}{{with $t.Location}} · {{if multi}}on {{.ServerName}}{{if not .Online}} (offline){{end}} {{end}}<code title="{{.Path}}">{{.Path}}</code>{{end}}{{if multi}} · created on {{$t.CreatedOnName}}{{end}}</span></p>
   </div>
-  <div class="head-meta">{{if eq $t.Status "active"}}<details class="pop arch"><summary class="minibtn" title="Stop its agents, keep it out of resurrect, remove its worktrees where git keeps everything">Archive</summary><div class="pop-body" hx-get="/t/{{$t.ID}}/archive" hx-trigger="toggle from:closest details" hx-swap="innerHTML"><p class="quiet-line">Working out what archiving would do…</p></div></details>{{end}}{{template "nextbtn" .Next}}</div>
+  <div class="head-meta">{{if .ToProject}}<details class="pop arch"><summary class="minibtn" title="Its live session becomes a project's master and keeps its conversation; its open todos become the project's">Turn into a project</summary><div class="pop-body">{{template "toproject" .}}</div></details>{{end}}{{if eq $t.Status "active"}}<details class="pop arch"><summary class="minibtn" title="Stop its agents, keep it out of resurrect, remove its worktrees where git keeps everything">Archive</summary><div class="pop-body" hx-get="/t/{{$t.ID}}/archive" hx-trigger="toggle from:closest details" hx-swap="innerHTML"><p class="quiet-line">Working out what archiving would do…</p></div></details>{{end}}{{template "nextbtn" .Next}}</div>
 </div>
 {{template "doing" .Doing}}
 {{if eq $t.CloseReason "archived"}}<div class="panel archived-band"><strong>Archived</strong> <span class="muted small">{{ago $t.ClosedAt}}{{with $t.ClosedBy}} by {{.}}{{end}}</span>{{with $t.CloseNote}}<div class="small warn-text">{{.}}</div>{{end}}
@@ -79,6 +79,13 @@
 </aside>
 </div>
 {{end}}
+
+{{define "toproject"}}{{$t := .T}}<form method="post" action="/t/{{$t.ID}}/project" hx-post="/t/{{$t.ID}}/project" hx-swap="none" class="add-repos">
+  <p class="small muted">{{if $t.ProjectID}}Its session becomes the master of {{$t.ProjectName}}{{else}}The task joins the project and its session becomes the master{{end}}, keeping its conversation. Open todos move to the project; decisions, documents and PRs stay with the task (iwork project from-task).</p>
+  {{if not $t.ProjectID}}{{with .JoinProjects}}<label class="small">Existing project <select name="project"><option value="">—</option>{{range .}}<option>{{.Name}}</option>{{end}}</select></label>{{end}}
+  <label class="small">or a new one <input name="name" placeholder="project name"></label>{{end}}
+  {{if gt (len .MasterCandidates) 1}}<label class="small">Session <select name="session">{{range .MasterCandidates}}<option value="{{.ID}}">{{.ID}}</option>{{end}}</select></label>{{end}}  <div><button class="mini" data-doing="Turning it into a project…">Turn into a project</button></div>
+</form>{{end}}
 
 {{define "addrepos"}}<form method="post" action="/t/{{.T.ID}}/repos" hx-post="/t/{{.T.ID}}/repos" hx-swap="none" class="add-repos">
   <p class="small muted">Worktrees on the task's branch, and the live session told about them (iwork add-repo).</p>

@@ -43,6 +43,9 @@ type Session struct {
 	Behind      bool   `json:"-"`
 	// PlanID is the plan this session leads.
 	PlanID int64 `json:"plan_id,omitempty"`
+	// PromotedFrom is the task a master was that task's agent in, and whose
+	// folder it still runs in (TaskToMaster).
+	PromotedFrom string `json:"promoted_from,omitempty"`
 }
 
 func pidAlive(pid int) bool {
@@ -92,6 +95,9 @@ type NewSession struct {
 	Pane       string
 	Transcript string
 	PlanID     int64
+	// PromotedFrom is set for the master promoted from that task carrying on
+	// from the task's folder (see taskMasterCarriesOn).
+	PromotedFrom string
 }
 
 // StartSession registers an agent session against its task or project. The id
@@ -146,13 +152,19 @@ func (s *Store) StartSession(ctx context.Context, n NewSession) error {
 		if exists > 0 {
 			event = "resumed"
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO sessions(id, agent, role, task_id, project_id, server_id, pid, pane, transcript, started_at, state, state_at, agent_type, plan_id)
-			VALUES(?,?,?,?,?,?,?,?,?,?, 'idle', ?, ?, ?)
+		if n.Role != "master" {
+			n.PromotedFrom = ""
+		}
+		// A master resumed from its project's workspace keeps the task it was
+		// promoted from; any other role drops it.
+		_, err := tx.ExecContext(ctx, `INSERT INTO sessions(id, agent, role, task_id, project_id, server_id, pid, pane, transcript, started_at, state, state_at, agent_type, plan_id, promoted_from)
+			VALUES(?,?,?,?,?,?,?,?,?,?, 'idle', ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET agent = excluded.agent, role = excluded.role, task_id = excluded.task_id,
 				project_id = excluded.project_id, server_id = excluded.server_id, pid = excluded.pid, pane = excluded.pane,
 				transcript = excluded.transcript, ended_at = NULL, end_reason = NULL, state = 'idle', state_at = excluded.state_at,
-				agent_type = excluded.agent_type, plan_id = excluded.plan_id`,
-			n.ID, n.Agent, n.Role, nullable(n.TaskID), nullable(n.ProjectID), s.Self, nullablePositive(n.PID), nullable(n.Pane), nullable(n.Transcript), now, now, agentType, nullablePositive(n.PlanID))
+				agent_type = excluded.agent_type, plan_id = excluded.plan_id,
+				promoted_from = CASE WHEN excluded.role = 'master' THEN coalesce(excluded.promoted_from, sessions.promoted_from) END`,
+			n.ID, n.Agent, n.Role, nullable(n.TaskID), nullable(n.ProjectID), s.Self, nullablePositive(n.PID), nullable(n.Pane), nullable(n.Transcript), now, now, agentType, nullablePositive(n.PlanID), nullable(n.PromotedFrom))
 		if err != nil {
 			return err
 		}
@@ -186,11 +198,17 @@ func (s *Store) RegisterSession(ctx context.Context, n NewSession) (role, note s
 	if n.Role == "master" || n.Role == "project" {
 		n.Role = s.keptRole(ctx, n)
 	}
+	// A task's agent made its project's master (TaskToMaster) still runs in
+	// the task folder, whose marker registers it as the task's on every start.
+	taskID := n.TaskID
+	if n.Role == "task" && n.ProjectID != "" && s.taskMasterCarriesOn(ctx, n) {
+		n.Role, n.TaskID, n.PromotedFrom = "master", "", taskID
+	}
 	// A master made from the panel never had IWORK_MASTER_OF, so after a /clear
 	// its process starts a session that claims nothing: it is the same master
 	// carrying on all the same.
 	if n.Role == "project" && n.TaskID == "" {
-		if m, ok := s.lastMaster(ctx, n.ProjectID, n.ID); ok && sameAgent(m, n, s.Self) {
+		if m, ok := s.lastMaster(ctx, n.ProjectID, n.ID); ok && sameAgent(m.Session, n, s.Self) {
 			n.Role = "master"
 		}
 	}
@@ -200,6 +218,8 @@ func (s *Store) RegisterSession(ctx context.Context, n NewSession) (role, note s
 				if _, err := s.RetireMaster(ctx, n.ProjectID); err != nil {
 					return "", "", err
 				}
+			} else if taskID != "" {
+				n.Role, n.TaskID = "task", taskID
 			} else {
 				n.Role = "project"
 				p, _ := s.Project(ctx, n.ProjectID)
@@ -233,16 +253,45 @@ func (s *Store) keptRole(ctx context.Context, n NewSession) string {
 	if x.Role != "master" {
 		return n.Role
 	}
-	if !ended.Valid {
+	if !ended.Valid || !s.masterSince(ctx, n.ProjectID, n.ID, ended.String) {
 		return "master"
 	}
+	return n.Role
+}
+
+// masterSince is whether a master other than except was live after at.
+func (s *Store) masterSince(ctx context.Context, projectID, except, at string) bool {
 	var later int
-	err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE project_id = ? AND role = 'master' AND task_id IS NULL AND id <> ?
-		AND (ended_at IS NULL OR ended_at > ?)`, n.ProjectID, n.ID, ended.String).Scan(&later)
-	if err != nil || later > 0 {
-		return n.Role
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE project_id = ? AND role = 'master' AND task_id IS NULL AND id <> ?
+		AND (ended_at IS NULL OR ended_at > ?)`, projectID, except, at).Scan(&later)
+	return err != nil || later > 0
+}
+
+// taskMasterCarriesOn is whether a registration from the folder of task
+// n.TaskID is the master promoted from that task carrying on: the session
+// itself compacting or resumed, or a new one from a /clear in its process. One
+// that was retired, or promoted from another task, is the task's.
+func (s *Store) taskMasterCarriesOn(ctx context.Context, n NewSession) bool {
+	var role, from string
+	var ended sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT role, coalesce(promoted_from, ''), ended_at FROM sessions
+		WHERE id = ? AND project_id = ? AND task_id IS NULL`, n.ID, n.ProjectID).Scan(&role, &from, &ended)
+	if err == nil {
+		return role == "master" && from == n.TaskID && (!ended.Valid || !s.masterSince(ctx, n.ProjectID, n.ID, ended.String))
 	}
-	return "master"
+	if s.SessionExists(ctx, n.ID) {
+		return false
+	}
+	m, ok := s.lastMaster(ctx, n.ProjectID, n.ID)
+	if !ok || m.PromotedFrom != n.TaskID || !sameAgent(m.Session, n, s.Self) {
+		return false
+	}
+	// A pid or a pane seen again is not enough: the pid may have been reused,
+	// and another agent may be started in the master's pane once it is gone.
+	if m.Ended {
+		return m.EndReason == "clear"
+	}
+	return m.PID > 0 && sessionAlive(m.PID, m.StateAt)
 }
 
 // sameAgent is whether a registration comes from the process the session x
@@ -277,9 +326,17 @@ func (s *Store) LiveMaster(ctx context.Context, projectID, except string) (Sessi
 // the one there is (it carries on as a plain project session). It returns
 // the sessions retired.
 func (s *Store) PromoteMaster(ctx context.Context, projectID, sessionID string) ([]string, error) {
+	retired, _, err := s.promoteMaster(ctx, projectID, sessionID, "")
+	return retired, err
+}
+
+// promoteMaster is PromoteMaster, which with fromTask also takes a session of
+// that task (see TaskToMaster): it leaves the task, and the task's open todos
+// become the project's. moved is how many did.
+func (s *Store) promoteMaster(ctx context.Context, projectID, sessionID, fromTask string) (retired []string, moved int64, err error) {
 	ss, err := s.LiveSessions(ctx, SessionFilter{ProjectID: projectID})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var target *Session
 	for i := range ss {
@@ -287,44 +344,86 @@ func (s *Store) PromoteMaster(ctx context.Context, projectID, sessionID string) 
 			target = &ss[i]
 		}
 	}
-	switch {
-	case target == nil:
-		return nil, ErrNotFound
-	case target.TaskID != "":
-		return nil, invalidf("a task's session cannot be its project's master")
-	case target.Agent != "claude":
-		return nil, invalidf("only a Claude Code session can be the master")
-	case target.PlanID > 0:
-		return nil, invalidf("this session leads plan p%d; it cannot be the master too", target.PlanID)
-	case target.Role == "master":
-		return nil, nil
+	if target == nil {
+		return nil, 0, ErrNotFound
 	}
-	retired, err := s.RetireMaster(ctx, projectID)
-	if err != nil {
-		return nil, err
+	if err := masterable(*target, fromTask); err != nil || target.Role == "master" {
+		return nil, 0, err
 	}
 	masterType := s.MasterType(ctx).Slug
-	return retired, s.tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET role = 'master', agent_type = ? WHERE id = ? AND ended_at IS NULL`, masterType, sessionID); err != nil {
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		if retired, err = s.retireMaster(ctx, tx, projectID); err != nil {
 			return err
 		}
-		return s.change(ctx, tx, "session", projectID, "")
+		res, err := tx.ExecContext(ctx, `UPDATE sessions SET role = 'master', agent_type = ?, task_id = NULL, promoted_from = coalesce(?, promoted_from)
+			WHERE id = ? AND ended_at IS NULL AND role <> 'master' AND coalesce(task_id, '') = ?`, masterType, nullable(fromTask), sessionID, fromTask)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return conflictf("session %s ended or changed meanwhile; nothing was changed", sessionID)
+		}
+		if fromTask != "" {
+			// Plain open todos of the project, for the master to queue as tasks.
+			res, err := tx.ExecContext(ctx, `UPDATE todos SET task_id = NULL, project_id = ?, assigned_task_id = NULL, assigned_at = NULL,
+				assigned_session = NULL, queued_at = NULL, returned_from_task_id = NULL WHERE task_id = ? AND status = 'open'`, projectID, fromTask)
+			if err != nil {
+				return err
+			}
+			if moved, _ = res.RowsAffected(); moved > 0 {
+				var name string
+				_ = tx.QueryRowContext(ctx, `SELECT name FROM tasks WHERE id = ?`, fromTask).Scan(&name)
+				text := fmt.Sprintf("%d open todo(s) of task %s became the project's when its session became the master", moved, name)
+				if _, err := s.insertLog(ctx, tx, Scope{ProjectID: projectID, TaskID: fromTask, SessionID: sessionID}, "note", text); err != nil {
+					return err
+				}
+				if err := s.change(ctx, tx, "todo", projectID, fromTask); err != nil {
+					return err
+				}
+			}
+		}
+		return s.change(ctx, tx, "session", projectID, fromTask)
 	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return retired, moved, nil
+}
+
+// masterable is why the live session x cannot be its project's master, if it
+// cannot. A task's session can only when it is being taken from fromTask.
+func masterable(x Session, fromTask string) error {
+	switch {
+	case x.TaskID != "" && x.TaskID != fromTask:
+		return invalidf("a task's session cannot be its project's master")
+	case x.Agent != "claude":
+		return invalidf("only a Claude Code session can be the master")
+	case x.PlanID > 0:
+		return invalidf("this session leads plan p%d; it cannot be the master too", x.PlanID)
+	}
+	return nil
+}
+
+type masterRow struct {
+	Session
+	Ended     bool
+	EndReason string
 }
 
 // lastMaster is the project's newest master session other than except, live
 // or ended in the last quarter hour.
-func (s *Store) lastMaster(ctx context.Context, projectID, except string) (Session, bool) {
-	var x Session
+func (s *Store) lastMaster(ctx context.Context, projectID, except string) (masterRow, bool) {
+	var x masterRow
 	var pid sql.NullInt64
 	var pane, ended sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT id, server_id, pid, pane, ended_at FROM sessions
+	err := s.db.QueryRowContext(ctx, `SELECT id, server_id, pid, pane, ended_at, coalesce(end_reason, ''), state_at, coalesce(promoted_from, '') FROM sessions
 		WHERE project_id = ? AND role = 'master' AND task_id IS NULL AND id <> ? ORDER BY started_at DESC LIMIT 1`, projectID, except).
-		Scan(&x.ID, &x.ServerID, &pid, &pane, &ended)
+		Scan(&x.ID, &x.ServerID, &pid, &pane, &ended, &x.EndReason, &x.StateAt, &x.PromotedFrom)
 	if err != nil {
 		return x, false
 	}
-	x.PID, x.Pane = int(pid.Int64), pane.String
+	x.PID, x.Pane, x.Ended = int(pid.Int64), pane.String, ended.Valid
 	if ended.Valid {
 		at, err := time.Parse(time.RFC3339, ended.String)
 		if err != nil || s.now().Sub(at) > 15*time.Minute {
@@ -339,25 +438,32 @@ func (s *Store) lastMaster(ctx context.Context, projectID, except string) (Sessi
 func (s *Store) RetireMaster(ctx context.Context, projectID string) ([]string, error) {
 	var ids []string
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `UPDATE sessions SET role = 'project' WHERE project_id = ? AND role = 'master' AND ended_at IS NULL RETURNING id`, projectID)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return err
-			}
-			ids = append(ids, id)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil || len(ids) == 0 {
-			return err
-		}
-		return s.change(ctx, tx, "session", projectID, "")
+		var err error
+		ids, err = s.retireMaster(ctx, tx, projectID)
+		return err
 	})
 	return ids, err
+}
+
+func (s *Store) retireMaster(ctx context.Context, tx *sql.Tx, projectID string) ([]string, error) {
+	var ids []string
+	rows, err := tx.QueryContext(ctx, `UPDATE sessions SET role = 'project' WHERE project_id = ? AND role = 'master' AND ended_at IS NULL RETURNING id`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(ids) == 0 {
+		return ids, err
+	}
+	return ids, s.change(ctx, tx, "session", projectID, "")
 }
 
 // nullablePositive is NULL for a pid or a row id that is not set.
@@ -455,7 +561,7 @@ func (s *Store) LiveSessions(ctx context.Context, f SessionFilter) ([]Session, e
 		coalesce(x.pane, ''), coalesce(x.transcript, ''), x.started_at, x.state, x.state_at,
 		coalesce(sa.account, ''), coalesce(nullif(ac.email, ''), sa.account, ''),
 		coalesce((SELECT l.account FROM agent_logins l WHERE l.server_id = x.server_id AND l.agent = x.agent ORDER BY l.checked_at DESC LIMIT 1), ''),
-		coalesce(x.plan_id, 0)
+		coalesce(x.plan_id, 0), coalesce(x.promoted_from, '')
 		FROM sessions x LEFT JOIN tasks t ON t.id = x.task_id LEFT JOIN projects p ON p.id = x.project_id
 		LEFT JOIN session_accounts sa ON sa.id = (SELECT max(id) FROM session_accounts WHERE session_id = x.id)
 		LEFT JOIN agent_accounts ac ON ac.agent = x.agent AND ac.account = sa.account
@@ -470,7 +576,7 @@ func (s *Store) LiveSessions(ctx context.Context, f SessionFilter) ([]Session, e
 		var x Session
 		var seen, login string
 		if err := rows.Scan(&x.ID, &x.Agent, &x.Role, &x.TaskID, &x.TaskName, &x.ProjectID, &x.ProjectName, &x.ServerID, &x.ServerName,
-			&seen, &x.PID, &x.Pane, &x.Transcript, &x.StartedAt, &x.State, &x.StateAt, &x.Account, &x.AccountName, &login, &x.PlanID); err != nil {
+			&seen, &x.PID, &x.Pane, &x.Transcript, &x.StartedAt, &x.State, &x.StateAt, &x.Account, &x.AccountName, &login, &x.PlanID, &x.PromotedFrom); err != nil {
 			return nil, err
 		}
 		x.Behind = x.Account != "" && login != "" && x.Account != login

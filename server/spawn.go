@@ -142,7 +142,9 @@ func (s *Server) runIworkFor(ctx context.Context, limit time.Duration, op string
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.config.IworkBin, args...)
-	cmd.Env = append(os.Environ(), "IWORK_ASSUME_YES=1")
+	// What the panel runs is the operator's, even when an agent's command
+	// started this server and left its session id in the environment.
+	cmd.Env = append(os.Environ(), "IWORK_ASSUME_YES=1", "CLAUDE_CODE_SESSION_ID=")
 	// The CLI fetches the brief from this server, wherever it listens.
 	if url := s.assistant.cfg.ServerURL; url != "" {
 		cmd.Env = append(cmd.Env, "IWORK_SERVER_URL="+url)
@@ -276,25 +278,7 @@ func (s *Server) AddRepos(ctx context.Context, t Task, repos []string) (string, 
 	if !s.store.TaskHere(ctx, t.ID) {
 		return "", errors.New("the task's folder is on another machine; run iwork add-repo " + t.Name + " -r ... there")
 	}
-	args := append([]string{"add-repo", t.Name, "-r"}, repos...)
-	// Not the request's context: closing the tab must not stop iwork halfway
-	// through making worktrees.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, s.config.IworkBin, args...)
-	cmd.Env = append(os.Environ(), "IWORK_ASSUME_YES=1")
-	cmd.WaitDelay = 5 * time.Second
-	start := time.Now()
-	out, err := cmd.CombinedOutput()
-	if errors.Is(err, exec.ErrWaitDelay) {
-		err = nil
-	}
-	run := ToolRun{Tool: "iwork", Op: "add repos to " + t.Name, Started: start}
-	if err != nil {
-		run.Err = fmt.Errorf("%v: %s", err, lastLine(string(out)))
-	}
-	_ = s.store.RecordToolRun(ctx, run)
-	return string(out), err
+	return s.runIworkFor(ctx, iworkLimit, "add repos to "+t.Name, append([]string{"add-repo", t.Name, "-r"}, repos...))
 }
 
 // uiAddReposForm is the picker the task page's + opens: the repositories and

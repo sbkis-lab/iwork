@@ -3453,6 +3453,102 @@ test_a_second_master_is_refused() {
   assert_contains "the master's own pane (a /clear) carries on as the master" "you are the master session for project 'myproj'" "$out"
 }
 
+# A long single-session task grows into a project: its session becomes the
+# master in place, still running in the task folder.
+test_project_from_task_makes_the_tasks_session_the_master() {
+  mk_repo backend
+  iw feat/one -r backend >/dev/null 2>&1
+  local out
+
+  WANT_SESSION_ID=sess-one WANT_PANE=%21 hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart"}' >/dev/null
+  iw_in "$SB_TASKS/feat-one" todo --fix "split the importer" >/dev/null 2>&1
+
+  out="$(WANT_SESSION_ID=sess-one iw project from-task feat-one --name bigproj 2>&1 || true)"
+  assert_contains "an agent is refused" "only the operator" "$out"
+  assert_no_file "and nothing is made" "$SB_PROJECTS/bigproj"
+  assert_fails "a project named like a task is refused" iw project from-task feat-one --name feat-one
+  assert_fails "an unknown project is refused" iw project from-task feat-one -p nosuch
+
+  out="$(iw project from-task feat-one --name bigproj 2>&1)"
+  assert_contains "it says what it did" "Session sess-one is now the master of project 'bigproj'; 1 open todo(s)" "$out"
+  assert_grep "the task's marker names the project" "IWORK_PROJECT=bigproj" "$SB_TASKS/feat-one/.iwork/task"
+  assert_file "the project has its workspace" "$SB_PROJECTS/bigproj/.iwork/project"
+  out="$(iw project agents bigproj 2>&1)"
+  assert_contains "it is listed as the project's master" "(master)" "$out"
+  assert_contains "by its session" "sess-one" "$out"
+
+  out="$(WANT_SESSION_ID=sess-one WANT_PANE=%21 hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart","source":"compact"}')"
+  assert_contains "compacting in the task folder, it is given the master's brief" "you are the master session for project 'bigproj'" "$out"
+  assert_contains "it is still the master" "(master)" "$(iw project agents bigproj 2>&1)"
+
+  out="$(WANT_SESSION_ID=sess-one iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "its context is the project's" "Project: bigproj" "$out"
+  assert_no_grep_str "not the task's" "Task: feat-one" "$out"
+  assert_contains "with the task's todo now the project's" "split the importer" "$out"
+  assert_contains "the operator in the folder still sees the task" "Task: feat-one" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+
+  printf 'where the branch stands\n' | WANT_SESSION_ID=sess-one iw_in "$SB_TASKS/feat-one" handoff --task -f - >/dev/null 2>&1
+  assert_contains "its handoff for the task is the task's" "Latest handoff for this task: notes/handoff-" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+
+  WANT_SESSION_ID=sess-one iw_in "$SB_TASKS/feat-one" feat/two -r backend >/dev/null 2>&1
+  assert_grep "a task it starts lands in the project" "IWORK_PROJECT=bigproj" "$SB_TASKS/feat-two/.iwork/task"
+
+  out="$(WANT_SESSION_ID=sess-one hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"PreCompact"}')"
+  assert_contains "before compacting, it is reminded as the master" "master of project 'bigproj'" "$out"
+
+  WANT_SESSION_ID=sess-one WANT_PANE=%21 hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionEnd","reason":"clear"}' >/dev/null
+  out="$(WANT_SESSION_ID=sess-two WANT_PANE=%21 hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart","source":"clear"}')"
+  assert_contains "after a /clear, the new session is the master" "you are the master session for project 'bigproj'" "$out"
+  out="$(WANT_SESSION_ID=sess-two WANT_PANE=%21 hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart","source":"compact"}')"
+  assert_contains "and stays it when it compacts" "you are the master session for project 'bigproj'" "$out"
+  assert_contains "it acts for the project" "Project: bigproj" "$(WANT_SESSION_ID=sess-two iw_in "$SB_TASKS/feat-one" context 2>&1)"
+
+  # Its folder is the master's working directory, and its window the master's.
+  out="$(iw rm -f feat-one 2>&1 || true)"
+  assert_contains "rm refuses, naming the master" "runs the master of project 'bigproj' (session sess-two)" "$out"
+  out="$(iw project rm bigproj feat-one 2>&1 || true)"
+  assert_contains "detaching it is refused too" "runs the master of project 'bigproj'" "$out"
+  assert_grep "and it stays in the project" "IWORK_PROJECT=bigproj" "$SB_TASKS/feat-one/.iwork/task"
+  assert_dir "and the folder stays" "$SB_TASKS/feat-one"
+  out="$(iw archive feat-one 2>&1 || true)"
+  assert_contains "archive refuses" "runs the master of project 'bigproj'" "$out"
+  assert_dir "and the folder stays" "$SB_TASKS/feat-one/backend"
+  out="$(iw cull -p bigproj feat-one 2>&1 || true)"
+  assert_contains "cull keeps it" "it runs the master of project bigproj (session sess-two)" "$out"
+  assert_dir "and the folder stays" "$SB_TASKS/feat-one/backend"
+}
+
+# Another project's master, or this one's when it was not promoted from the
+# task, acts for the task it stands in, as before.
+test_only_the_master_promoted_from_a_task_acts_for_the_project_there() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  WANT_SESSION_ID=master-1 WANT_PANE=%11 WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}' >/dev/null
+  assert_contains "a master in a task folder sees the task" "Task: feat-one" "$(WANT_SESSION_ID=master-1 iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_ok "and may remove it" iw rm -f feat-one
+}
+
+# Attached, then refused: the task stays in the project with nothing else
+# changed, and the command can be run again once there is a session.
+test_project_from_task_refused_after_attaching_can_be_run_again() {
+  mk_repo backend
+  iw feat/one -r backend >/dev/null 2>&1
+  iw project new bigproj >/dev/null 2>&1
+  iw project add bigproj feat-one >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "split the importer" >/dev/null 2>&1
+  local out
+
+  out="$(iw project from-task feat-one 2>&1 || true)"
+  assert_contains "refused for want of a session" "has no live session" "$out"
+  assert_grep "still in the project" "IWORK_PROJECT=bigproj" "$SB_TASKS/feat-one/.iwork/task"
+  assert_contains "with no master" "Master: not running" "$(iw project show bigproj 2>&1)"
+  assert_contains "and the todo still the task's" "split the importer" "$(iw_in "$SB_TASKS/feat-one" context 2>&1 | sed -n '/Todos this task raised/,/^$/p')"
+
+  WANT_SESSION_ID=sess-one WANT_PANE=%21 hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart"}' >/dev/null
+  out="$(iw project from-task feat-one 2>&1)"
+  assert_contains "run again, it goes through" "Session sess-one is now the master of project 'bigproj'; 1 open todo(s)" "$out"
+}
+
 test_master_focuses_the_live_one_instead_of_starting_another() {
   iw project new myproj >/dev/null 2>&1
   : > "$SB/claude-argv"
@@ -4324,6 +4420,32 @@ test_resurrect_brings_masters_back_after_the_server_died() {
   out="$(WANT_TMUX=1 iw resurrect 2>&1)"
   assert_eq "a second resurrect makes no second master" "1" \
     "$(tmux_t list-windows -t '=projects-alpha' -F '#{window_name}' 2>/dev/null | grep -cx alpha | tr -d ' ')"
+}
+
+# A master promoted from a task comes back with the task, in its window; a
+# second one in the workspace would race it for the role.
+test_resurrect_leaves_a_promoted_master_to_its_task() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  WANT_TMUX=1 iw --detach feat/one -r backend >/dev/null 2>&1
+  WANT_SESSION_ID=sess-one WANT_PANE=%21 hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart"}' >/dev/null
+  WANT_TMUX=1 iw project from-task feat-one --name bigproj >/dev/null 2>&1
+
+  tmux_t kill-server >/dev/null 2>&1
+  tmux_t start-server </dev/null >/dev/null 2>&1
+
+  local out
+  out="$(WANT_TMUX=1 iw resurrect -n 2>&1)"
+  assert_contains "a dry run says where the master runs" "master of 'bigproj' runs in task 'feat-one'" "$out"
+  assert_no_grep_str "and would open no other" "master of 'bigproj': would open" "$out"
+  out="$(WANT_TMUX=1 iw resurrect 2>&1)"
+  assert_contains "resurrect says so too" "master of 'bigproj' runs in task 'feat-one'" "$out"
+  assert_no_grep_str "and opens no master window" "master of 'bigproj': opened" "$out"
+  case "$(windows_of_session projects-bigproj)" in
+    *bigproj*) bad "a second master was started in the workspace" ;;
+    *) ok ;;
+  esac
+  assert_contains "the task's window is back" "feat-one" "$(tmux_t list-windows -a -F '#{window_name}' 2>/dev/null)"
 }
 
 test_session_end_records_why_it_ended() {

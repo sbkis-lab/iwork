@@ -1662,6 +1662,9 @@ remove_worktrees() {
 
   folder_path="$(resolve_worktree_folder "$folder")"
   (( ${#repos[@]} == 0 )) && remove_all=1
+  if [[ -n "$remove_all" && -z "$PROJECT_GOES" ]] && task_holds_master "$folder"; then
+    die "$(promoted_master_refusal "$folder")"
+  fi
 
   while IFS= read -r wt; do
     [[ -n "$wt" ]] && worktrees+=("$wt")
@@ -2405,7 +2408,7 @@ _iwork() {
     project)
       sub="${COMP_WORDS[2]:-}"
       if (( COMP_CWORD == 2 )); then
-        COMPREPLY=( $(compgen -W "list show agents cat search new add rm delete" -- "$cur") )
+        COMPREPLY=( $(compgen -W "list show agents cat search new add from-task rm delete" -- "$cur") )
         return 0
       fi
       case "$sub" in
@@ -2884,6 +2887,7 @@ _iwork() {
           'cat[print one file from the project memory]' \
           'new[create an empty project]' \
           'add[attach an existing task to a project]' \
+          'from-task[turn a task into a project, its session the master]' \
           'rm[detach a task, keeping the project memory]' \
           'delete[delete a project and its memory]'
         return 0
@@ -3790,8 +3794,20 @@ confirm_new_project() {
 # its reach, and it is meant to catch the accident rather than the intent.
 in_master_context() {
   [[ -n "$PROJECTS_DIR" ]] || return 1
-  task_root_from_cwd >/dev/null 2>&1 && return 1
+  if task_root_from_cwd >/dev/null 2>&1; then
+    task_folder_master
+    return
+  fi
   project_root_from_cwd >/dev/null 2>&1
+}
+
+# The project whose master stands here (see in_master_context).
+master_context_project() {
+  if task_root_from_cwd >/dev/null 2>&1; then
+    printf '%s\n' "$TASK_MASTER_PROJECT"
+  else
+    project_root_from_cwd
+  fi
 }
 
 # The task a command should act on: the one named, or the one we are standing
@@ -4085,6 +4101,14 @@ task_cull_blockers() {
     fi
   fi
 
+  if [[ -z "$PROJECT_GOES" ]] && task_holds_master "$folder"; then
+    if [[ -n "$PROMOTED_SESSION" ]]; then
+      printf 'it runs the master of project %s (session %s), which was its agent\n' "$PROMOTED_PROJECT" "$PROMOTED_SESSION"
+    else
+      printf 'the server could not say whether it runs its project'"'"'s master (HTTP %s)\n' "$PROMOTED_STATUS"
+    fi
+  fi
+
   # A directory whose worktree registration is gone: git can no longer say what
   # is in it, so nothing here can say it is safe.
   while IFS= read -r wt; do
@@ -4147,6 +4171,11 @@ archive_one_task() {
   if [[ ! -d "$TASKS_DIR/$folder" ]]; then
     archive_record "$folder" "$dry" || { warn "no such task folder: $folder"; return 1; }
     return 0
+  fi
+  # Archiving its project stops the master too.
+  if [[ -z "$PROJECT_GOES" ]] && task_holds_master "$folder"; then
+    warn "$(promoted_master_refusal "$folder")"
+    return 1
   fi
   if [[ -n "$dry" ]]; then
     blockers="$(task_cull_blockers "$folder" | grep -v '^an agent is working' || true)"
@@ -4220,6 +4249,7 @@ cmd_archive() {
   fi
 
   [[ -z "$dry" ]] || echo "Dry run — nothing is changed."
+  [[ -n "$wanted" ]] || PROJECT_GOES=1
   while IFS= read -r folder; do
     [[ -n "$folder" ]] || continue
     archive_one_task "$folder" "$dry" || left=$((left + 1))
@@ -6452,6 +6482,7 @@ resurrect_reopen_master() {
 
 resurrect_projects() {
   local project=""
+  local task=""
   local window_id=""
   local pane=""
 
@@ -6463,6 +6494,10 @@ resurrect_projects() {
     if window_id="$(resurrect_find_master "$project")"; then
       pane="$(window_agent_pane "$window_id")"
       [[ -z "$pane" ]] || resurrect_start_agent "$pane" "master of '$project'" "$project"
+    # Restarted with its task, a master promoted from it registers as the
+    # master again; a second one here would race it for the role.
+    elif task="$(project_master_task "$project")"; then
+      echo "  master of '$project' runs in task '$task'"
     elif project_master_wanted "$project" && [[ -n "$(project_tasks_live "$project")" ]]; then
       resurrect_reopen_master "$project" || true
     else
@@ -7910,12 +7945,103 @@ RESOLVED_PROJECT=""
 RESOLVED_PROJECT_ID=""
 RESOLVED_TASK=""
 RESOLVED_TASK_ID=""
+# Set by the commands that act on the task by asking for it (--task, brief,
+# report), which the project's master in a task folder may still do.
+SCOPE_TASK_NAMED=""
+
+# A task's agent made its project's master ('iwork project from-task') keeps
+# running in the task's folder and tmux window. promoted_master_of <task-id>
+# sets PROMOTED_SESSION and PROMOTED_PROJECT to that master, or empties them;
+# it fails when the server could not say, with its status in PROMOTED_STATUS.
+# The caller's SERVER_BODY and SERVER_STATUS are left as they were.
+PROMOTED_SESSION=""
+PROMOTED_PROJECT=""
+PROMOTED_STATUS=""
+promoted_master_of() {
+  local body="$SERVER_BODY"
+  local status="$SERVER_STATUS"
+  local rc=0
+
+  PROMOTED_SESSION=""
+  PROMOTED_PROJECT=""
+  if server_request GET "/api/tasks/$1/master"; then
+    IFS=$'\t' read -r _ PROMOTED_SESSION PROMOTED_PROJECT _ <<< "$(printf '%s\n' "$SERVER_BODY" | awk -F'\t' '$1 == "live" { print; exit }')" || true
+  else
+    rc=1
+  fi
+  PROMOTED_STATUS="$SERVER_STATUS"
+  SERVER_BODY="$body"
+  SERVER_STATUS="$status"
+  return "$rc"
+}
+
+# Whether this session is the master promoted from the task whose folder it
+# stands in, and so acts for the project there. Asked once per run.
+TASK_MASTER=""
+TASK_MASTER_PROJECT=""
+task_folder_master() {
+  local session="${HOOK_SESSION_ID:-${CLAUDE_CODE_SESSION_ID:-}}"
+  local dir=""
+  local id=""
+
+  if [[ -z "$TASK_MASTER" ]]; then
+    TASK_MASTER=no
+    if [[ -n "$session" ]] && dir="$(task_dir_from_cwd 2>/dev/null)" &&
+      [[ -n "$(marker_get "$dir/.iwork/task" IWORK_PROJECT_ID 2>/dev/null || true)" ]] &&
+      id="$(marker_get "$dir/.iwork/task" IWORK_TASK_ID 2>/dev/null)" && [[ -n "$id" ]]; then
+      if promoted_master_of "$id"; then
+        if [[ -n "$PROMOTED_SESSION" && "$PROMOTED_SESSION" == "$session" ]]; then
+          TASK_MASTER=yes
+          TASK_MASTER_PROJECT="$PROMOTED_PROJECT"
+        fi
+      # Down, a task it does not know, or a server from before task masters.
+      elif [[ ! "$PROMOTED_STATUS" =~ ^(000|404|405)$ ]]; then
+        warn "could not ask the server whether this session is its project's master (HTTP $PROMOTED_STATUS); acting for task '${dir##*/}'"
+      fi
+    fi
+  fi
+  [[ "$TASK_MASTER" == yes ]]
+}
+
+# Set while a whole project is archived or deleted, which stops its master too.
+PROJECT_GOES=""
+
+# The message for removing a task whose folder runs its project's master, or
+# may: task_holds_master leaves PROMOTED_SESSION empty when it could not ask.
+promoted_master_refusal() {
+  if [[ -z "$PROMOTED_SESSION" ]]; then
+    printf "could not ask the server whether task '%s' runs its project's master (HTTP %s), so it is left as it is" "$1" "$PROMOTED_STATUS"
+    return 0
+  fi
+  printf "task '%s' runs the master of project '%s' (session %s), which was its agent: its folder is the master's working directory and its tmux window the master's. Retire the master or move it out of the task first" \
+    "$1" "$PROMOTED_PROJECT" "$PROMOTED_SESSION"
+}
+
+# task_holds_master <task>: the task's folder runs its project's live master,
+# for the commands that would remove it. When the server cannot say, it does,
+# with PROMOTED_SESSION empty; only a server that is down, does not know the
+# task or predates task masters (405) lets them go on.
+task_holds_master() {
+  local id=""
+
+  id="$(task_id_of "$1" 2>/dev/null)" || return 1
+  if promoted_master_of "$id"; then
+    [[ -n "$PROMOTED_SESSION" ]]
+    return
+  fi
+  case "$PROMOTED_STATUS" in
+    000|404) warn "could not ask the server whether task '$1' runs its project's master (HTTP $PROMOTED_STATUS); going on"; return 1 ;;
+    405) return 1 ;;
+  esac
+  return 0
+}
 
 # resolve_scope [<project>]: what a command acts on. The task is the one whose
 # folder we stand in; the project is the one named, else that task's, else
 # the workspace we stand in, else IWORK_PROJECT. A task outside any project
 # leaves the project empty, which memory commands accept and project
-# commands refuse (resolve_project_context).
+# commands refuse (resolve_project_context). The project's master in a task
+# folder acts for the project unless the command asks for the task.
 resolve_scope() {
   local explicit="${1:-}"
   local dir=""
@@ -7946,6 +8072,7 @@ resolve_scope() {
       RESOLVED_TASK=""
       RESOLVED_TASK_ID=""
     fi
+    scope_master_wins
     return 0
   fi
 
@@ -7956,6 +8083,7 @@ resolve_scope() {
     fi
     RESOLVED_PROJECT_ID="$(marker_get "$file" IWORK_PROJECT_ID 2>/dev/null || true)"
     RESOLVED_PROJECT="$(marker_get "$file" IWORK_PROJECT 2>/dev/null || true)"
+    scope_master_wins
     return 0
   fi
 
@@ -7977,6 +8105,13 @@ resolve_scope() {
     legacy_project_hint "${dir##*/}"
   fi
   die "not inside an iwork task or project workspace; pass -p <project> or set IWORK_PROJECT"
+}
+
+scope_master_wins() {
+  [[ -n "$RESOLVED_TASK_ID" && -n "$RESOLVED_PROJECT_ID" && -z "$SCOPE_TASK_NAMED" ]] || return 0
+  task_folder_master || return 0
+  RESOLVED_TASK=""
+  RESOLVED_TASK_ID=""
 }
 
 resolve_project_context() {
@@ -8199,9 +8334,11 @@ refresh_task() {
   write_task_context "$folder"
 }
 
+# attach_task_to_project <task> <project> [keep-window]
 attach_task_to_project() {
   local task="$1"
   local project="$2"
+  local keep_window="${3:-}"
   local already=""
   local id=""
 
@@ -8227,7 +8364,85 @@ attach_task_to_project() {
     echo "Task '$task' joined project '$PROJECT_NAME'"
   fi
   refresh_task "$task"
-  move_task_window "$task" "$(project_session_name "$PROJECT_NAME")"
+  [[ -n "$keep_window" ]] || move_task_window "$task" "$(project_session_name "$PROJECT_NAME")"
+}
+
+# 'iwork project from-task': the task joins a project and its live session
+# becomes that project's master, keeping its conversation. Its tmux window
+# stays where it is: the master is running in it.
+project_from_task() {
+  local task=""
+  local proj=""
+  local name=""
+  local session=""
+  local id=""
+  local have=""
+  local line=""
+  local moved=""
+  local untold=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -p|--project) [[ $# -ge 2 ]] || die "expected a project name after $1"; proj="$2"; shift 2 ;;
+      --name) [[ $# -ge 2 ]] || die "expected a project name after $1"; name="$2"; shift 2 ;;
+      --session) [[ $# -ge 2 ]] || die "expected a session id after $1"; session="$2"; shift 2 ;;
+      -h|--help)
+        echo "usage: iwork project from-task [<task>] [-p <project> | --name <new-project>] [--session <id>]"
+        return 0
+        ;;
+      -*) die "unknown option '$1'" ;;
+      *) [[ -z "$task" ]] || die "one task at a time"; task="$1"; shift ;;
+    esac
+  done
+  [[ -z "$proj" || -z "$name" ]] || die "-p joins an existing project and --name makes a new one; pass one of them"
+
+  require_config
+  require_projects_dir
+  task="$(resolve_task_arg "$task")"
+  [[ -d "$TASKS_DIR/$task" ]] || die "no such task: $task"
+  id="$(task_id_of "$task")" || die "task '$task' is not registered with the iwork server; run 'iwork migrate'"
+  server_supports task-master || die_server_predates "project from-task"
+
+  have="$(task_project_name "$task" || true)"
+  if [[ -n "$have" ]]; then
+    [[ -z "$name" ]] || die "task '$task' is already in project '$have'; its session becomes that project's master (drop --name)"
+    if [[ -n "$proj" && "$(printf '%s' "$proj" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$have" | tr '[:upper:]' '[:lower:]')" ]]; then
+      die "task '$task' is in project '$have', not '$proj'; a task belongs to one project"
+    fi
+    proj="$have"
+  elif [[ -n "$name" ]]; then
+    validate_project_name "$name"
+    project_lookup "$name" && die "project '$PROJECT_NAME' already exists; join it with -p $PROJECT_NAME"
+    legacy_project_hint "$name"
+    assert_project_name_free "$name"
+  elif [[ -n "$proj" ]]; then
+    validate_project_name "$proj"
+    project_lookup "$proj" || die "no such project: $proj (--name <name> makes a new one)"
+    proj="$PROJECT_NAME"
+  else
+    die "task '$task' is in no project: join one with -p <project>, or make one with --name <name>"
+  fi
+
+  # Asked before anything changes, so a refusal (an agent asking, no live
+  # Claude session, several) leaves the task as it was.
+  server_post "/api/tasks/$id/master" check=1 "session=$session" || die_server "cannot turn '$task' into a project"
+  session="$(field "$SERVER_BODY" 1)"
+
+  if [[ -n "$name" ]]; then
+    create_project "$name"
+    proj="$PROJECT_NAME"
+    echo "Created project '$PROJECT_NAME' (id $PROJECT_ID), workspace $PROJECTS_DIR/$PROJECT_NAME"
+  fi
+  attach_task_to_project "$task" "$proj" keep-window
+
+  server_post "/api/tasks/$id/master" "session=$session" ||
+    die_server "task '$task' is in project '$proj' now, but its session was not made the master ('iwork project from-task $task' tries again)"
+  line="$SERVER_BODY"
+  moved="$(field "$line" 3)"
+  untold="$(field "$line" 5)"
+  echo "Session $session is now the master of project '$(field "$line" 2)'; $moved open todo(s) of '$task' moved to the project"
+  [[ -z "$(field "$line" 4)" ]] || echo "  the master before it keeps running as a plain project session"
+  [[ -z "$untold" ]] || warn "it could not be told ($untold): tell it to run 'iwork context' and to write the task's handoff ('iwork handoff --task')"
 }
 
 detach_task_from_project() {
@@ -8242,6 +8457,7 @@ detach_task_from_project() {
   [[ -n "$attached" ]] || die "task '$task' is not attached to any project"
   [[ "$attached" == "$project" ]] || die "task '$task' is attached to project '$attached', not '$project'"
   id="$(task_id_of "$task")" || die "task '$task' is not registered with the iwork server"
+  ! task_holds_master "$task" || die "$(promoted_master_refusal "$task")"
 
   server_post "/api/tasks/$id/detach" || die_server "could not detach '$task'"
   refresh_task "$task"
@@ -8366,6 +8582,7 @@ delete_project() {
 
   if [[ -n "$attached" ]]; then
     DEFERRED_KILL_HELD=1
+    PROJECT_GOES=1
     for task in $attached; do
       echo ""
       remove_worktrees "$task" "$force"
@@ -8380,6 +8597,14 @@ delete_project() {
   echo "Deleted project '$project'"
 
   run_deferred_kill
+}
+
+# The task the project's master was promoted from ('iwork project from-task'),
+# whose window it runs in.
+project_master_task() {
+  project_lookup "$1" || return 1
+  server_request GET "/api/projects/$PROJECT_ID/master" || return 1
+  printf '%s\n' "$SERVER_BODY" | awk -F'\t' '$1 == "task" && $2 != "" { print $2; f = 1; exit } END { exit !f }'
 }
 
 # Whether a project's master should come back after its window died: it has
@@ -8464,6 +8689,19 @@ hook_identify() {
   return 1
 }
 
+# A task's agent made its project's master ('iwork project from-task') runs
+# in the task folder, which hook_identify reads as the task's: the role the
+# server registered it with, when there is one, else the server's word.
+hook_master_in_task() {
+  [[ "$HOOK_ROLE" == "task" && -n "$HOOK_PROJECT_ID" ]] || return 0
+  if [[ $# -gt 0 ]]; then
+    [[ "$1" == "master" ]] || return 0
+  else
+    task_folder_master || return 0
+  fi
+  HOOK_ROLE="master"
+}
+
 hook_scope_query() {
   if [[ "$HOOK_ROLE" == "task" ]]; then
     printf 'task=%s' "$HOOK_TASK_ID"
@@ -8505,6 +8743,7 @@ hook_session_start() {
     # The server answers with the role it registered: a project that already
     # has a live master turns a second one into a plain project session, and a
     # master made in the panel has no IWORK_MASTER_OF to claim the role with.
+    hook_master_in_task "$(field "$SERVER_BODY" 2)"
     if [[ "$HOOK_ROLE" == "master" || "$HOOK_ROLE" == "project" ]]; then
       case "$(field "$SERVER_BODY" 2)" in
         master) HOOK_ROLE="master" ;;
@@ -8560,6 +8799,7 @@ hook_session_end() {
 hook_pre_compact() {
   hook_identify || return 0
   [[ "$HOOK_ROLE" != "assistant" ]] || return 0
+  hook_master_in_task
 
   if [[ "$HOOK_ROLE" == "master" ]]; then
     echo "iwork: this context (master of project '$HOOK_PROJECT') is about to be compacted."
@@ -9720,7 +9960,7 @@ cmd_doc() {
       -p|--project) [[ $# -ge 2 ]] || die "expected a project name after $1"; proj="$2"; shift 2 ;;
       -f|--file) [[ $# -ge 2 ]] || die "expected a file after $1"; file="$2"; shift 2 ;;
       --kind) [[ $# -ge 2 ]] || die "expected a kind after $1"; kind="$2"; shift 2 ;;
-      --task) DOC_TASK_SCOPE=1; shift ;;
+      --task) DOC_TASK_SCOPE=1; SCOPE_TASK_NAMED=1; shift ;;
       --all) everything=1; shift ;;
       --agent) agent_only=1; shift ;;
       --force) force=1; shift ;;
@@ -9788,23 +10028,41 @@ cmd_doc() {
 }
 
 # A handoff is a document whose name sorts by time, so 'iwork context' can
-# point the next master at the newest without anyone keeping an index.
+# point the next master at the newest without anyone keeping an index. With
+# --task it is the task's, for the next agent on its branch.
 cmd_handoff() {
   local proj=""
   local file=""
   local rel=""
+  local task=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -p|--project) [[ $# -ge 2 ]] || die "expected a project name after $1"; proj="$2"; shift 2 ;;
       -f|--file) [[ $# -ge 2 ]] || die "expected a file after $1"; file="$2"; shift 2 ;;
+      --task) task=1; shift ;;
       -h|--help)
-        echo "usage: iwork handoff -f <file>   store a master handoff as notes/master-handoff-<time>.md"
+        echo "usage: iwork handoff -f <file>          store a master handoff as notes/master-handoff-<time>.md"
+        echo "       iwork handoff --task -f <file>   store this task's, as notes/handoff-<time>.md, for its next agent"
         return 0
         ;;
-      *) die "usage: iwork handoff -f <file>" ;;
+      *) die "usage: iwork handoff [--task] -f <file>" ;;
     esac
   done
+
+  if [[ -n "$task" ]]; then
+    [[ -z "$proj" ]] || die "--task stores the handoff with the task you stand in; -p does not go with it"
+    SCOPE_TASK_NAMED=1
+    resolve_scope ""
+    [[ -n "$RESOLVED_TASK_ID" ]] || die "--task needs to be run from inside a task"
+    content_source "$file"
+    rel="notes/handoff-$(date '+%Y-%m-%d-%H%M').md"
+    DOC_TASK_SCOPE=1
+    doc_put "$rel" "$CONTENT_FILE" handoff
+    content_cleanup
+    echo "Stored $rel in task '$RESOLVED_TASK'; 'iwork context' points its next agent at it"
+    return 0
+  fi
 
   resolve_project_context "$proj"
   content_source "$file"
@@ -9842,6 +10100,7 @@ cmd_task_doc() {
 
   require_config
   if [[ -z "$task" ]]; then
+    SCOPE_TASK_NAMED=1
     resolve_scope ""
     [[ -n "$RESOLVED_TASK_ID" ]] || die "not inside a task; name one: iwork $verb <task>"
     id="$RESOLVED_TASK_ID"
@@ -10037,7 +10296,7 @@ cmd_search() {
     case "$1" in
       -p|--project) [[ $# -ge 2 ]] || die "expected a project name after $1"; proj="$2"; shift 2 ;;
       --all) all=1; shift ;;
-      --task) only_task=1; shift ;;
+      --task) only_task=1; SCOPE_TASK_NAMED=1; shift ;;
       --log) source="log"; shift ;;
       --todos) source="todo"; shift ;;
       --docs) source="doc"; shift ;;
@@ -10178,6 +10437,7 @@ Recording — each is one entry, safe while sibling tasks record too:
   iwork report -f <file>         this task's findings
   iwork doc put <path> -f <file> anything else worth keeping (-f - reads stdin)
   iwork handoff -f <file>        a master's handoff; context names the newest
+                                 (--task: this task's, for its next agent)
 
 Other repositories — every one is yours to read:
   iwork look                     each repository: what it is and who uses it
@@ -10189,6 +10449,10 @@ not run them unless you were asked to directly (a project's master may also run
 'iwork cull', which removes only tasks git can give back):
   iwork project new <project>            create an empty project, no prompt
   iwork project add <project> [<task>]   attach a task that already exists
+  iwork project from-task [<task>] [-p <project> | --name <new>] [--session <id>]
+                                         the task joins the project and its live
+                                         session becomes the master, keeping its
+                                         conversation; its open todos go with it
   iwork project rm [<project>] [<task>]  detach a task, keeping the memory
   iwork project delete [-rf] <project>   delete a project and its memory
      -f is required; -r also takes every task still attached to it, with
@@ -10308,6 +10572,9 @@ cmd_project() {
       legacy_project_hint "$1"
       create_project "$1"
       echo "Created project '$PROJECT_NAME' (id $PROJECT_ID), workspace $PROJECTS_DIR/$PROJECT_NAME"
+      ;;
+    from-task)
+      project_from_task "$@"
       ;;
     add)
       (( $# >= 1 && $# <= 2 )) || die "usage: iwork project add <project> [<task>]"
@@ -12814,7 +13081,7 @@ parse_task_args "expected -r <repos> after branch name" "$@"
 # without having to say so — and naming it on every line is one typo away from
 # an orphan task.
 if in_master_context; then
-  [[ -n "$PROJECT_FLAG" ]] || PROJECT_FLAG="$(project_root_from_cwd)"
+  [[ -n "$PROJECT_FLAG" ]] || PROJECT_FLAG="$(master_context_project)"
   master_default_detach
 fi
 
