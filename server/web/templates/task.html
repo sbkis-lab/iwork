@@ -1,0 +1,89 @@
+{{define "content"}}
+{{$t := .T}}
+<div class="page-head">
+  <div class="ph-main">
+    <div class="crumbs">{{if $t.ProjectID}}<a href="/p/{{$t.ProjectID}}">{{$t.ProjectName}}</a> <span class="sep">/</span> <details class="sibmenu" id="sibmenu"><summary title="Switch to another of its tasks">{{$t.Name}}</summary><ul>{{range .AllSiblings}}<li><a class="{{if .Current}}on{{end}}" href="{{.URL}}">{{template "dot" .State}}<span>{{.Name}}</span>{{with .Needs}}<span class="nb">{{.}}</span>{{end}}</a></li>{{end}}<li><a href="/p/{{$t.ProjectID}}">the project page</a></li></ul></details>{{else}}<span>task outside any project</span>{{end}}</div>
+    <div class="title-line">
+      <h1>{{$t.Name}}</h1>
+      <span class="muted id">{{$t.ID}}</span>
+      {{if eq $t.Status "active"}}<span class="badge live">live</span>{{else}}<span class="badge">{{$t.CloseReason}}</span>{{end}}
+      {{template "state" .State}}
+    </div>
+    <p class="meta-line">{{with branch $t}}<code>{{.}}</code> · {{end}}{{with $t.Base}}<span class="muted">stacked on <code>{{.}}</code> · </span>{{end}}
+      {{with $t.Template}}<span class="muted" title="The template it started with, and the agent type it runs as">template <a href="/agents/templates/{{.}}">{{$.TemplateName}}</a>{{with $.RoleName}} as {{.}}{{end}} · </span>{{end}}
+      <span class="muted">opened {{ago $t.CreatedAt}}{{if $t.ClosedAt}} · closed {{ago $t.ClosedAt}}{{end}}{{with $t.Location}} · {{if multi}}on {{.ServerName}}{{if not .Online}} (offline){{end}} {{end}}<code title="{{.Path}}">{{.Path}}</code>{{end}}{{if multi}} · created on {{$t.CreatedOnName}}{{end}}</span></p>
+  </div>
+  <div class="head-meta">{{if eq $t.Status "active"}}<details class="pop arch"><summary class="minibtn" title="Stop its agents, keep it out of resurrect, remove its worktrees where git keeps everything">Archive</summary><div class="pop-body" hx-get="/t/{{$t.ID}}/archive" hx-trigger="toggle from:closest details" hx-swap="innerHTML"><p class="quiet-line">Working out what archiving would do…</p></div></details>{{end}}{{template "nextbtn" .Next}}</div>
+</div>
+{{template "doing" .Doing}}
+{{if eq $t.CloseReason "archived"}}<div class="panel archived-band"><strong>Archived</strong> <span class="muted small">{{ago $t.ClosedAt}}{{with $t.ClosedBy}} by {{.}}{{end}}</span>{{with $t.CloseNote}}<div class="small warn-text">{{.}}</div>{{end}}
+  <form method="post" action="/t/{{$t.ID}}/restore" hx-post="/t/{{$t.ID}}/restore" hx-swap="none" class="inline"><button class="mini" data-doing="Restoring…">Restore</button></form></div>{{end}}
+{{if .Siblings}}<nav class="sibs" aria-label="The project's tasks">{{range .Siblings}}<a class="sib{{if .Current}} on{{end}}" href="{{.URL}}" title="{{.Name}}{{with .State}}: {{.}}{{end}}"{{if .Current}} aria-current="page"{{end}}>{{template "dot" .State}}{{.Name}}{{with .Needs}}<span class="nb">{{.}}</span>{{end}}</a>{{end}}{{with .SibMore}}<a class="sib more" href="/p/{{$t.ProjectID}}" title="Every task of the project">+{{.}}</a>{{end}}</nav>{{end}}
+
+<div class="cols">
+<div class="col-main">
+  {{if or .AskedForms .Assumed .Sent}}<section class="panel" id="questions">
+    {{if .AskedForms}}<div class="head"><h2>{{if .Asked}}Open questions <span class="count">{{len .Asked}}</span>{{else}}Messages not delivered{{end}}</h2></div>
+    {{range .AskedForms}}{{template "qform" .}}{{end}}{{end}}
+    {{with .Sent}}<details class="qmore" id="sent"><summary>{{plural (len .) "answer"}} sent to the agent</summary><ul class="qlist">{{range .}}<li><pre class="sentmsg">{{.Text}}</pre><span class="muted small">sent to the agent {{ago .DeliveredAt}}</span></li>{{end}}</ul></details>{{end}}
+    {{with .Assumed}}<details class="qmore" id="assumed"><summary>{{len .}} probably answered by your next prompt</summary><ul class="qlist">{{range .}}<li>{{template "qtext" .}} <span class="muted small">{{ago .ResolvedAt}}</span></li>{{end}}</ul></details>{{end}}
+  </section>{{end}}
+  {{if .Tiles}}<div class="tiles solo">{{range .Tiles}}{{template "tile" .}}{{end}}</div>{{end}}
+  {{with .ReviewGroups}}<section class="panel" id="reviews"><div class="head"><h2>PR reviews <span class="count">{{len $.Reviews}}</span></h2><a class="small" href="/reviews">all</a></div>{{template "reviewtable" .}}</section>{{end}}
+  {{if .Brief}}<details class="panel prose" id="brief"{{if not .Tiles}} open{{end}}><summary><h2>Brief</h2></summary>{{md .Brief}}</details>{{end}}
+  <div class="split">
+    <section class="panel">
+      <div class="head"><h2>{{template "selall" "entry"}}Recorded by this task <span class="count">{{len .Log}}</span></h2></div>
+      <ul class="rows">{{range .Log}}{{template "logline" .}}{{else}}<li class="quiet-line">Nothing recorded yet.</li>{{end}}</ul>
+    </section>
+    <section class="panel">
+      <div class="head"><h2>{{template "selall" "todo"}}{{if .InProgress}}Todos{{else}}Todos it raised{{end}} <span class="count">{{.TodoCount}}</span></h2></div>
+      {{with .InProgress}}<h3>In progress</h3>
+      <ul class="rows">{{range .}}{{template "todo" .}}{{end}}</ul>
+      <h3>It raised</h3>{{end}}
+      <ul class="rows">{{range .Todos}}{{template "todo-here" .}}{{else}}<li class="quiet-line">None.</li>{{end}}</ul>
+    </section>
+  </div>
+  {{if .Report}}<details class="panel prose" id="report" open><summary><h2>Report</h2></summary>{{md .Report}}</details>{{end}}
+</div>
+<aside class="col-side">
+  <section class="panel">
+    <div class="head"><h2>Agents</h2></div>
+    <ul class="list">{{range .Agents}}{{$i := .Info}}<li>{{template "sstate" .}} <span class="muted" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span> {{.Role}}{{if .Pane}} <span class="muted">· pane {{.Pane}}</span>{{end}}{{if multi}} <span class="muted">· {{.ServerName}}</span>{{end}}{{if .Unknown}} <span class="warn">machine not reporting</span>{{end}}
+      {{with $i.Line}}<div class="agent-meta muted">{{.}}{{with $i.Version}} · {{$i.Product}} {{.}}{{end}}{{with $i.Permission}} · {{.}} mode{{end}}</div>{{end}}
+      {{template "subagents" $i.Subagents}}</li>{{else}}<li class="muted">No live session.</li>{{end}}</ul>
+  </section>
+  <section class="panel" id="repos">
+    <div class="head"><h2>Repositories <span class="count">{{len .Repos}}</span></h2>{{if .CanAddRepos}}<details class="pop add-repo"><summary class="minibtn" title="Add repositories to this task, as iwork add-repo does">+ Add</summary><div class="pop-body" hx-get="/t/{{.T.ID}}/repos/add" hx-trigger="toggle from:closest details" hx-swap="innerHTML"><p class="quiet-line">Loading the repositories…</p></div></details>{{end}}</div>
+    <ul class="repos">{{range .Repos}}<li><div class="repo-line"><strong>{{.Repo}}</strong>{{if not (or .Branches .PRs)}} <span class="muted small">no PR yet</span>{{end}}</div>
+      {{range .Branches}}<div class="branch-line{{if not .Current}} past{{end}}"><code title="{{.Name}}{{if not .Current}} (no longer checked out){{end}}">{{.Name}}</code>{{if and .Current (not .PRs)}} <span class="muted small">no PR yet</span>{{end}}</div>
+      {{with .PRs}}<ul class="prs">{{range .}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul>{{end}}{{end}}
+      {{with .PRs}}<ul class="prs">{{range .}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul>{{end}}</li>{{end}}</ul>
+    {{if .OtherPRs}}<h3>Other pull requests</h3>
+    <ul class="prs">{{range .OtherPRs}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul>{{end}}
+  </section>
+  <section class="panel">
+    <div class="head"><h2>Documents <span class="count">{{len .Docs}}</span></h2></div>
+    {{template "docs" .Docs}}
+  </section>
+  <details class="panel" id="history">
+    <summary><h2>History <span class="count">{{len .Events}}</span></h2></summary>
+    <ul class="list">{{range .Events}}<li>{{.Event}} <span class="muted">{{ago .At}}{{if multi}}{{with .ServerName}} · {{.}}{{end}}{{end}}</span></li>{{end}}</ul>
+  </details>
+  {{if .MemoryFiles}}
+  <details class="panel" id="memory">
+    <summary><h2>Claude memory <span class="count">{{len .MemoryFiles}}</span></h2></summary>
+    <ul class="list">{{range .MemoryFiles}}<li><a href="/memories/{{$.MemorySlug}}/{{.Name}}">{{.Name}}</a></li>{{end}}</ul>
+  </details>
+  {{end}}
+</aside>
+</div>
+{{end}}
+
+{{define "addrepos"}}<form method="post" action="/t/{{.T.ID}}/repos" hx-post="/t/{{.T.ID}}/repos" hx-swap="none" class="add-repos">
+  <p class="small muted">Worktrees on the task's branch, and the live session told about them (iwork add-repo).</p>
+  {{if or .Groups .Opts}}<input type="search" placeholder="Filter" data-filter="add-repo-choices" autocomplete="off">
+  <div id="add-repo-choices" class="choice-grid">{{range .Groups}}<label class="choice"><input type="checkbox" name="repo" value="@{{.Name}}"> <span>@{{.Name}}</span></label>{{end}}{{range .Opts}}<label class="choice"><input type="checkbox" name="repo" value="{{.}}"> {{.}}</label>{{end}}</div>{{end}}
+  <label class="small">Not listed? <input name="repos" placeholder="repo or @group, by name"></label>
+  <div><button class="mini" data-doing="Adding…">Add to {{.T.Name}}</button></div>
+</form>{{end}}

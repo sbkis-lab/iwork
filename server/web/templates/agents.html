@@ -1,0 +1,60 @@
+{{define "content"}}
+<div class="page-head">
+  <div class="title-line"><h1>Agents</h1><span class="muted small">agent types and templates for tasks, reviews and plans, shared by every machine on the database · <a href="/agents/consults">Consult log</a></span></div>
+</div>
+<section class="panel settings" id="defaults">
+  <div class="head"><h2>Defaults</h2></div>
+  <form method="post" action="/agents/defaults" hx-post="/agents/defaults" hx-swap="none" class="set-form">
+    <div class="set-row"><label for="d-master">Masters start as</label>
+      <div class="set-in"><select id="d-master" name="master_type">{{range .MasterOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></div>
+      <p class="muted small set-help">The agent type 'iwork master' starts a project's master as: its model, effort and instructions. A master always runs claude.</p></div>
+    <div class="set-row"><label for="d-in">Tasks in a project</label>
+      <div class="set-in"><select id="d-in" name="in_project">{{range .InProjectOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></div>
+      <p class="muted small set-help">The template a task in a project starts with when none is named and its project has no template of its own (set on the project's page).</p></div>
+    <div class="set-row"><label for="d-out">Tasks outside projects</label>
+      <div class="set-in"><select id="d-out" name="outside">{{range .OutsideOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></div>
+      <p class="muted small set-help">The template of a task that belongs to no project, when none is named.</p></div>
+    <div class="set-go"><button class="mini">Save</button></div>
+  </form>
+</section>
+<section class="panel" id="reviews">
+  <div class="head"><h2>Review templates <span class="count">{{len .Reviews}}</span></h2><a class="button mini" href="/agents/reviews/new?from=default">New review template</a></div>
+  <p class="muted small">Which agents read a pull request for a code review, and what each looks at. New reviews use the one marked; a review keeps the template it was read with.</p>
+  <table class="tasks">
+  <thead><tr><th>Template</th><th>Leader</th><th>Beside it</th><th></th></tr></thead>
+  <tbody>{{range .Reviews}}<tr><td><a href="/agents/reviews/{{.Slug}}">{{.Name}}</a> <code class="muted">{{.Slug}}</code>{{with .Description}}<div class="muted small">{{.}}</div>{{end}}</td><td>{{or .LeadName .Lead}}</td>
+    <td>{{range $i, $m := .Members}}{{if $i}}, {{end}}{{$m.Label}}{{else}}<span class="muted">nobody</span>{{end}}</td>
+    <td>{{if eq .Slug $.ActiveReview}}<span class="badge working">new reviews</span> {{end}}{{if .Builtin}}{{if .Edited}}<span class="badge working">edited</span>{{else}}<span class="muted">built in</span>{{end}}{{end}}</td></tr>{{end}}</tbody>
+  </table>
+</section>
+<section class="panel" id="plans">
+  <div class="head"><h2>Plan templates <span class="count">{{len .Plans}}</span></h2><a class="button mini" href="/agents/plans/new?from=default">New plan template</a></div>
+  <p class="muted small">How a plan is worked out: the agent type its lead runs as, and the companions it may consult. The New page offers them when you make a plan; a plan keeps the one it was made with.</p>
+  <table class="tasks">
+  <thead><tr><th>Template</th><th>Lead</th><th>Companions</th><th>Ready after</th><th></th></tr></thead>
+  <tbody>{{range .Plans}}<tr><td><a href="/agents/plans/{{.Slug}}">{{.Name}}</a> <code class="muted">{{.Slug}}</code>{{with .Description}}<div class="muted small">{{.}}</div>{{end}}</td><td>{{or .LeadName .Lead}}</td>
+    <td>{{range $i, $c := .Companions}}{{if $i}}, {{end}}{{or $c.Name $c.AgentType}}{{else}}<span class="muted">none</span>{{end}}</td>
+    <td>{{if .ReadyNeeds}}{{.ReadyNeedsName}}{{else}}<span class="muted">-</span>{{end}}</td>
+    <td>{{if .Builtin}}{{if .Edited}}<span class="badge working">edited</span>{{else}}<span class="muted">built in</span>{{end}}{{end}}</td></tr>{{end}}</tbody>
+  </table>
+</section>
+<section class="panel" id="templates">
+  <div class="head"><h2>Task templates <span class="count">{{len .Templates}}</span></h2><a class="button mini" href="/agents/templates/new">New template</a></div>
+  <p class="muted small">A template is the agent a task starts as, its executor, and the companions it may consult or needs a sign-off from. New task, proposals and <code>iwork &lt;branch&gt; -r ... --template &lt;slug&gt;</code> take one.</p>
+  <table class="tasks">
+  <thead><tr><th>Template</th><th>Executor</th><th>Companions</th><th></th></tr></thead>
+  <tbody>{{range .Templates}}<tr><td><a href="/agents/templates/{{.Slug}}">{{.Name}}</a> <code class="muted">{{.Slug}}</code></td><td>{{.ExecutorName}}</td><td>{{with .Roles}}{{.}}{{else}}<span class="muted">none</span>{{end}}</td>
+    <td>{{if .Builtin}}{{if .Edited}}<span class="badge working">edited</span>{{else}}<span class="muted">built in</span>{{end}}{{end}}</td></tr>{{end}}</tbody>
+  </table>
+</section>
+<section class="panel" id="types">
+  <div class="head"><h2>Agent types <span class="count">{{len .Types}}</span></h2><a class="button mini" href="/agents/types/new">New type</a></div>
+  <p class="muted small">One list, used by templates and masters: who the agent is (its instructions), what it runs on, what it may touch and how it answers.</p>
+  <table class="tasks">
+  <thead><tr><th>Type</th><th>Runs on</th><th>Access</th><th>Answers</th><th></th></tr></thead>
+  <tbody>{{range .Types}}<tr><td><a href="/agents/types/{{.Slug}}">{{.Name}}</a> <code class="muted">{{.Slug}}</code>{{with .Description}}<div class="muted small">{{.}}</div>{{end}}</td>
+    <td>{{.Run}}</td><td>{{.Access}}</td><td>{{.AnswerFormat}}</td>
+    <td>{{if .Builtin}}{{if .Edited}}<span class="badge working">edited</span>{{else}}<span class="muted">built in</span>{{end}}{{end}}</td></tr>{{end}}</tbody>
+  </table>
+</section>
+{{end}}

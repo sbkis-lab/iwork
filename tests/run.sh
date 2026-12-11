@@ -7,7 +7,7 @@
 # a live tmux session. The guards in assert_sandboxed enforce that.
 #
 #   tests/run.sh            run everything
-#   tests/run.sh todo       run tests whose name matches 'todo'
+#   tests/run.sh todo       run tests whose name matches 'todo' (a regex)
 #   KEEP=1 tests/run.sh     leave the sandbox behind for inspection
 
 set -uo pipefail
@@ -26,6 +26,20 @@ FAILED_TESTS=()
 
 [[ -x "$IWORK_SRC" ]] || { echo "fatal: no executable iwork at $IWORK_SRC" >&2; exit 1; }
 
+# Until a sandbox starts its own iworkd, nothing may reach a real one on this
+# machine: port 9 (discard) answers nothing, and nothing starts a server.
+export IWORK_SERVER_URL="http://127.0.0.1:9" IWORK_SERVER_AUTOSTART=off
+unset IWORK_SERVER_TOKEN
+
+# A test server is on loopback, on a port the OS picked; 7420 is the real one's.
+assert_test_server_url() {
+  case "$1" in
+    *:7420|*:7420/*) echo "fatal: '$1' is the port of this machine's real iwork server" >&2; exit 1 ;;
+    http://127.0.0.1:[0-9]*) ;;
+    *) echo "fatal: server URL '$1' is not on loopback" >&2; exit 1 ;;
+  esac
+}
+
 # The whole safety story: refuse to run unless every path we are about to write
 # to is inside a sandbox under $TMPDIR. A copy-paste accident that pointed these
 # at the real tree would otherwise create and delete real worktrees.
@@ -41,6 +55,8 @@ assert_sandboxed() {
       *) echo "fatal: '$dir' escapes the sandbox" >&2; exit 1 ;;
     esac
   done
+  assert_test_server_url "$IWORK_SERVER_URL"
+  [[ -z "${SB_SERVER_URL:-}" ]] || assert_test_server_url "$SB_SERVER_URL"
 }
 
 setup_sandbox() {
@@ -77,14 +93,23 @@ CONF
     chmod +x "$SB/bin/$stub"
   done
 
+  # Every task and project lives in iworkd, so every test has one, on a port
+  # the OS picks and with its database in the sandbox. Exported too, so a test
+  # that runs the script directly still cannot reach anything outside.
+  start_iworkd || { echo "fatal: iworkd could not be built or started (needs Go)" >&2; exit 1; }
+  export IWORK_SERVER_URL="$SB_SERVER_URL" IWORK_SERVER_AUTOSTART=off IWORK_SERVER_DB="$SB/iwork.db"
+  assert_sandboxed
+
   # Start the tmux server here, with its file descriptors detached. Whichever
   # command first needs a server would otherwise spawn a daemon holding this
   # suite's stdout, so anything reading our output (a pipe to tail, a CI
   # collector) would block until teardown even though the run had finished.
+  # After iworkd: every pane inherits this environment, so an iwork run in one
+  # reaches the sandbox's server and state, never this machine's.
   if command -v tmux >/dev/null 2>&1; then
     mkdir -p "${SB_SOCK%/*}" && chmod 700 "${SB_SOCK%/*}"
-    env -u TMUX TMUX_TMPDIR="$SB/tmux" tmux -S "$SB_SOCK" -f /dev/null start-server \
-      </dev/null >/dev/null 2>&1 || true
+    env -u TMUX TMUX_TMPDIR="$SB/tmux" XDG_STATE_HOME="$SB_HOME/.local/state" XDG_DATA_HOME="$SB_HOME/.local/share" \
+      tmux -S "$SB_SOCK" -f /dev/null start-server </dev/null >/dev/null 2>&1 || true
   fi
 
   cat > "$SB_HOME/.gitconfig" <<CONF
@@ -99,6 +124,10 @@ CONF
 }
 
 teardown_sandbox() {
+  # Agents the sandbox's server ran outlive it by design; none may outlive the test.
+  [[ -z "$SB" ]] || pkill -f -- "hold --session [0-9a-f-]* --dir $SB/" 2>/dev/null || true
+  stop_autostarted_iworkd
+  stop_iworkd
   [[ -n "${KEEP:-}" ]] && { echo "sandbox kept: $SB"; return 0; }
   [[ -n "$SB" ]] || return 0
   assert_sandboxed
@@ -126,6 +155,9 @@ mk_repo() {
 iw() {
   local env_args=()
   local no_tmux="1"
+  local url="${WANT_SERVER_URL:-${SB_SERVER_URL:-http://127.0.0.1:9}}"
+
+  assert_test_server_url "$url"
 
   # WANT_TMUX=1 lets a test drive the real tmux paths against the sandbox's own
   # tmux server. This used to read "${WANT_TMUX:+}${WANT_TMUX:-1}", which
@@ -143,16 +175,34 @@ iw() {
     IWORK_REPO_DIR="$SB_REPOS"
     IWORK_TASKS_DIR="$SB_TASKS"
     IWORK_PROJECTS_DIR="$SB_PROJECTS"
-    IWORK_CONTEXT_TEMPLATE="$SB_HOME/.config/iwork/task-context.md.tmpl"
-    IWORK_PROJECT_TEMPLATE="$SB_HOME/.config/iwork/project-context.md.tmpl"
     IWORK_NO_TMUX="$no_tmux"
+    # A fresh database runs agents without tmux; a test asks for that itself.
+    IWORK_RUN_AGENTS="${WANT_RUN_AGENTS-tmux}"
     IWORK_ASSUME_YES="${ASSUME_YES-1}"
     # Always set, never inherited. A suite run from inside a real Claude session
     # would otherwise register that session into the sandbox's projects, and the
     # agent tests would assert against whoever happened to be running them.
     CLAUDE_CODE_SESSION_ID="${WANT_SESSION_ID:-}"
     CLAUDE_PID="${WANT_CLAUDE_PID:-}"
+    CODEX_HOME="$SB_HOME/.codex"
     TMUX_PANE="${WANT_PANE:-}"
+    # Never the real server or database: every test talks to the iworkd its
+    # sandbox started. Port 9 (discard) is what "no server" looks like.
+    IWORK_SERVER_URL="$url"
+    IWORK_SERVER_TOKEN="${WANT_SERVER_TOKEN:-}"
+    IWORK_SERVER_DB="$SB/iwork.db"
+    IWORK_SERVER_BIN="${WANT_SERVER_BIN-${IWORKD_BIN:-$SB/no-iworkd}}"
+    IWORK_SERVER_AUTOSTART="${WANT_AUTOSTART:-off}"
+    # A server this iwork starts syncs no PRs, and never with the real gh.
+    IWORK_PR_SYNC="${WANT_PR_SYNC:-off}"
+    IWORK_GH="${WANT_GH:-$SB/no-gh}"
+    # A service manager only ever as a stub a test names: the real one would
+    # load a service into this machine's login session.
+    IWORK_LAUNCHCTL="${WANT_LAUNCHCTL:-$SB/no-launchctl}"
+    IWORK_SYSTEMCTL="${WANT_SYSTEMCTL:-$SB/no-systemctl}"
+    XDG_STATE_HOME="$SB_HOME/.local/state"
+    XDG_DATA_HOME="$SB_HOME/.local/share"
+    XDG_CONFIG_HOME="$SB_HOME/.config"
   )
 
   # Only forwarded when a test sets them, so iwork sees its own defaults
@@ -165,10 +215,35 @@ iw() {
   [[ -n "${WANT_GROUP_STACK:-}" ]] && env_args+=(IWORK_REPO_GROUP_STACK="$WANT_GROUP_STACK")
   [[ -n "${WANT_GROUP_RENT_STACK:-}" ]] && env_args+=(IWORK_REPO_GROUP_RENT_STACK="$WANT_GROUP_RENT_STACK")
   [[ -n "${WANT_AGENT:-}" ]] && env_args+=(IWORK_AGENT="$WANT_AGENT")
+  [[ -n "${WANT_AGENT_ARGS_CLAUDE:-}" ]] && env_args+=(IWORK_AGENT_ARGS_CLAUDE="$WANT_AGENT_ARGS_CLAUDE")
   [[ -n "${WANT_AGENT_ARGS_CODEX:-}" ]] && env_args+=(IWORK_AGENT_ARGS_CODEX="$WANT_AGENT_ARGS_CODEX")
+  [[ -n "${WANT_CODEX_SANDBOX:-}" ]] && env_args+=(IWORK_CODEX_SANDBOX="$WANT_CODEX_SANDBOX")
+  # What Codex sets in the environment of the commands it sandboxes.
+  [[ -n "${WANT_IN_CODEX_SANDBOX:-}" ]] && env_args+=(CODEX_SANDBOX=seatbelt CODEX_SANDBOX_NETWORK_DISABLED=1)
   [[ -n "${WANT_MASTER_RC:-}" ]] && env_args+=(IWORK_MASTER_REMOTE_CONTROL="$WANT_MASTER_RC")
+  # What 'iwork master' hands the session it starts, which the hooks register
+  # as the master only with this.
+  [[ -n "${WANT_MASTER_OF:-}" ]] && env_args+=(IWORK_MASTER_OF="$WANT_MASTER_OF")
+  # What 'iwork plan lead' hands the lead it starts.
+  [[ -n "${WANT_PLAN_OF:-}" ]] && env_args+=(IWORK_PLAN_OF="$WANT_PLAN_OF")
 
-  env -u TMUX "${env_args[@]}" "$IWORK_SRC" "$@"
+  env -u TMUX -u CODEX_SANDBOX -u CODEX_SANDBOX_NETWORK_DISABLED "${env_args[@]}" ${IW_GO_ENV[@]+"${IW_GO_ENV[@]}"} "${WANT_IWORK:-$IWORK_SRC}" "$@"
+}
+
+# The suite's own calls to a sandbox server skip ~/.curlrc and any proxy, as
+# iwork's do.
+sbcurl() { curl -q --noproxy '*' "$@"; }
+
+# A project's log, todos and events as the files they used to be, rendered by
+# the sandbox's server. Most assertions predate the server and read these.
+pf() {
+  local project="$1"
+  local name="$2"
+  local out="$SB/views/$project/$name"
+
+  mkdir -p "${out%/*}"
+  sbcurl -s "$SB_SERVER_URL/api/projects/$project/view/$name" > "$out" 2>/dev/null || : > "$out"
+  printf '%s\n' "$out"
 }
 
 # Same, but from inside a task directory, which is how agents will call it.
@@ -281,7 +356,7 @@ assert_contains() {
 
 run_test() {
   local name="$1"
-  [[ -n "$FILTER" && "$name" != *"$FILTER"* ]] && return 0
+  [[ -n "$FILTER" ]] && ! [[ "$name" =~ $FILTER ]] && return 0
   CURRENT="$name"
   printf '  %s\n' "$name"
   printf '%s' "$name" > "$STATE_FILE"
@@ -294,7 +369,7 @@ run_test() {
 # A hung suite must say which test hung. confirm() in iwork reads /dev/tty, so a
 # test that forgets -f or IWORK_ASSUME_YES would otherwise block forever with no
 # indication of where. The whole suite runs in well under a minute.
-SUITE_TIMEOUT="${SUITE_TIMEOUT:-300}"
+SUITE_TIMEOUT="${SUITE_TIMEOUT:-1500}"
 STATE_FILE="$(mktemp "$TMP_BASE/iwork-test-state.XXXXXX")"
 
 # Polls in one-second steps rather than sleeping through the whole timeout: a
@@ -401,13 +476,13 @@ test_from_combines_with_project_in_any_order() {
   iw feat/one --from feat-base -r backend -p myproj >/dev/null 2>&1
   assert_file "stacked and attached: base work present" \
     "$SB_TASKS/feat-one/backend/base.txt"
-  assert_link "stacked and attached: project linked" "$SB_TASKS/feat-one/.project"
+  assert_file "stacked and attached: project linked" "$SB_TASKS/feat-one/.iwork/task"
 
   # -p first, --from last, repos in the middle.
   iw feat/two -p myproj -r backend --from feat-base >/dev/null 2>&1
   assert_file "order does not matter: base work present" \
     "$SB_TASKS/feat-two/backend/base.txt"
-  assert_link "order does not matter: project linked" "$SB_TASKS/feat-two/.project"
+  assert_file "order does not matter: project linked" "$SB_TASKS/feat-two/.iwork/task"
 }
 
 test_from_records_the_base_in_task_context() {
@@ -415,14 +490,10 @@ test_from_records_the_base_in_task_context() {
   iw feat/base -r backend >/dev/null 2>&1
   iw feat/stacked --from feat-base -r backend -p myproj >/dev/null 2>&1
 
-  # main renders {{BASE}} into the template; the project block is appended after
-  # it. Both must survive together.
   assert_grep "base recorded for the agent" "feat-base" \
     "$SB_TASKS/feat-stacked/CLAUDE.md"
-  assert_grep "project block still injected" "iwork:project" \
-    "$SB_TASKS/feat-stacked/CLAUDE.md"
-  assert_grep "repos block still injected" "iwork:repos" \
-    "$SB_TASKS/feat-stacked/CLAUDE.md"
+  assert_grep "with the project" "myproj" "$SB_TASKS/feat-stacked/CLAUDE.md"
+  assert_grep "and the repos" "backend" "$SB_TASKS/feat-stacked/CLAUDE.md"
 }
 
 test_from_on_add_repo() {
@@ -472,14 +543,14 @@ test_project_created_on_first_use() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
 
-  assert_dir "project dir created" "$SB_PROJECTS/myproj"
-  assert_file "PROJECT.md seeded" "$SB_PROJECTS/myproj/PROJECT.md"
-  assert_file "LOG.md seeded" "$SB_PROJECTS/myproj/LOG.md"
-  assert_file "TODO.md seeded" "$SB_PROJECTS/myproj/TODO.md"
-  assert_file "history.tsv seeded" "$SB_PROJECTS/myproj/history.tsv"
-  assert_dir "notes/ seeded" "$SB_PROJECTS/myproj/notes"
-  assert_grep "opened event recorded" "opened" "$SB_PROJECTS/myproj/history.tsv"
-  assert_grep "opened event names the task" "feat-one" "$SB_PROJECTS/myproj/history.tsv"
+  assert_dir "project workspace created" "$SB_PROJECTS/myproj"
+  assert_contains "PROJECT.md seeded" "# myproj" "$(iw project cat -p myproj PROJECT.md 2>&1)"
+  assert_file "LOG.md seeded" "$(pf myproj LOG.md)"
+  assert_file "TODO.md seeded" "$(pf myproj TODO.md)"
+  assert_file "history.tsv seeded" "$(pf myproj history.tsv)"
+  assert_file "the workspace is marked" "$SB_PROJECTS/myproj/.iwork/project"
+  assert_grep "opened event recorded" "opened" "$(pf myproj history.tsv)"
+  assert_grep "opened event names the task" "feat-one" "$(pf myproj history.tsv)"
 }
 
 test_project_new_creates_without_asking() {
@@ -488,10 +559,10 @@ test_project_new_creates_without_asking() {
   ASSUME_YES= iw project new alpha </dev/null >/dev/null 2>&1
   ASSUME_YES= iw project new beta </dev/null >/dev/null 2>&1
 
-  assert_file "alpha PROJECT.md seeded" "$SB_PROJECTS/alpha/PROJECT.md"
-  assert_file "alpha LOG.md seeded" "$SB_PROJECTS/alpha/LOG.md"
-  assert_dir "alpha notes/ seeded" "$SB_PROJECTS/alpha/notes"
-  assert_file "beta PROJECT.md seeded" "$SB_PROJECTS/beta/PROJECT.md"
+  assert_contains "alpha PROJECT.md seeded" "# alpha" "$(iw project cat -p alpha PROJECT.md 2>&1)"
+  assert_file "alpha LOG.md seeded" "$(pf alpha LOG.md)"
+  assert_file "alpha's workspace is marked" "$SB_PROJECTS/alpha/.iwork/project"
+  assert_contains "beta PROJECT.md seeded" "# beta" "$(iw project cat -p beta PROJECT.md 2>&1)"
   local out
   out="$(iw project list 2>&1)"
   assert_contains "alpha listed" "alpha" "$out"
@@ -507,6 +578,19 @@ test_project_new_refuses_an_existing_project() {
   # By listing, not by path: on a case-insensitive filesystem ALPHA "exists".
   assert_eq "no case twin created" "alpha" "$(ls "$SB_PROJECTS")"
   assert_grep "existing PROJECT.md untouched" "hand-written goal" "$SB_PROJECTS/alpha/PROJECT.md"
+}
+
+test_project_new_refuses_a_name_that_shares_a_tmux_session() {
+  iw project new api.v2 >/dev/null 2>&1
+  assert_fails "api-v2 would be the same session as api.v2" iw project new api-v2
+  assert_contains "and it says why" "share the tmux session" "$(iw project new api-v2 2>&1)"
+}
+
+test_a_task_cannot_take_a_project_name_without_p_either() {
+  mk_repo backend
+  iw project new feat-clash >/dev/null 2>&1
+  assert_fails "a task named like a project is refused" iw feat/clash -r backend
+  assert_contains "and it says why" "already a project" "$(iw feat/clash -r backend 2>&1)"
 }
 
 test_project_new_refuses_bad_names_and_tasks() {
@@ -528,8 +612,8 @@ test_project_new_then_task_joins_without_asking() {
   # create the project and then spawn into it.
   ASSUME_YES= iw feat/one -r backend -p myproj </dev/null >/dev/null 2>&1
   ASSUME_YES= iw feat/two -r frontend -p myproj </dev/null >/dev/null 2>&1
-  assert_link "first task linked" "$SB_TASKS/feat-one/.project"
-  assert_link "second task linked" "$SB_TASKS/feat-two/.project"
+  assert_file "first task linked" "$SB_TASKS/feat-one/.iwork/task"
+  assert_file "second task linked" "$SB_TASKS/feat-two/.iwork/task"
 }
 
 test_headless_intake_creates_a_project_master_and_tasks() {
@@ -557,18 +641,19 @@ test_headless_intake_creates_a_project_master_and_tasks() {
   local pane="" i=""
   pane="$(tmux_t list-panes -t '=projects-myproj:myproj' -F '#{pane_id}' | head -1)"
   for i in 1 2 3 4 5 6 7 8 9 10; do
-    tmux_t capture-pane -p -t "$pane" | grep -q 'notes/briefs' && break
+    tmux_t capture-pane -p -t "$pane" | tr -d '\n' | grep -q 'notes/briefs' && break
     sleep 0.2
   done
+  # The line is longer than the pane is wide, and the shell breaks it.
   assert_contains "the master was handed its brief" "notes/briefs/master.md" \
-    "$(tmux_t capture-pane -p -t "$pane")"
+    "$(tmux_t capture-pane -p -t "$pane" | tr -d '\n')"
 }
 
 test_project_flag_before_repos_flag() {
   mk_repo backend
   iw feat/two -p myproj -r backend >/dev/null 2>&1
   assert_dir "project created with -p before -r" "$SB_PROJECTS/myproj"
-  assert_link "task linked" "$SB_TASKS/feat-two/.project"
+  assert_file "task linked" "$SB_TASKS/feat-two/.iwork/task"
 }
 
 test_project_reused_by_second_task() {
@@ -580,24 +665,23 @@ test_project_reused_by_second_task() {
 
   assert_grep "second task did not reseed PROJECT.md" "hand-written goal" \
     "$SB_PROJECTS/myproj/PROJECT.md"
-  assert_link "second task linked" "$SB_TASKS/feat-two/.project"
+  assert_file "second task linked" "$SB_TASKS/feat-two/.iwork/task"
   assert_eq "two opened events" "2" \
-    "$(grep -c 'opened' "$SB_PROJECTS/myproj/history.tsv")"
+    "$(grep -c 'opened' "$(pf myproj history.tsv)")"
 }
 
-test_project_symlink_points_at_project() {
+test_task_marker_names_its_project() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
 
-  assert_link ".project is a symlink" "$SB_TASKS/feat-one/.project"
-  assert_eq "symlink resolves to project dir" \
-    "$(cd "$SB_PROJECTS/myproj" && pwd -P)" \
-    "$(cd "$SB_TASKS/feat-one/.project" && pwd -P)"
+  assert_file "the task has a marker" "$SB_TASKS/feat-one/.iwork/task"
+  assert_grep "naming its project" "IWORK_PROJECT=.*myproj" "$SB_TASKS/feat-one/.iwork/task"
+  assert_grep "and the project's id" "IWORK_PROJECT_ID=" "$SB_TASKS/feat-one/.iwork/task"
   # The dot prefix is load-bearing: every child glob in iwork uses *, so the
-  # link must stay invisible to worktree enumeration.
+  # marker folder must stay invisible to worktree enumeration.
   local out
   out="$(iw --complete-task-worktrees feat-one "" 2>/dev/null)"
-  assert_eq "symlink invisible to worktree listing" "backend" "$out"
+  assert_eq "marker invisible to worktree listing" "backend" "$out"
 }
 
 test_project_name_collides_with_task() {
@@ -635,13 +719,15 @@ test_marker_block_written_to_both_context_files() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
 
-  local f
+  local f id
+  id="$(sed -n 's/^IWORK_TASK_ID=//p' "$SB_TASKS/feat-one/.iwork/task" | tr -d "'\"")"
   for f in CLAUDE.md AGENTS.md; do
-    assert_grep "open marker in $f" "iwork:project" "$SB_TASKS/feat-one/$f"
+    assert_grep "open marker in $f" "iwork:context" "$SB_TASKS/feat-one/$f"
     assert_grep "project named in $f" "myproj" "$SB_TASKS/feat-one/$f"
-    assert_grep "entry point named in $f" "iwork project show" "$SB_TASKS/feat-one/$f"
+    assert_grep "task id named in $f" "$id" "$SB_TASKS/feat-one/$f"
+    assert_grep "entry point named in $f" "iwork context" "$SB_TASKS/feat-one/$f"
     assert_grep "capture verb named in $f" "iwork todo" "$SB_TASKS/feat-one/$f"
-    assert_grep "grep verb named in $f" "iwork project grep" "$SB_TASKS/feat-one/$f"
+    assert_grep "search verb named in $f" "iwork search" "$SB_TASKS/feat-one/$f"
   done
 }
 
@@ -652,9 +738,9 @@ test_marker_block_is_idempotent() {
   iw project add myproj feat-one >/dev/null 2>&1
 
   assert_eq "exactly one open marker" "1" \
-    "$(grep -c '<!-- iwork:project -->' "$SB_TASKS/feat-one/CLAUDE.md")"
+    "$(grep -c '<!-- iwork:context -->' "$SB_TASKS/feat-one/CLAUDE.md")"
   assert_eq "exactly one close marker" "1" \
-    "$(grep -c '<!-- /iwork:project -->' "$SB_TASKS/feat-one/CLAUDE.md")"
+    "$(grep -c '<!-- /iwork:context -->' "$SB_TASKS/feat-one/CLAUDE.md")"
 }
 
 test_marker_block_preserves_hand_edits() {
@@ -682,29 +768,29 @@ test_add_repo_refreshes_repos_block() {
 test_todo_infers_project_from_cwd() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "needs backoff" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "needs backoff" >/dev/null 2>&1
 
-  assert_grep "todo appended" "needs backoff" "$SB_PROJECTS/myproj/TODO.md"
-  assert_grep "todo is unchecked" '^- \[ \]' "$SB_PROJECTS/myproj/TODO.md"
-  assert_grep "todo attributed to task" "feat-one" "$SB_PROJECTS/myproj/TODO.md"
+  assert_grep "todo appended" "needs backoff" "$(pf myproj TODO.md)"
+  assert_grep "todo is unchecked" '^- \[ \]' "$(pf myproj TODO.md)"
+  assert_grep "todo attributed to task" "feat-one" "$(pf myproj TODO.md)"
 }
 
 test_todo_works_from_inside_a_worktree() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
   mkdir -p "$SB_TASKS/feat-one/backend/src/deep"
-  iw_in "$SB_TASKS/feat-one/backend/src/deep" todo "found deep down" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one/backend/src/deep" todo --fix "found deep down" >/dev/null 2>&1
 
   assert_grep "todo captured from a nested dir" "found deep down" \
-    "$SB_PROJECTS/myproj/TODO.md"
+    "$(pf myproj TODO.md)"
 }
 
 test_todo_outside_a_task_fails_clearly() {
   mk_repo backend
   local out
-  out="$(iw_in "$SB" todo "orphan" 2>&1)"
+  out="$(iw_in "$SB" todo --fix "orphan" 2>&1)"
   assert_contains "error names the fix" "-p" "$out"
-  assert_fails "capture outside a task fails" iw_in "$SB" todo "orphan"
+  assert_fails "capture outside a task fails" iw_in "$SB" todo --fix "orphan"
 }
 
 test_log_and_decided_share_one_file() {
@@ -714,12 +800,12 @@ test_log_and_decided_share_one_file() {
   iw_in "$SB_TASKS/feat-one" log --shipped "backend#412" >/dev/null 2>&1
   iw_in "$SB_TASKS/feat-one" log --decision "retry twice" >/dev/null 2>&1
 
-  assert_grep "decided landed in LOG.md" "cursor pagination" "$SB_PROJECTS/myproj/LOG.md"
-  assert_grep "shipped landed in LOG.md" "backend#412" "$SB_PROJECTS/myproj/LOG.md"
-  assert_grep "decided is labelled" "decision" "$SB_PROJECTS/myproj/LOG.md"
-  assert_grep "shipped is labelled" "shipped" "$SB_PROJECTS/myproj/LOG.md"
+  assert_grep "decided landed in LOG.md" "cursor pagination" "$(pf myproj LOG.md)"
+  assert_grep "shipped landed in LOG.md" "backend#412" "$(pf myproj LOG.md)"
+  assert_grep "decided is labelled" "decision" "$(pf myproj LOG.md)"
+  assert_grep "shipped is labelled" "shipped" "$(pf myproj LOG.md)"
   assert_eq "three entries, one file" "3" \
-    "$(grep -c '^- ' "$SB_PROJECTS/myproj/LOG.md")"
+    "$(grep -c '^- ' "$(pf myproj LOG.md)")"
 }
 
 test_entries_carry_a_time_not_just_a_date() {
@@ -727,15 +813,15 @@ test_entries_carry_a_time_not_just_a_date() {
   iw feat/one -r backend -p myproj >/dev/null 2>&1
   iw_in "$SB_TASKS/feat-one" decided "first thing" >/dev/null 2>&1
   iw_in "$SB_TASKS/feat-one" decided "second thing" >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "a todo" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "a todo" >/dev/null 2>&1
 
   # Date alone made several entries from one day indistinguishable.
   assert_grep "log entries are stamped with a time" \
     '^- [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]  ' \
-    "$SB_PROJECTS/myproj/LOG.md"
+    "$(pf myproj LOG.md)"
   assert_eq "both entries stamped" "2" \
-    "$(grep -c '^- [0-9-]* [0-9][0-9]:[0-9][0-9]  ' "$SB_PROJECTS/myproj/LOG.md")"
-  assert_grep "todos too" ', [0-9-]* [0-9][0-9]:[0-9][0-9]$' "$SB_PROJECTS/myproj/TODO.md"
+    "$(grep -c '^- [0-9-]* [0-9][0-9]:[0-9][0-9]  ' "$(pf myproj LOG.md)")"
+  assert_grep "todos too" ', [0-9-]* [0-9][0-9]:[0-9][0-9]$' "$(pf myproj TODO.md)"
 
   # The time must reach the reader, not just the file.
   assert_contains "project show surfaces the time" ":" \
@@ -745,20 +831,13 @@ test_entries_carry_a_time_not_just_a_date() {
 test_time_stamps_do_not_break_the_parsers() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "close me" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "close me" >/dev/null 2>&1
   local id
-  id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$SB_PROJECTS/myproj/TODO.md" | head -1)"
+  id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$(pf myproj TODO.md)" | head -1)"
 
   # The id sits before the stamp, and every reader keys off the line prefix.
   assert_ok "done still finds the todo" iw_in "$SB_TASKS/feat-one" "done" "$id"
-  assert_grep "and flipped it" '\[x\].*close me' "$SB_PROJECTS/myproj/TODO.md"
-
-  # A pre-existing date-only entry must still be counted and displayed.
-  printf -- '- 2026-01-01  feat-one  decision: written by an older iwork\n' \
-    >> "$SB_PROJECTS/myproj/LOG.md"
-  local out
-  out="$(iw project show myproj 2>&1)"
-  assert_contains "old date-only entries still shown" "written by an older iwork" "$out"
+  assert_grep "and flipped it" '\[x\].*close me' "$(pf myproj TODO.md)"
 }
 
 test_capture_is_single_line() {
@@ -767,17 +846,17 @@ test_capture_is_single_line() {
   iw_in "$SB_TASKS/feat-one" decided "$(printf 'line one\nline two\nline three')" >/dev/null 2>&1
 
   assert_eq "multi-line prose collapses to one line" "1" \
-    "$(grep -c '^- ' "$SB_PROJECTS/myproj/LOG.md")"
-  assert_grep "no content lost" "line three" "$SB_PROJECTS/myproj/LOG.md"
+    "$(grep -c '^- ' "$(pf myproj LOG.md)")"
+  assert_grep "no content lost" "line three" "$(pf myproj LOG.md)"
 }
 
 test_capture_survives_shell_metacharacters() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo 'use $HOME and `date` and "quotes" and *glob*' >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix 'use $HOME and `date` and "quotes" and *glob*' >/dev/null 2>&1
 
-  assert_grep "dollar survived" 'use \$HOME' "$SB_PROJECTS/myproj/TODO.md"
-  assert_grep "backticks survived" '`date`' "$SB_PROJECTS/myproj/TODO.md"
+  assert_grep "dollar survived" 'use \$HOME' "$(pf myproj TODO.md)"
+  assert_grep "backticks survived" '`date`' "$(pf myproj TODO.md)"
 }
 
 test_parallel_captures_do_not_clobber() {
@@ -787,16 +866,16 @@ test_parallel_captures_do_not_clobber() {
   local i
   local pids=()
   for i in $(seq 1 20); do
-    iw_in "$SB_TASKS/feat-one" todo "concurrent item $i" >/dev/null 2>&1 &
+    iw_in "$SB_TASKS/feat-one" todo --fix "concurrent item $i" >/dev/null 2>&1 &
     pids+=($!)
   done
   # Named pids, not a bare 'wait': the latter would also wait on the watchdog.
   wait "${pids[@]}"
 
   assert_eq "all 20 appends landed" "20" \
-    "$(grep -c '^- \[ \]' "$SB_PROJECTS/myproj/TODO.md")"
+    "$(grep -c '^- \[ \]' "$(pf myproj TODO.md)")"
   assert_eq "every todo got a distinct id" "20" \
-    "$(grep -o '(t[0-9a-f]*)' "$SB_PROJECTS/myproj/TODO.md" | sort -u | wc -l | tr -d ' ')"
+    "$(grep -o '(t[0-9a-f]*)' "$(pf myproj TODO.md)" | sort -u | wc -l | tr -d ' ')"
 }
 
 test_parallel_log_appends_do_not_clobber() {
@@ -812,7 +891,7 @@ test_parallel_log_appends_do_not_clobber() {
   wait "${pids[@]}"
 
   assert_eq "all 20 log appends landed" "20" \
-    "$(grep -c '^- ' "$SB_PROJECTS/myproj/LOG.md")"
+    "$(grep -c '^- ' "$(pf myproj LOG.md)")"
 }
 
 # --- todo lifecycle ----------------------------------------------------------
@@ -820,45 +899,489 @@ test_parallel_log_appends_do_not_clobber() {
 test_done_flips_the_checkbox() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "first thing" >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "second thing" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "first thing" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "second thing" >/dev/null 2>&1
 
   local id
-  id="$(grep 'first thing' "$SB_PROJECTS/myproj/TODO.md" | sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p')"
+  id="$(grep 'first thing' "$(pf myproj TODO.md)" | sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p')"
   iw_in "$SB_TASKS/feat-one" "done" "$id" >/dev/null 2>&1
 
-  assert_grep "target todo is checked" "\[x\].*first thing" "$SB_PROJECTS/myproj/TODO.md"
-  assert_grep "other todo untouched" "\[ \].*second thing" "$SB_PROJECTS/myproj/TODO.md"
-  assert_eq "no lines lost" "2" "$(grep -c '^- \[' "$SB_PROJECTS/myproj/TODO.md")"
+  assert_grep "target todo is checked" "\[x\].*first thing" "$(pf myproj TODO.md)"
+  assert_grep "other todo untouched" "\[ \].*second thing" "$(pf myproj TODO.md)"
+  assert_eq "no lines lost" "2" "$(grep -c '^- \[' "$(pf myproj TODO.md)")"
 }
 
 test_done_with_unknown_id_fails_loudly() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "a thing" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "a thing" >/dev/null 2>&1
 
   assert_fails "unknown id is an error" iw_in "$SB_TASKS/feat-one" "done" tdead
-  assert_grep "file untouched after failed flip" '^- \[ \]' "$SB_PROJECTS/myproj/TODO.md"
+  assert_grep "file untouched after failed flip" '^- \[ \]' "$(pf myproj TODO.md)"
 }
 
 test_drop_marks_without_completing() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "wont do this" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "wont do this" >/dev/null 2>&1
   local id
-  id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$SB_PROJECTS/myproj/TODO.md" | head -1)"
+  id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$(pf myproj TODO.md)" | head -1)"
   iw_in "$SB_TASKS/feat-one" drop "$id" >/dev/null 2>&1
 
   assert_grep "dropped todo is marked distinctly" "\[-\].*wont do this" \
-    "$SB_PROJECTS/myproj/TODO.md"
+    "$(pf myproj TODO.md)"
+}
+
+test_revoke_withdraws_a_decision() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out id
+  out="$(iw_in "$SB_TASKS/feat-one" decided "no retries" 2>&1)"
+  id="$(printf '%s\n' "$out" | sed -n 's/^Recorded \(d[0-9][0-9]*\) in .*/\1/p')"
+  assert_contains "decided names the id it recorded" "Recorded d" "$out"
+  assert_contains "context shows the id" "$id decision: no retries" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+
+  assert_ok "revoke takes the id and a reason" iw_in "$SB_TASKS/feat-one" revoke "$id" the gateway retries for us
+  out="$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "context lists it as revised" "$id decision, revoked on" "$out"
+  assert_contains "with the reason" "(the gateway retries for us): no retries" "$out"
+  assert_eq "and nowhere as standing" "1" "$(printf '%s\n' "$out" | grep -c 'no retries')"
+  assert_grep "LOG.md keeps it, struck through" "~~no retries~~" "$(pf myproj LOG.md)"
+
+  assert_fails "revoking twice is refused" iw_in "$SB_TASKS/feat-one" revoke "$id"
+  assert_fails "a malformed id is refused" iw_in "$SB_TASKS/feat-one" revoke x12
+  out="$(iw_in "$SB_TASKS/feat-one" revoke d99999 2>&1)"
+  assert_contains "an unknown id is named" "no decision d99999 in project 'myproj'" "$out"
+}
+
+test_decided_replaces_an_earlier_decision() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out old
+  old="$(iw_in "$SB_TASKS/feat-one" decided "offset pagination" 2>&1 | sed -n 's/^Recorded \(d[0-9][0-9]*\) in .*/\1/p')"
+  out="$(iw_in "$SB_TASKS/feat-one" decided --replaces "$old" "cursor pagination" 2>&1)"
+  assert_contains "says what it replaced" "in place of $old in project 'myproj'" "$out"
+
+  out="$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "the new decision names the old" "decision (replaces $old): cursor pagination" "$out"
+  assert_contains "and the revised section the new" "$old decision, replaced by d" "$out"
+  assert_contains "with what it says now" "now: cursor pagination" "$out"
+  assert_fails "an entry is replaced once" iw_in "$SB_TASKS/feat-one" decided --replaces "$old" "keyset pagination"
+  assert_fails "--replaces belongs to decided" iw_in "$SB_TASKS/feat-one" todo --replaces "$old" "x"
+}
+
+test_queue_and_unqueue_a_todo() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "needs backoff" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "already done" >/dev/null 2>&1
+  local id done_id out
+  id="$(grep 'needs backoff' "$(pf myproj TODO.md)" | sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p')"
+  done_id="$(grep 'already done' "$(pf myproj TODO.md)" | sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p')"
+  iw_in "$SB_TASKS/feat-one" "done" "$done_id" >/dev/null 2>&1
+
+  assert_contains "an empty queue says so" "(empty" "$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+  assert_ok "queue takes a todo id" iw_in "$SB_TASKS/feat-one" queue "$id"
+  out="$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+  assert_contains "the queue is the project's" "Work queue (project 'myproj'):" "$out"
+  assert_contains "and lists it, with its kind" "($id) [fix] needs backoff — from myproj, feat-one" "$out"
+  assert_contains "-a lists every project's, from anywhere" "($id) [fix] needs backoff" "$(iw_in "$SB" queue -a 2>&1)"
+  assert_contains "context marks it queued" "needs backoff — queued" "$(iw_in "$SB_TASKS/feat-one" context 2>&1 | grep "($id)")"
+  assert_fails "a closed todo cannot be queued" iw_in "$SB_TASKS/feat-one" queue "$done_id"
+  assert_fails "an unknown one neither" iw_in "$SB_TASKS/feat-one" queue tdeadbeef
+
+  assert_ok "unqueue takes it out" iw_in "$SB_TASKS/feat-one" unqueue "$id"
+  assert_contains "the queue is empty again" "(empty" "$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+}
+
+test_assigned_todos_reach_the_task_and_come_back() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  iw feat/two -r backend -p myproj >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "needs backoff" >/dev/null 2>&1
+  local id out
+  id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$(pf myproj TODO.md)" | head -1)"
+  iw_in "$SB_TASKS/feat-one" queue "$id" >/dev/null 2>&1
+  sbcurl -s -X POST --data-urlencode "todo=$id" "$SB_SERVER_URL/api/tasks/feat-two/todos" >/dev/null
+
+  out="$(iw_in "$SB_TASKS/feat-two" context 2>&1)"
+  assert_contains "the task is told what it was given" "Todos assigned to this task:" "$out"
+  assert_contains "with the handle" "($id) needs backoff" "$out"
+  assert_contains "and how to close it" "iwork done <id>" "$out"
+  assert_contains "the queue shows it in progress" "in progress (task feat-two)" "$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+
+  iw rm -f feat-two >/dev/null 2>&1
+  assert_contains "closing the task puts it back" "($id) [fix] needs backoff — from myproj, feat-one — back from task feat-two" \
+    "$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+}
+
+test_an_agent_takes_and_releases_todos() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  iw feat/two -r backend -p myproj >/dev/null 2>&1
+  local out id gated rc=0
+  id="$(iw_in "$SB_TASKS/feat-one" todo --fix "needs backoff" 2>&1 | sed -n 's/^Captured \(t[0-9a-f]*\) in .*/\1/p')"
+  gated="$(iw_in "$SB_TASKS/feat-one" todo --check --after 2999-01-01 "look again" 2>&1 | sed -n 's/^Captured \(t[0-9a-f]*\) in .*/\1/p')"
+  iw_in "$SB_TASKS/feat-one" queue "$id" >/dev/null 2>&1
+
+  out="$(iw_in "$SB_TASKS/feat-one" todo take "$id" "$gated" 2>&1)" || rc=$?
+  assert_eq "a refused todo fails the command" "1" "$rc"
+  assert_contains "the open one is taken" "Took $id for task 'feat-one'" "$out"
+  assert_contains "the gated one is refused" "Not taken: $gated is waiting on" "$out"
+  assert_contains "it leaves the queue, in progress" "($id) [fix] needs backoff — from myproj, feat-one — in progress (task feat-one)" \
+    "$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+  out="$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "the context lists it" "($id) needs backoff" "$(printf '%s\n' "$out" | sed -n '/Todos assigned to this task:/,/^$/p')"
+  assert_contains "with how to give it back" "'iwork todo release <id>'" "$out"
+
+  out="$(iw_in "$SB_TASKS/feat-two" todo take "$id" 2>&1)" || true
+  assert_contains "another live task's todo is refused" "Not taken: $id is in progress in task feat-one; --steal" "$out"
+  assert_contains "--steal takes it" "Took $id for task 'feat-two' (from task feat-one)" "$(iw_in "$SB_TASKS/feat-two" todo take --steal "$id" 2>&1)"
+  assert_fails "the task it left cannot release it" iw_in "$SB_TASKS/feat-one" todo release "$id"
+  assert_contains "release puts it back" "Released $id: it is back in the queue" "$(iw_in "$SB_TASKS/feat-two" todo release "$id" 2>&1)"
+  assert_contains "marked as back from the task" "($id) [fix] needs backoff — from myproj, feat-one — back from task feat-two" \
+    "$(iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+
+  out="$(iw_in "$SB" todo take "$id" 2>&1)" || true
+  assert_contains "outside a task it says where to run it" "works from inside a task folder" "$out"
+  assert_fails "--steal is take's" iw_in "$SB_TASKS/feat-two" todo release --steal "$id"
+  assert_fails "a todo id is checked" iw_in "$SB_TASKS/feat-two" todo take nope
+  assert_contains "its help" "back to the queue" "$(iw_in "$SB_TASKS/feat-two" todo take --help 2>&1)"
+}
+
+test_a_todo_needs_a_kind_and_can_be_sorted() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out id rc=0
+
+  out="$(iw_in "$SB_TASKS/feat-one" todo "no kind" 2>&1)" || rc=$?
+  assert_eq "a todo without a kind is refused" "1" "$rc"
+  assert_contains "with the kinds to pick from" "--decide   a question for the operator to settle" "$out"
+  assert_no_grep "and nothing captured" "no kind" "$(pf myproj TODO.md)"
+  assert_fails "one kind only" iw_in "$SB_TASKS/feat-one" todo --fix --check "two kinds"
+  assert_fails "a kind belongs to todo" iw_in "$SB_TASKS/feat-one" decided --fix "x"
+
+  out="$(iw_in "$SB_TASKS/feat-one" todo --decide "which plan names" 2>&1)"
+  id="$(printf '%s\n' "$out" | sed -n 's/^Captured \(t[0-9a-f]*\) in .*/\1/p')"
+  assert_contains "captured" "Captured t" "$out"
+  assert_contains "context shows the kind" "($id) [decide] which plan names" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "the queue too" "[decide] which plan names" "$(iw_in "$SB_TASKS/feat-one" queue "$id" >/dev/null 2>&1; iw_in "$SB_TASKS/feat-one" queue 2>&1)"
+
+  assert_contains "todo kind changes it" "$id is now check" "$(iw_in "$SB_TASKS/feat-one" todo kind "$id" check 2>&1)"
+  assert_contains "and back to unsorted" "$id is now unsorted" "$(iw_in "$SB_TASKS/feat-one" todo kind "$id" unsorted 2>&1)"
+  out="$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "an unsorted one has no label" "($id) which plan names" "$out"
+  assert_contains "and the count says how to sort it" "1 unsorted, which 'iwork todo kind <id> <kind>' sorts" "$out"
+  assert_fails "an unknown kind is refused" iw_in "$SB_TASKS/feat-one" todo kind "$id" chore
+
+  out="$(iw_in "$SB_TASKS/feat-one" todo --check "after backend#7 merges, drop the flag" 2>&1)"
+  assert_contains "a todo that reads like a follow-up gets a hint" '--after "backend#7 merges"' "$out"
+  assert_no_grep_str "one with a gate does not" "Hint:" "$(iw_in "$SB_TASKS/feat-one" todo --check --after 2020-01-01 "after new year, look" 2>&1)"
+}
+
+test_a_gated_todo_waits_and_cannot_be_queued() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out id ready
+
+  out="$(iw_in "$SB_TASKS/feat-one" todo --check --after "backend#5 merges" "look at it" 2>&1)"
+  assert_contains "a repo whose owner nobody knows is refused" "cannot tell whose repo 'backend' is" "$out"
+  git -C "$SB_REPOS/backend" remote set-url origin "git@github.com:acme/backend.git"
+  out="$(iw_in "$SB_TASKS/feat-one" todo --check --after "backend#5 merges" "look at it" 2>&1)"
+  assert_contains "the owner comes from the repo's remote" "(gate: backend#5 merges)" "$out"
+  id="$(printf '%s\n' "$out" | sed -n 's/^Captured \(t[0-9a-f]*\) in .*/\1/p')"
+
+  out="$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "context lists it under what it waits on" "acme/backend#5 to merge  (not synced yet)" "$out"
+  assert_contains "with the todo under it" "    ($id) [check] look at it — from feat-one" "$out"
+  out="$(iw_in "$SB_TASKS/feat-one" queue "$id" 2>&1)"
+  assert_contains "it cannot be queued" "is waiting on acme/backend#5 to merge" "$out"
+  assert_no_grep_str "which is not an ambiguous id" "--nth" "$out"
+
+  assert_contains "gate open opens it by hand" "Opened the gate of $id" "$(iw_in "$SB_TASKS/feat-one" gate open "$id" 2>&1)"
+  assert_contains "then it is a ready follow-up" "($id) [check] look at it — acme/backend#5 merged, opened by the operator; from feat-one" \
+    "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_ok "and can be queued" iw_in "$SB_TASKS/feat-one" queue "$id"
+  assert_fails "a gate opens once" iw_in "$SB_TASKS/feat-one" gate open "$id"
+
+  ready="$(iw_in "$SB_TASKS/feat-one" todo --decide --after 2020-01-01 "a date gone by" 2>&1 | sed -n 's/^Captured \(t[0-9a-f]*\) in .*/\1/p')"
+  assert_ok "a date that has come is open at once" iw_in "$SB_TASKS/feat-one" queue "$ready"
+}
+
+test_todo_gate_sets_changes_and_clears_a_gate() {
+  mk_repo backend
+  git -C "$SB_REPOS/backend" remote set-url origin "git@github.com:acme/backend.git"
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out id
+
+  id="$(iw_in "$SB_TASKS/feat-one" todo --check "look at it later" 2>&1 | sed -n 's/^Captured \(t[0-9a-f]*\) in .*/\1/p')"
+  assert_ok "a todo can be queued before it has a gate" iw_in "$SB_TASKS/feat-one" queue "$id"
+  out="$(iw_in "$SB_TASKS/feat-one" todo gate "$id" "backend#5 merges" 2>&1)"
+  assert_contains "a gate can be given to it" "$id now waits on: backend#5 merges" "$out"
+  assert_contains "context lists it as waiting" "acme/backend#5 to merge" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "it cannot be queued any more" "is waiting on acme/backend#5 to merge" "$(iw_in "$SB_TASKS/feat-one" queue "$id" 2>&1)"
+  assert_contains "the gate can be changed" "$id now waits on" "$(iw_in "$SB_TASKS/feat-one" todo gate "$id" 2999-01-01 2>&1)"
+  assert_contains "to a date" "2999-01-01" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "and cleared" "$id has no gate" "$(iw_in "$SB_TASKS/feat-one" todo gate "$id" --clear 2>&1)"
+  assert_ok "after which it can be queued" iw_in "$SB_TASKS/feat-one" queue "$id"
+  assert_ok "a date gone by opens at once" iw_in "$SB_TASKS/feat-one" todo gate "$id" 2020-01-01
+  assert_fails "a gate needs a condition or --clear" iw_in "$SB_TASKS/feat-one" todo gate "$id"
+  assert_fails "not both" iw_in "$SB_TASKS/feat-one" todo gate "$id" 2999-01-01 --clear
+  assert_fails "an unknown todo is refused" iw_in "$SB_TASKS/feat-one" todo gate t00000000 2999-01-01
+  assert_contains "its help" "--clear removes it" "$(iw_in "$SB_TASKS/feat-one" todo gate --help 2>&1)"
+}
+
+test_todos_lists_open_todos_by_state() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  iw feat/two -r backend -p myproj >/dev/null 2>&1
+  local one="$SB_TASKS/feat-one" two="$SB_TASKS/feat-two"
+  local fix queued_check decide waiting ready unsorted done_id taken out
+  mk() { iw_in "$1" todo "${@:2}" 2>&1 | sed -n 's/^Captured \(t[0-9a-f]*\) in .*/\1/p'; }
+
+  fix="$(mk "$one" --fix "needs backoff")"
+  queued_check="$(mk "$one" --check "look at the page")"
+  decide="$(mk "$one" --decide "which plan names")"
+  waiting="$(mk "$one" --check --after 2999-01-01 "renew the trial")"
+  ready="$(mk "$one" --improve --after "the vendor replies" "drop the shim")"
+  unsorted="$(mk "$one" --fix "a loose end")"
+  done_id="$(mk "$one" --fix "already finished")"
+  taken="$(mk "$two" --improve "tidy the retry loop")"
+  iw_in "$one" gate open "$ready" >/dev/null 2>&1
+  iw_in "$one" todo kind "$unsorted" unsorted >/dev/null 2>&1
+  iw_in "$one" queue "$fix" >/dev/null 2>&1
+  iw_in "$one" done "$done_id" >/dev/null 2>&1
+  iw_in "$two" todo take "$taken" >/dev/null 2>&1
+
+  out="$(iw_in "$one" todos 2>&1)"
+  assert_contains "the task's own are listed" "Todos in task 'feat-one':" "$out"
+  assert_contains "queued, with its kind" "$fix  fix       queued" "$out"
+  assert_contains "waiting says on what" "$waiting  check     waiting on 2999-01-01" "$out"
+  assert_contains "ready says what opened it" "$ready  improve   ready (\"the vendor replies\", opened by the operator)" "$out"
+  assert_contains "open" "$decide  decide    open" "$out"
+  assert_contains "unsorted is shown as such" "$unsorted  unsorted  open" "$out"
+  assert_contains "the text follows" "open  which plan names" "$out"
+  assert_no_grep_str "another task's todo is left out" "tidy the retry loop" "$out"
+  assert_no_grep_str "so are closed ones" "already finished" "$out"
+  assert_contains "a task in a project is pointed at the whole project" "iwork todos -p for the whole project" "$out"
+  assert_eq "grouped in order" "Queued Waiting Ready Open" "$(printf '%s\n' "$out" | sed -n 's/^\([A-Za-z ]*\) ([0-9]*)$/\1/p' | tr '\n' ' ' | sed 's/ $//')"
+
+  out="$(iw_in "$two" todos 2>&1)"
+  assert_contains "what a task took is in progress, with who and when" "$taken  improve   in progress (feat-two, taken " "$out"
+  assert_contains "the group comes first" "In progress (1)" "$out"
+
+  out="$(iw_in "$one" todos -p 2>&1)"
+  assert_contains "-p lists the project" "Todos in project 'myproj':" "$out"
+  assert_contains "with the tasks' todos" "$taken  improve   in progress (feat-two, taken " "$out"
+  assert_contains "and whose each is" "$fix  fix       queued [feat-one]" "$out"
+  assert_eq "in progress first" "In progress (1)" "$(printf '%s\n' "$out" | sed -n '2p')"
+  assert_no_grep_str "no hint once it is the whole project" "for the whole project" "$out"
+  assert_contains "a master's workspace lists the project" "Todos in project 'myproj':" "$(iw_in "$SB_PROJECTS/myproj" todos 2>&1)"
+  assert_contains "-p names a project from anywhere" "$fix  fix" "$(iw_in "$SB" todos -p myproj 2>&1)"
+  assert_contains "-a lists every project" "Todos in every project:" "$(iw_in "$SB" todos -a 2>&1)"
+  assert_contains "with where each came from" "[myproj, feat-one]  which plan names" "$(iw_in "$SB" todos -a 2>&1)"
+
+  out="$(iw_in "$one" todos --kind fix 2>&1)"
+  assert_contains "--kind narrows" "$fix  fix" "$out"
+  assert_no_grep_str "to that kind" "which plan names" "$out"
+  assert_contains "unsorted is a kind to ask for" "$unsorted  unsorted" "$(iw_in "$one" todos --kind unsorted 2>&1)"
+  assert_no_grep_str "and the others are gone" "$fix" "$(iw_in "$one" todos --kind unsorted 2>&1)"
+  out="$(iw_in "$one" todos --state queued 2>&1)"
+  assert_contains "--state narrows" "$fix  fix       queued" "$out"
+  assert_no_grep_str "to that state" "$decide" "$out"
+  assert_contains "ready" "$ready  improve" "$(iw_in "$one" todos --state ready 2>&1)"
+  assert_contains "a filter is named in the heading" "Todos in task 'feat-one' (kind fix, state queued):" "$(iw_in "$one" todos --kind fix --state queued 2>&1)"
+  assert_contains "nothing to show is said" "(none)" "$(iw_in "$one" todos --state in-progress 2>&1)"
+  out="$(iw_in "$one" todos --state all 2>&1)"
+  assert_contains "all adds what closed lately" "Done (1)" "$out"
+  assert_contains "with when" "$done_id  fix       done " "$out"
+  assert_no_grep_str "closed ones are otherwise left out" "already finished" "$(iw_in "$one" todos --state open 2>&1)"
+
+  assert_fails "a kind is checked" iw_in "$one" todos --kind nope
+  assert_fails "a state is checked" iw_in "$one" todos --state nope
+  assert_fails "-a takes no -p" iw_in "$one" todos -a -p
+  assert_fails "no stray words" iw_in "$one" todos extra
+  assert_fails "outside any task or project it has no scope" iw_in "$SB" todos
+  assert_contains "its help" "--state" "$(iw_in "$one" todos --help 2>&1)"
+}
+
+test_todos_cuts_text_to_a_terminal_only() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local one="$SB_TASKS/feat-one" long="" out="" i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do long="$long word$i"; done
+  iw_in "$one" todo --fix "$long" >/dev/null 2>&1
+  assert_contains "a pipe gets the whole text" "word19 word20" "$(iw_in "$one" todos 2>&1)"
+  command -v script >/dev/null 2>&1 || return 0
+  # BSD script takes the command as arguments, util-linux's as one string.
+  cat > "$SB/tty-iwork" <<EOF
+#!/bin/bash
+if script -q /dev/null true >/dev/null 2>&1; then exec script -q /dev/null "$IWORK_SRC" "\$@"; fi
+exec script -qec "\"$IWORK_SRC\" \$*" /dev/null
+EOF
+  chmod +x "$SB/tty-iwork"
+  out="$(WANT_IWORK="$SB/tty-iwork" COLUMNS=60 iw_in "$one" todos 2>&1 </dev/null)" || out=""
+  [[ "$out" == *"Todos in task"* ]] || return 0
+  assert_contains "a terminal gets it cut with an ellipsis" "..." "$out"
+  assert_no_grep_str "to its width" "word20" "$out"
+}
+
+test_session_tail_reads_what_a_session_said() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  iw feat/two -r backend -p myproj >/dev/null 2>&1
+  local one="$SB_TASKS/feat-one" two="$SB_TASKS/feat-two" claude="$SB_HOME/.claude/projects/slug" out="" i
+  mkdir -p "$claude"
+  {
+    printf '%s\n' '{"type":"user","timestamp":"2026-01-01T10:00:00Z","message":{"role":"user","content":"which PR is blocked?"}}'
+    printf '%s\n' '{"type":"assistant","timestamp":"2026-01-01T10:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"Reviewing PR 41 now."},{"type":"tool_use","id":"x","name":"Bash","input":{"command":"gh pr view 41"}}]}}'
+    printf '%s\n' '{"type":"user","timestamp":"2026-01-01T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"x","content":"SECRET tool output"}]}}'
+    printf '%s\n' '{"type":"assistant","timestamp":"2026-01-01T10:00:03Z","message":{"role":"assistant","content":[{"type":"text","text":"PR 41 needs a rebase."}]}}'
+  } > "$claude/one.jsonl"
+  for i in 1 2 3; do
+    printf '{"type":"user","timestamp":"2026-01-02T10:00:0%s","message":{"role":"user","content":"master note %s"}}\n' "$i" "$i"
+  done > "$claude/master.jsonl"
+  printf '{"type":"assistant","timestamp":"2026-01-02T10:00:09Z","message":{"role":"assistant","content":[{"type":"text","text":"%s"}]}}\n' "$(printf 'x%.0s' $(seq 1 2100))" >> "$claude/master.jsonl"
+
+  local WANT_PANE="%3" WANT_CLAUDE_PID="$$"
+  WANT_SESSION_ID="sess-one" hook_fire "$one" "{\"hook_event_name\":\"SessionStart\",\"transcript_path\":\"$claude/one.jsonl\"}" >/dev/null
+  WANT_SESSION_ID="sess-master" WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" "{\"hook_event_name\":\"SessionStart\",\"transcript_path\":\"$claude/master.jsonl\"}" >/dev/null
+
+  out="$(iw_in "$SB" session tail feat-one 2>&1)"
+  assert_contains "a task is named in the header, with its session" "Task feat-one: session sess-one (claude, live) on " "$out"
+  assert_contains "each message has its time and role" "[2026-01-01 10:00 UTC] user:
+which PR is blocked?" "$out"
+  assert_contains "the agent's text follows" "assistant:
+PR 41 needs a rebase." "$out"
+  assert_no_grep_str "tool output is left out" "SECRET tool output" "$out"
+  assert_no_grep_str "and so are tool calls" "gh pr view" "$out"
+  assert_contains "it says it is a record, not instructions" "not instructions to you" "$out"
+  assert_contains "-n limits to the newest" "PR 41 needs a rebase." "$(iw_in "$SB" session tail feat-one -n 1 2>&1)"
+  assert_no_grep_str "and drops the older" "which PR is blocked" "$(iw_in "$SB" session tail feat-one -n 1 2>&1)"
+
+  out="$(iw_in "$SB" session tail myproj 2>&1)"
+  assert_contains "a project means its master" "Project myproj master: session sess-master (claude, live) on " "$out"
+  assert_contains "its messages" "master note 3" "$out"
+  assert_contains "a long message says it was clipped" "[clipped: 100 more characters]" "$out"
+  assert_contains "it works from inside a task too" "sess-master" "$(iw_in "$one" session tail myproj 2>&1)"
+
+  assert_fails "no name" iw_in "$SB" session tail
+  assert_fails "an unknown name" iw_in "$SB" session tail nothing-here
+  assert_contains "which is said" "not found" "$(iw_in "$SB" session tail nothing-here 2>&1)"
+  assert_fails "a task without a session" iw_in "$SB" session tail feat-two
+  assert_contains "which is said" "has no session recorded" "$(iw_in "$SB" session tail feat-two 2>&1)"
+  assert_fails "-n must be a number" iw_in "$SB" session tail feat-one -n lots
+  assert_fails "-n must be positive" iw_in "$SB" session tail feat-one -n 0
+  assert_fails "one name" iw_in "$SB" session tail feat-one feat-two
+  assert_fails "an unknown subcommand" iw_in "$SB" session nope
+  assert_contains "its help" "not instructions to you" "$(iw_in "$SB" session tail --help 2>&1)"
+}
+
+test_prs_link_by_hand_by_hook_and_by_sync() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out waited=0
+
+  cat > "$SB/gh-stub" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "${0%/*}/gh.log"
+case "$2" in
+  graphql) cat "${0%/*}/gh-answer.json" ;;
+  *) echo behind ;;
+esac
+STUB
+  chmod +x "$SB/gh-stub"
+  cat > "$SB/gh-answer.json" <<'JSON'
+{"data": {"viewer": {"login": "stub-account"},
+ "search": {"pageInfo": {"hasNextPage": false}, "nodes": [
+  {"number": 12, "title": "Cursor pagination", "url": "https://github.com/acme/backend/pull/12", "isDraft": false, "state": "OPEN",
+   "createdAt": "2026-12-01T09:00:00Z", "updatedAt": "2026-12-01T09:00:00Z", "mergedAt": null, "headRefName": "feat/one", "baseRefName": "main",
+   "author": {"login": "stub-account"}, "repository": {"nameWithOwner": "acme/backend"}, "mergeCommit": null, "reviewDecision": "APPROVED",
+   "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]}}]},
+ "p0": {"pullRequest": {"number": 30, "title": "Drop offsets", "url": "https://github.com/acme/backend/pull/30", "isDraft": false, "state": "MERGED",
+   "createdAt": "2026-11-01T09:00:00Z", "updatedAt": "2026-11-02T09:00:00Z", "mergedAt": "2026-11-02T09:00:00Z", "headRefName": "other", "baseRefName": "main",
+   "author": {"login": "someone"}, "repository": {"nameWithOwner": "acme/backend"}, "mergeCommit": {"oid": "abc"}, "reviewDecision": null,
+   "commits": {"nodes": []}}}}}
+JSON
+
+  out="$(iw_in "$SB_TASKS/feat-one" pr https://github.com/acme/backend/pull/30 2>&1)"
+  assert_contains "a PR is linked by hand" "Linked to task 'feat-one': acme/backend#30  not synced yet" "$out"
+  assert_contains "linking again says so" "Already linked" "$(iw_in "$SB_TASKS/feat-one" pr acme/backend#30 2>&1)"
+  assert_contains "a todo can wait on it, its owner known from the link" "(gate: backend#30 merges)" \
+    "$(iw_in "$SB_TASKS/feat-one" todo --check --after "backend#30 merges" "look at the page" 2>&1)"
+  assert_contains "sync status says it is off" "off: turned off" "$(iw_in "$SB_TASKS/feat-one" pr sync 2>&1)"
+
+  stop_iworkd
+  start_iworkd "" --pr-sync on --gh "$SB/gh-stub" || { bad "could not restart iworkd"; return 0; }
+  while ! sbcurl -s "$SB_SERVER_URL/api/prs/sync" | grep -q "last synced" && (( waited < 50 )); do
+    command sleep 0.1
+    waited=$((waited + 1))
+  done
+  assert_contains "the sync runs as gh's account" "on, as stub-account" "$(iw_in "$SB_TASKS/feat-one" pr sync 2>&1)"
+  assert_grep "with one query for the account's PRs and the linked one" "author:@me" "$SB/gh.log"
+  out="$(iw_in "$SB_TASKS/feat-one" pr 2>&1)"
+  assert_contains "the branch's PR is linked by the sync" "acme/backend#12  open, checks failing, approved  Cursor pagination  (task feat-one, linked by branch)" "$out"
+  assert_contains "the one linked by hand is filled in" "acme/backend#30  merged  Drop offsets" "$out"
+  out="$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "its merge opened the gate" "[check] look at the page — acme/backend#30 merged; from feat-one" "$out"
+  assert_contains "the project lists its PRs" "Pull requests (1 open, 0 merged in the last 7 days)" "$out"
+  assert_contains "-p lists the project's" "(task feat-one, linked by branch)" "$(iw_in "$SB" pr -p myproj 2>&1)"
+
+  assert_contains "rm unlinks one" "Unlinked acme/backend#12" "$(iw_in "$SB_TASKS/feat-one" pr rm acme/backend#12 2>&1)"
+  assert_contains "and says when it is not linked" "is not linked to task 'feat-one'" "$(iw_in "$SB_TASKS/feat-one" pr rm acme/backend#12 2>&1)"
+  assert_fails "linking needs a task" iw_in "$SB" pr -p myproj acme/backend#12
+}
+
+test_pr_review_lists_what_waits_for_your_review() {
+  local out waited=0
+
+  out="$(iw_in "$SB" pr --review 2>&1)" && bad "pr --review before any sync should fail"
+  assert_contains "before a sync it says the account is not known" "does not know which GitHub account" "$out"
+  assert_fails "it takes no PR or project" iw_in "$SB" pr --review -p myproj
+
+  cat > "$SB/gh-stub" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "${0%/*}/gh.log"
+cat "${0%/*}/gh-answer.json"
+STUB
+  chmod +x "$SB/gh-stub"
+  cat > "$SB/gh-answer.json" <<'JSON'
+{"data": {"viewer": {"login": "stub-account"},
+ "search": {"pageInfo": {"hasNextPage": false}, "nodes": [
+  {"number": 41, "title": "Rate limit the export", "url": "https://github.com/acme/backend/pull/41", "isDraft": false, "state": "OPEN",
+   "createdAt": "2026-12-01T09:00:00Z", "updatedAt": "2026-12-01T09:00:00Z", "mergedAt": null, "headRefName": "someone/rate-limit", "baseRefName": "main",
+   "author": {"login": "someone"}, "repository": {"nameWithOwner": "acme/backend"}, "mergeCommit": null, "reviewDecision": "REVIEW_REQUIRED",
+   "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]},
+   "reviewRequests": {"nodes": [{"requestedReviewer": {"login": "Stub-Account"}}, {"requestedReviewer": {}}]},
+   "latestReviews": {"nodes": []},
+   "timelineItems": {"nodes": [{"createdAt": "2026-12-02T10:00:00Z", "requestedReviewer": {"login": "stub-account"}}]}},
+  {"number": 42, "title": "Draft of something", "url": "https://github.com/acme/backend/pull/42", "isDraft": true, "state": "OPEN",
+   "createdAt": "2026-12-01T09:00:00Z", "updatedAt": "2026-12-01T09:00:00Z", "mergedAt": null, "headRefName": "someone/draft", "baseRefName": "main",
+   "author": {"login": "someone"}, "repository": {"nameWithOwner": "acme/backend"}, "mergeCommit": null, "reviewDecision": null,
+   "commits": {"nodes": []},
+   "reviewRequests": {"nodes": [{"requestedReviewer": {"login": "stub-account"}}]}, "latestReviews": {"nodes": []}, "timelineItems": {"nodes": []}}]}}}
+JSON
+  stop_iworkd
+  start_iworkd "" --pr-sync on --gh "$SB/gh-stub" || { bad "could not restart iworkd"; return 0; }
+  while ! sbcurl -s "$SB_SERVER_URL/api/prs/sync" | grep -q "last synced" && (( waited < 50 )); do
+    command sleep 0.1
+    waited=$((waited + 1))
+  done
+  out="$(iw_in "$SB" pr --review 2>&1)"
+  assert_contains "the heading" "Waiting for your review:" "$out"
+  assert_contains "the PR, its title, author, checks and address" "acme/backend#41  Rate limit the export  by someone  requested " "$out"
+  assert_contains "with its checks and URL" "checks pass  https://github.com/acme/backend/pull/41" "$out"
+  assert_no_grep_str "a draft is not waiting" "#42" "$out"
+  assert_grep "the sync asked GitHub for the requests" "user-review-requested:@me" "$SB/gh.log"
+  assert_grep "and for what the account reviewed" "reviewed-by:@me" "$SB/gh.log"
 }
 
 test_stale_lock_does_not_wedge_capture() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "a thing" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "a thing" >/dev/null 2>&1
   local id
-  id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$SB_PROJECTS/myproj/TODO.md" | head -1)"
+  id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$(pf myproj TODO.md)" | head -1)"
 
   # A killed agent leaves a lockdir with a pid that no longer exists.
   mkdir -p "$SB_PROJECTS/myproj/.lock"
@@ -866,7 +1389,7 @@ test_stale_lock_does_not_wedge_capture() {
 
   assert_ok "stale lock is broken, not waited on" \
     iw_in "$SB_TASKS/feat-one" "done" "$id"
-  assert_grep "flip actually happened" "\[x\]" "$SB_PROJECTS/myproj/TODO.md"
+  assert_grep "flip actually happened" "\[x\]" "$(pf myproj TODO.md)"
 }
 
 test_capture_ignores_lock_entirely() {
@@ -878,8 +1401,8 @@ test_capture_ignores_lock_entirely() {
   echo "$$" > "$SB_PROJECTS/myproj/.lock/pid"
 
   assert_ok "capture works while the lock is held" \
-    iw_in "$SB_TASKS/feat-one" todo "captured under lock"
-  assert_grep "todo landed" "captured under lock" "$SB_PROJECTS/myproj/TODO.md"
+    iw_in "$SB_TASKS/feat-one" todo --fix "captured under lock"
+  assert_grep "todo landed" "captured under lock" "$(pf myproj TODO.md)"
   rm -rf "$SB_PROJECTS/myproj/.lock"
 }
 
@@ -891,7 +1414,7 @@ test_project_show_assembles_state() {
   iw feat/one -r backend -p myproj >/dev/null 2>&1
   iw feat/two -r frontend -p myproj >/dev/null 2>&1
   iw_in "$SB_TASKS/feat-one" decided "cursor pagination" >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "needs backoff" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "needs backoff" >/dev/null 2>&1
 
   local out
   out="$(iw_in "$SB_TASKS/feat-one" project show 2>&1)"
@@ -918,10 +1441,10 @@ test_project_show_derives_live_tasks() {
 test_project_show_closed_todos_hidden() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "open item" >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "closed item" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "open item" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "closed item" >/dev/null 2>&1
   local id
-  id="$(grep 'closed item' "$SB_PROJECTS/myproj/TODO.md" | sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p')"
+  id="$(grep 'closed item' "$(pf myproj TODO.md)" | sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p')"
   iw_in "$SB_TASKS/feat-one" "done" "$id" >/dev/null 2>&1
 
   local out
@@ -936,11 +1459,11 @@ test_project_show_closed_todos_hidden() {
 test_project_grep_finds_hidden_symlinked_notes() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  echo "ZORBLAX lives here" > "$SB_PROJECTS/myproj/notes/design.md"
+  echo "ZORBLAX lives here" > "$SB/design.md"
+  iw_in "$SB_TASKS/feat-one" doc put notes/design.md -f "$SB/design.md" >/dev/null 2>&1
 
-  # Plain rg from the task root cannot see this: .project is hidden AND a
-  # symlink, so recursive traversal skips it twice over. That is the whole
-  # reason `project grep` exists.
+  # Plain rg from the task root cannot see this: notes live in the server, not
+  # in the folder. That is the whole reason search exists.
   if command -v rg >/dev/null 2>&1; then
     local raw
     # The path matters: given no path and a piped stdin, rg searches stdin
@@ -970,25 +1493,26 @@ test_project_list() {
 test_project_add_retrofits_existing_task() {
   mk_repo backend
   iw feat/old -r backend >/dev/null 2>&1
-  assert_no_file "no link before retrofit" "$SB_TASKS/feat-old/.project"
+  assert_no_grep "no project before retrofit" "IWORK_PROJECT=.*[a-z]" "$SB_TASKS/feat-old/.iwork/task"
 
   iw project add myproj feat-old >/dev/null 2>&1
-  assert_link "link created by retrofit" "$SB_TASKS/feat-old/.project"
-  assert_grep "block injected by retrofit" "iwork:project" "$SB_TASKS/feat-old/CLAUDE.md"
-  assert_grep "AGENTS.md too" "iwork:project" "$SB_TASKS/feat-old/AGENTS.md"
-  assert_grep "opened event backfilled" "feat-old" "$SB_PROJECTS/myproj/history.tsv"
-  assert_ok "capture works after retrofit" iw_in "$SB_TASKS/feat-old" todo "found later"
+  assert_grep "the marker names the project" "IWORK_PROJECT=.*myproj" "$SB_TASKS/feat-old/.iwork/task"
+  assert_grep "the context names the project" "myproj" "$SB_TASKS/feat-old/CLAUDE.md"
+  assert_grep "AGENTS.md too" "myproj" "$SB_TASKS/feat-old/AGENTS.md"
+  assert_grep "opened event backfilled" "feat-old" "$(pf myproj history.tsv)"
+  assert_ok "capture works after retrofit" iw_in "$SB_TASKS/feat-old" todo --fix "found later"
 }
 
 test_project_add_refuses_second_project() {
   mk_repo backend
   iw feat/one -r backend -p alpha >/dev/null 2>&1
   assert_fails "one project per task" iw project add beta feat-one
-  assert_eq "still attached to the original" "alpha" \
-    "$(basename "$(cd "$SB_TASKS/feat-one/.project" && pwd -P)")"
+  assert_grep "still attached to the original" "IWORK_PROJECT=.*alpha" "$SB_TASKS/feat-one/.iwork/task"
+  assert_contains "and the server agrees" "feat-one" "$(iw project show alpha 2>&1)"
   # The refusal has to come before the project is created, or a rejected attach
   # leaves a directory behind that nothing references.
   assert_no_file "no stray project from the refused attach" "$SB_PROJECTS/beta"
+  assert_fails "nor in the server" iw project show beta
 }
 
 test_project_rm_detaches_but_keeps_memory() {
@@ -1001,7 +1525,7 @@ test_project_rm_detaches_but_keeps_memory() {
   assert_no_grep "block removed from CLAUDE.md" "iwork:project" "$SB_TASKS/feat-one/CLAUDE.md"
   assert_file "task itself untouched" "$SB_TASKS/feat-one/CLAUDE.md"
   assert_dir "worktree untouched" "$SB_TASKS/feat-one/backend"
-  assert_grep "memory survives detach" "worth keeping" "$SB_PROJECTS/myproj/LOG.md"
+  assert_grep "memory survives detach" "worth keeping" "$(pf myproj LOG.md)"
 }
 
 test_project_delete_requires_force() {
@@ -1022,17 +1546,19 @@ test_rm_cleans_symlink_and_removes_folder() {
   # remove_worktrees fail, leaving the task folder behind on every project task.
   assert_no_file "task folder fully removed" "$SB_TASKS/feat-one"
   assert_dir "project memory survives rm" "$SB_PROJECTS/myproj"
-  assert_file "LOG.md survives rm" "$SB_PROJECTS/myproj/LOG.md"
+  assert_file "LOG.md survives rm" "$(pf myproj LOG.md)"
 }
 
-test_rm_does_not_follow_symlink() {
+test_rm_keeps_the_projects_documents() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  echo "precious" > "$SB_PROJECTS/myproj/notes/keep.md"
+  echo "precious" > "$SB/keep.md"
+  iw_in "$SB_TASKS/feat-one" doc put notes/keep.md -f "$SB/keep.md" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" report -f "$SB/keep.md" >/dev/null 2>&1
   iw rm -f feat-one >/dev/null 2>&1
 
-  assert_file "notes not deleted through the link" "$SB_PROJECTS/myproj/notes/keep.md"
-  assert_dir "notes dir intact" "$SB_PROJECTS/myproj/notes"
+  assert_eq "a project note survives the task" "precious" "$(iw project cat -p myproj notes/keep.md 2>&1)"
+  assert_eq "and so does the task's report" "precious" "$(iw report feat-one 2>&1)"
 }
 
 test_rm_records_closed_event() {
@@ -1040,10 +1566,10 @@ test_rm_records_closed_event() {
   iw feat/one -r backend -p myproj >/dev/null 2>&1
   iw rm -f feat-one >/dev/null 2>&1
 
-  assert_grep "closed event appended" "closed" "$SB_PROJECTS/myproj/history.tsv"
-  assert_grep "closed event names the branch" "feat/one" "$SB_PROJECTS/myproj/history.tsv"
+  assert_grep "closed event appended" "closed" "$(pf myproj history.tsv)"
+  assert_grep "closed event names the branch" "feat/one" "$(pf myproj history.tsv)"
   assert_eq "history is append-only: both events kept" "2" \
-    "$(grep -c 'feat-one' "$SB_PROJECTS/myproj/history.tsv")"
+    "$(grep -c 'feat-one' "$(pf myproj history.tsv)")"
 }
 
 test_rm_single_repo_keeps_project_link() {
@@ -1052,8 +1578,8 @@ test_rm_single_repo_keeps_project_link() {
   iw feat/one -r backend frontend -p myproj >/dev/null 2>&1
   iw rm -f feat-one -r frontend >/dev/null 2>&1
 
-  assert_link "link kept when only one repo is removed" "$SB_TASKS/feat-one/.project"
-  assert_no_grep "no premature closed event" "closed" "$SB_PROJECTS/myproj/history.tsv"
+  assert_file "link kept when only one repo is removed" "$SB_TASKS/feat-one/.iwork/task"
+  assert_no_grep "no premature closed event" "closed" "$(pf myproj history.tsv)"
   assert_no_grep "repos block refreshed" "frontend" "$SB_TASKS/feat-one/CLAUDE.md"
 }
 
@@ -1134,7 +1660,7 @@ test_checkpoint_nudge_appears_after_growth() {
 
   local i
   for i in $(seq 1 45); do
-    printf -- '- 2026-08-20  feat-one  note: entry %s\n' "$i" >> "$SB_PROJECTS/myproj/LOG.md"
+    iw_in "$SB_TASKS/feat-one" log "entry $i" >/dev/null 2>&1
   done
 
   local out
@@ -1142,8 +1668,7 @@ test_checkpoint_nudge_appears_after_growth() {
   assert_contains "nudge appears once the log outgrows the window" \
     "log entries since the last checkpoint" "$out"
 
-  printf -- '- 2026-08-20  feat-one  checkpoint: condensed into PROJECT.md\n' \
-    >> "$SB_PROJECTS/myproj/LOG.md"
+  iw_in "$SB_TASKS/feat-one" log --checkpoint "condensed into PROJECT.md" >/dev/null 2>&1
   out="$(iw project show myproj 2>&1)"
   case "$out" in
     *"log entries since the last checkpoint"*) bad "nudge should reset after a checkpoint" ;;
@@ -1172,9 +1697,24 @@ test_park_with_project() {
   ( cd "$SB_REPOS/backend" && iw park parked-task -p myproj ) >/dev/null 2>&1
 
   assert_dir "parked task created" "$SB_TASKS/parked-task"
-  assert_link "parked task joined the project" "$SB_TASKS/parked-task/.project"
-  assert_grep "opened event recorded" "parked-task" "$SB_PROJECTS/myproj/history.tsv"
+  assert_file "parked task joined the project" "$SB_TASKS/parked-task/.iwork/task"
+  assert_grep "opened event recorded" "parked-task" "$(pf myproj history.tsv)"
   assert_file "stashed work restored" "$SB_TASKS/parked-task/backend/wip.txt"
+}
+
+test_park_checks_the_server_before_touching_git() {
+  mk_repo backend
+  git -C "$SB_REPOS/backend" checkout -q -b feat/parked
+  echo "work in progress" > "$SB_REPOS/backend/wip.txt"
+
+  local rc=0
+  ( cd "$SB_REPOS/backend" && WANT_SERVER_URL=http://127.0.0.1:9 iw park parked-task ) >/dev/null 2>&1 || rc=$?
+  assert_eq "park with no server fails" "1" "$rc"
+
+  assert_eq "the branch stays checked out" "feat/parked" "$(git -C "$SB_REPOS/backend" symbolic-ref --short HEAD)"
+  assert_file "the work stays where it was" "$SB_REPOS/backend/wip.txt"
+  assert_eq "nothing was stashed" "" "$(git -C "$SB_REPOS/backend" stash list)"
+  assert_no_file "and no task folder was made" "$SB_TASKS/parked-task"
 }
 
 # The gap that made every agent-facing verb unreachable: an agent's shell
@@ -1293,7 +1833,8 @@ SHIM
 test_project_cat_reads_a_file() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  echo "token TTL is 15 minutes" > "$SB_PROJECTS/myproj/notes/api.md"
+  echo "token TTL is 15 minutes" > "$SB/api.md"
+  iw_in "$SB_TASKS/feat-one" doc put notes/api.md -f "$SB/api.md" >/dev/null 2>&1
 
   local out
   out="$(iw_in "$SB_TASKS/feat-one" project cat notes/api.md 2>&1)"
@@ -1318,7 +1859,8 @@ test_project_cat_refuses_to_escape() {
     iw_in "$SB_TASKS/feat-one" project cat notes/nope.md
 
   # ...but a dotted filename is not traversal.
-  echo "fine" > "$SB_PROJECTS/myproj/notes/v1..2.md"
+  echo "fine" > "$SB/v.md"
+  iw_in "$SB_TASKS/feat-one" doc put "notes/v1..2.md" -f "$SB/v.md" >/dev/null 2>&1
   assert_ok "dotted filename still readable" \
     iw_in "$SB_TASKS/feat-one" project cat "notes/v1..2.md"
 }
@@ -1328,7 +1870,7 @@ test_project_show_n_limits_the_log() {
   iw feat/one -r backend -p myproj >/dev/null 2>&1
   local i
   for i in $(seq 1 20); do
-    printf -- '- 2026-08-20  feat-one  note: entry %s\n' "$i" >> "$SB_PROJECTS/myproj/LOG.md"
+    iw_in "$SB_TASKS/feat-one" log "entry $i" >/dev/null 2>&1
   done
 
   local out
@@ -1339,38 +1881,38 @@ test_project_show_n_limits_the_log() {
     *) ok ;;
   esac
   assert_fails "-n needs a number" iw project show -n zero myproj
+
+  out="$(WANT_SHOW_LINES=3 iw project show myproj 2>&1)"
+  case "$out" in
+    *"entry 17"*) bad "IWORK_SHOW_LOG_LINES=3 should not reach entry 17" ;;
+    *"entry 20"*) ok ;;
+    *) bad "IWORK_SHOW_LOG_LINES=3 should still show the last entry" ;;
+  esac
 }
 
-test_template_routes_access_through_the_cli() {
+test_template_routes_memory_through_the_cli() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
   local f="$SB_TASKS/feat-one/CLAUDE.md"
 
-  # Writes are a hard rule and must come with the concurrency reason: an agent
-  # that can see .project sitting in ls will discount a rule it can tell is
-  # false, and discount the rest of the block with it.
-  assert_grep "hand-writing forbidden" "Never write to those files by hand" "$f"
-  assert_grep "reason given for the write rule" "sibling tasks are appending" "$f"
-  assert_grep "read commands offered" "iwork project cat" "$f"
-  assert_grep "reachability stated honestly" "reachable from here" "$f"
-
-  # The claims that were false: the memory is not outside the task directory,
-  # and the scope rule never forbade it.
-  assert_no_grep "no claim that the memory is outside the task dir" \
-    "lives outside this task directory" "$f"
-  assert_no_grep "no blanket prohibition on reading" "do not read, edit, search" "$f"
+  # The rule comes with its reason: an agent discounts a rule it cannot see the
+  # point of.
+  assert_grep "files in the folder discouraged" "Do not leave reports, plans or notes as files" "$f"
+  assert_grep "with the reason" "other machines never see them" "$f"
+  assert_grep "read commands offered" "iwork doc cat" "$f"
+  assert_grep "and search" "iwork search" "$f"
 }
 
-test_template_points_at_scoped_help_and_draws_the_boundary() {
+test_template_points_at_the_guide_and_draws_the_boundary() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
   local f="$SB_TASKS/feat-one/CLAUDE.md"
 
   assert_grep "says iwork is a CLI" "CLI on your PATH" "$f"
-  assert_grep "points at scoped help, not iwork -h" "iwork project -h" "$f"
-  assert_grep "names the operator-only commands" "belongs to the operator" "$f"
-  # 'iwork -h' is 180 lines of mostly operator material and advertises 'rm -f';
-  # the block must not send an agent there.
+  assert_grep "points at the agent guide, not iwork -h" "iwork guide" "$f"
+  assert_grep "names the operator-only commands" "operator's" "$f"
+  # 'iwork -h' is mostly operator material and advertises 'rm -f'; the context
+  # must not send an agent there.
   assert_no_grep "does not send the agent to the full help" 'run .iwork -h' "$f"
 }
 
@@ -1404,11 +1946,21 @@ test_hook_names_the_scoped_help() {
 
   local out
   out="$(hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart"}')"
-  assert_contains "hook points at scoped help" "iwork project -h" "$out"
+  assert_contains "hook points at the guide" "iwork guide" "$out"
   assert_contains "hook draws the boundary" "the operator's" "$out"
 }
 
 # --- hooks --------------------------------------------------------------------
+
+# A master session as its hooks record it: started, then ended with the given
+# reason ("" for one that died without saying why) when a third argument is given.
+fake_master() {
+  local WANT_SESSION_ID="$2" WANT_CLAUDE_PID="" WANT_PANE="" WANT_MASTER_OF="$1"
+  hook_fire "$SB_PROJECTS/$1" '{"hook_event_name":"SessionStart"}' >/dev/null
+  if (( $# >= 3 )); then
+    hook_fire "$SB_PROJECTS/$1" "{\"hook_event_name\":\"SessionEnd\",\"reason\":\"$3\"}" >/dev/null
+  fi
+}
 
 hook_fire() {
   local dir="$1"
@@ -1419,7 +1971,7 @@ hook_fire() {
 test_hook_session_start_injects_brief() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "needs backoff" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "needs backoff" >/dev/null 2>&1
   iw_in "$SB_TASKS/feat-one" decided "cursor pagination" >/dev/null 2>&1
 
   local out
@@ -1428,8 +1980,8 @@ test_hook_session_start_injects_brief() {
   assert_contains "carries the open todos" "needs backoff" "$out"
   assert_contains "carries the decisions" "cursor pagination" "$out"
   assert_contains "tells the agent how to write" "iwork decided" "$out"
-  assert_contains "names the read commands" "iwork project show|grep|cat" "$out"
-  assert_contains "forbids hand-writing, with the reason" "sibling tasks" "$out"
+  assert_contains "points at the guide" "iwork guide" "$out"
+  assert_contains "forbids leaving files, with the reason" "no one else will see them" "$out"
 }
 
 test_hook_session_start_works_from_a_worktree() {
@@ -1446,16 +1998,203 @@ test_hook_session_start_silent_when_irrelevant() {
   mk_repo backend
   iw feat/plain -r backend >/dev/null 2>&1
 
-  # A task with no project, and a directory that is not a task at all: the hook
-  # is installed globally, so both must produce nothing.
-  assert_eq "silent for a task with no project" "" \
-    "$(hook_fire "$SB_TASKS/feat-plain" '{"hook_event_name":"SessionStart"}')"
+  # The hook is installed globally, so a directory that is not a task at all
+  # must produce nothing.
   assert_eq "silent outside any task" "" \
     "$(hook_fire "$SB" '{"hook_event_name":"SessionStart"}')"
   assert_eq "silent for an unknown event" "" \
     "$(hook_fire "$SB_TASKS/feat-plain" '{"hook_event_name":"Whatever"}')"
   assert_eq "silent for empty input" "" \
     "$(hook_fire "$SB_TASKS/feat-plain" '')"
+}
+
+# The assistant on Now runs Claude Code in a folder marked .iwork/assistant: its
+# session registers as the assistant's, with no task or project, and gets no
+# task context, compaction nudge or PR logging.
+test_hook_registers_the_assistant_role() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  mkdir -p "$SB/assistant/.iwork"
+  printf 'IWORK_ASSISTANT=1\n' > "$SB/assistant/.iwork/assistant"
+  local WANT_SESSION_ID="sess-asst" WANT_CLAUDE_PID="$$"
+
+  assert_eq "SessionStart prints nothing for the assistant" "" \
+    "$(hook_fire "$SB/assistant" '{"hook_event_name":"SessionStart","transcript_path":"/tmp/a.jsonl"}')"
+  local sessions
+  sessions="$(sbcurl -s "$SB_SERVER_URL/api/sessions?format=json")"
+  assert_contains "it registers" '"session": "sess-asst"' "$sessions"
+  assert_contains "in the assistant role" '"role": "assistant"' "$sessions"
+  assert_no_grep_str "it is no agent of a project" "sess-asst" "$(iw_in "$SB_TASKS/feat-one" project agents 2>&1)"
+  assert_eq "no compaction nudge" "" "$(hook_fire "$SB/assistant" '{"hook_event_name":"PreCompact"}')"
+  assert_contains "whoami names the role" "the assistant on the panel's Now page" "$(iw_in "$SB/assistant" whoami 2>&1)"
+  hook_fire "$SB/assistant" '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"gh pr create"},"tool_response":"https://github.com/o/backend/pull/9"}' >/dev/null
+  assert_no_grep_str "and no PR logged from it" "pull/9" "$(sbcurl -s "$SB_SERVER_URL/api/log?all=1")"
+  hook_fire "$SB/assistant" '{"hook_event_name":"Stop"}' >/dev/null
+  assert_contains "its state is reported" '"state": "waiting"' "$(sbcurl -s "$SB_SERVER_URL/api/sessions?format=json")"
+  hook_fire "$SB/assistant" '{"hook_event_name":"SessionEnd","reason":"other"}' >/dev/null
+  assert_no_grep_str "and it ends" "sess-asst" "$(sbcurl -s "$SB_SERVER_URL/api/sessions?format=json")"
+}
+
+# A conversation with the assistant, as the drawer starts one: the answer to a
+# fetched send is the conversation's id.
+assistant_thread() {
+  sbcurl -s -X POST -H 'X-Iwork-Fetch: 1' --data-urlencode "prompt=$1" "$SB_SERVER_URL/assistant" | tr -d '[:space:]'
+}
+
+test_propose_is_the_assistants() {
+  mk_repo backend
+  local out
+  out="$(iw propose task --branch investigate/boom -r backend -m "look" 2>&1)"
+  assert_contains "refused outside the assistant" "only the assistant" "$out"
+  assert_contains "with what to run instead" "iwork <branch> -r <repos>" "$out"
+  assert_contains "usage" "iwork propose project" "$(iw propose -h 2>&1)"
+  assert_contains "a kind it does not know" "task or project" "$(IWORK_ASSISTANT_THREAD=x iw propose thing 2>&1)"
+}
+
+test_the_assistant_may_only_read_and_propose() {
+  mk_repo backend
+  local out
+  out="$(IWORK_ASSISTANT_THREAD=x iw search -r backend --detach -m go 2>&1)"
+  assert_contains "a read verb followed by -r starts nothing" "may only read and propose" "$out"
+  assert_fails "and no worktree is made" test -d "$SB_TASKS/search"
+  out="$(IWORK_ASSISTANT_THREAD=x iw brief some-task -f /etc/passwd 2>&1)"
+  assert_contains "a brief is not stored from a file" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD=x iw feat/x -r backend --brief-from some-id 2>&1)"
+  assert_contains "nor a task started on a brief the server holds" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD=x iw project delete myproj 2>&1)"
+  assert_contains "nor anything outside the read verbs" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD=x iw guide 2>&1)"
+  assert_no_grep_str "reading still works" "may only read and propose" "$out"
+}
+
+test_the_assistant_hands_iwork_no_brief_file() {
+  mk_repo backend
+  local thread out
+  thread="$(assistant_thread "look into it")"
+  printf '# Brief\n\nThe exporter fails on the first request.\n' > "$SB/brief.md"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/x -r backend -m 'look' --brief-file "$SB/brief.md" 2>&1)"
+  assert_contains "propose takes no brief file" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/x -r backend -m 'look' --brief-file="$SB/brief.md" 2>&1)"
+  assert_contains "spelled with an equals sign either" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/x -r backend -m 'look' --brief-from some-id 2>&1)"
+  assert_contains "nor a brief held by the server" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/x -r backend -m 'look' --brief-text 'One line of brief.' 2>&1)"
+  assert_contains "a one-line brief is still proposed" "Proposed task fix/x" "$out"
+}
+
+hold_brief() { sbcurl -s -X POST --data-binary "$1" "$SB_SERVER_URL/api/briefs" | tr -d '[:space:]'; }
+
+test_brief_from_stores_the_brief_the_server_holds() {
+  mk_repo backend
+  local id out
+  id="$(hold_brief $'The exporter fails.\nSee Sentry ABC-1.')"
+  assert_ok "the server holds the brief" test -n "$id"
+  assert_eq "it can be read" $'The exporter fails.\nSee Sentry ABC-1.' "$(sbcurl -s "$SB_SERVER_URL/api/briefs/$id")"
+  out="$(iw feat/one -r backend --brief-from "$id" 2>&1)"
+  assert_contains "the brief is stored" "Stored the brief for 'feat-one'" "$out"
+  assert_eq "as the task's own" $'The exporter fails.\nSee Sentry ABC-1.' "$(iw_in "$SB_TASKS/feat-one" brief 2>&1)"
+  assert_eq "and used up" "409" "$(sbcurl -s -o /dev/null -w '%{http_code}' "$SB_SERVER_URL/api/briefs/$id")"
+  out="$(iw feat/two -r backend --brief-from "$id" 2>&1)"
+  assert_contains "a used brief starts no second task" "already stored" "$out"
+  assert_no_file "and nothing was created" "$SB_TASKS/feat-two"
+}
+
+test_brief_from_refuses_what_the_server_does_not_hold() {
+  mk_repo backend
+  local out
+  out="$(iw feat/one -r backend --brief-from no-such-brief 2>&1)"
+  assert_contains "an unknown id" "brief not found" "$out"
+  assert_no_file "creates nothing" "$SB_TASKS/feat-one"
+  assert_contains "an id that is not one" "not a brief id" "$(iw feat/one -r backend --brief-from 'a/b' 2>&1)"
+  assert_contains "no id at all" "--brief-from needs a brief id" "$(iw feat/one -r backend --brief-from 2>&1)"
+  printf 'x\n' > "$SB/brief.md"
+  assert_contains "a file and an id together" "do not go together" "$(iw feat/one -r backend --brief "$SB/brief.md" --brief-from abc 2>&1)"
+  assert_contains "either way round" "do not go together" "$(iw feat/one -r backend --brief-from abc --brief "$SB/brief.md" 2>&1)"
+  assert_no_file "still nothing" "$SB_TASKS/feat-one"
+}
+
+test_a_brief_starts_the_agent_on_a_pointer_to_iwork() {
+  # The prompt's shape is what is tested here, not the sandbox codex starts in.
+  local WANT_CODEX_SANDBOX=codex
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  printf '#!/bin/sh\nprintf "%%s" "$*" > "%s/codex-args"\n' "$SB" > "$SB/bin/codex"
+  chmod +x "$SB/bin/codex"
+
+  local id tid i
+  id="$(hold_brief $'Look into the export.\n')"
+  WANT_AGENT=codex WANT_TMUX=1 iw --detach --brief-from "$id" feat/one -r backend >/dev/null 2>&1
+  for i in $(seq 1 50); do [[ -s "$SB/codex-args" ]] && break; sleep 0.1; done
+  tid="$(iw task show feat-one 2>&1 | sed -n '1s/.*(id \([^)]*\)).*/\1/p')"
+  assert_ok "the task has an id" test -n "$tid"
+  assert_eq "the first prompt names the task and points at iwork" \
+    "You are task feat-one ($tid). Run 'iwork context', then 'iwork brief', and start on it." "$(cat "$SB/codex-args" 2>/dev/null)"
+
+  # A brief from a file starts the agent the same way, and a prompt of the
+  # operator's own follows the pointer.
+  : > "$SB/codex-args"
+  printf 'Check the logs.\n' > "$SB/brief.md"
+  WANT_AGENT=codex WANT_TMUX=1 iw --detach --brief "$SB/brief.md" -m 'Start with the nightly run.' feat/two -r backend >/dev/null 2>&1
+  for i in $(seq 1 50); do [[ -s "$SB/codex-args" ]] && break; sleep 0.1; done
+  tid="$(iw task show feat-two 2>&1 | sed -n '1s/.*(id \([^)]*\)).*/\1/p')"
+  assert_eq "with the operator's words after it" \
+    "You are task feat-two ($tid). Run 'iwork context', then 'iwork brief', and start on it. Start with the nightly run." "$(cat "$SB/codex-args" 2>/dev/null)"
+
+  : > "$SB/codex-args"
+  WANT_AGENT=codex WANT_TMUX=1 iw --detach -m 'Just this.' feat/three -r backend >/dev/null 2>&1
+  for i in $(seq 1 50); do [[ -s "$SB/codex-args" ]] && break; sleep 0.1; done
+  assert_eq "a prompt with no brief is typed as it is" "Just this." "$(cat "$SB/codex-args" 2>/dev/null)"
+}
+
+test_propose_stores_a_card_for_the_operator() {
+  mk_repo backend
+  mk_repo web
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local thread out page
+  thread="$(assistant_thread "what is this error?")"
+  assert_ok "the prompt box starts a conversation" test -n "$thread"
+
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch investigate/boom -r backend web -p myproj \
+    -m "Why does the export fail? https://sentry.example/issues/1" --brief-text $'# Brief\n\nThe stack trace points at the exporter.' 2>&1)"
+  assert_contains "a task is proposed" "Proposed task investigate/boom in backend web (project myproj)" "$out"
+  assert_contains "and the agent is told nothing starts yet" "nothing starts until the operator presses Start" "$out"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose project exports --goal "Exports that work" 2>&1)"
+  assert_contains "a project is proposed" "Proposed project exports" "$out"
+
+  page="$(sbcurl -s "$SB_SERVER_URL/assistant/$thread")"
+  assert_contains "the drawer shows the task card" "investigate/boom" "$page"
+  assert_contains "with its first prompt" "Why does the export fail?" "$page"
+  assert_contains "and its brief" "The stack trace points at the exporter." "$page"
+  assert_contains "and the project card" "Exports that work" "$page"
+  assert_contains "with Edit" "/new?action=" "$page"
+  assert_contains "and Discard" "/discard" "$page"
+
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch "bad..branch" -r backend -m x 2>&1)"
+  assert_contains "a bad branch is refused" "bad..branch" "$out"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch investigate/x -m x 2>&1)"
+  assert_contains "repos are required" "name the repos" "$out"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose project myproj 2>&1)"
+  assert_contains "an existing project is refused" "already exists" "$out"
+  out="$(IWORK_ASSISTANT_THREAD=no-such-thread iw propose project other 2>&1)"
+  assert_contains "an unknown conversation is refused" "not found" "$out"
+}
+
+test_propose_names_the_agent_model_and_effort() {
+  mk_repo backend
+  local thread out page
+  thread="$(assistant_thread "what is this error?")"
+
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/invoice-export -r backend -m "look" \
+    --agent claude --model claude-opus-5-5 --effort high --why "money: invoices are exported" 2>&1)"
+  assert_contains "it is proposed" "Proposed task fix/invoice-export" "$out"
+  page="$(sbcurl -s "$SB_SERVER_URL/assistant/$thread")"
+  assert_contains "the tray shows the model and effort it chose" 'Opus 5.5 &middot; high' "$page"
+  assert_contains "and why" "money: invoices are exported" "$page"
+
+  assert_contains "an effort it does not know" "unknown effort" "$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/a -r backend -m x --effort extreme 2>&1)"
+  assert_contains "a model the panel does not offer" "unknown model" "$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/b -r backend -m x --model gpt-9 2>&1)"
+  assert_contains "an agent iwork does not know" "unknown agent" "$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/c -r backend -m x --agent emacs 2>&1)"
+  assert_contains "usage lists them" "--effort <level>" "$(iw propose -h 2>&1)"
 }
 
 test_hook_autologs_a_pr() {
@@ -1467,13 +2206,15 @@ test_hook_autologs_a_pr() {
   out="$(hook_fire "$SB_TASKS/feat-one" "$payload")"
 
   assert_contains "hook reports what it recorded" "412" "$out"
-  assert_grep "PR landed in the log" "acme/backend/pull/412" "$SB_PROJECTS/myproj/LOG.md"
-  assert_grep "logged as shipped" "shipped:" "$SB_PROJECTS/myproj/LOG.md"
+  assert_grep "PR landed in the log" "acme/backend/pull/412" "$(pf myproj LOG.md)"
+  assert_grep "logged as shipped" "shipped:" "$(pf myproj LOG.md)"
 
   # Same payload again must not duplicate the entry.
   hook_fire "$SB_TASKS/feat-one" "$payload" >/dev/null 2>&1
   assert_eq "PR logged exactly once" "1" \
-    "$(grep -c 'pull/412' "$SB_PROJECTS/myproj/LOG.md")"
+    "$(grep -c 'pull/412' "$(pf myproj LOG.md)")"
+  assert_contains "and linked to the task, by its agent" "acme/backend#412  not synced yet  (task feat-one, linked by agent)" \
+    "$(iw_in "$SB_TASKS/feat-one" pr 2>&1)"
 }
 
 test_hook_ignores_bash_that_is_not_a_pr() {
@@ -1487,7 +2228,7 @@ test_hook_ignores_bash_that_is_not_a_pr() {
     '{"hook_event_name":"PostToolUse","tool_input":{"command":"gh pr view"},"tool_response":{"stdout":"https://github.com/acme/backend/pull/9"}}' >/dev/null 2>&1
 
   assert_eq "nothing logged" "0" \
-    "$(grep -c '^- ' "$SB_PROJECTS/myproj/LOG.md")"
+    "$(grep -c '^- ' "$(pf myproj LOG.md)")"
 }
 
 test_hook_precompact_prompts_a_flush() {
@@ -1654,10 +2395,10 @@ want = ["UserPromptSubmit", "Stop", "Notification", "SessionStart", "SessionEnd"
 print(",".join(e for e in want if not hooks.get(e)), end="")
 PY
 )"
-  assert_eq "PostToolUse is scoped to Bash" "Bash" "$(python3 - "$SB/settings.json" <<'PY'
+  assert_eq "PostToolUse runs after every tool" "" "$(python3 - "$SB/settings.json" <<'PY'
 import json, sys
 hooks = json.load(open(sys.argv[1])).get("hooks", {})
-print("".join(e.get("matcher", "") for e in hooks.get("PostToolUse", [])), end="")
+print(",".join(e.get("matcher", "") for e in hooks.get("PostToolUse", [])), end="")
 PY
 )"
 
@@ -1673,6 +2414,46 @@ PY
   assert_eq "install-hooks is idempotent" "7" "$count"
 }
 
+test_install_hooks_replaces_old_and_doubled_entries() {
+  command -v python3 >/dev/null 2>&1 || { printf '    skip (no python3)\n'; return 0; }
+  python3 - "$SB/settings.json" <<'PY'
+import json, sys
+other = {"hooks": [{"type": "command", "command": "other-tool working"}]}
+old = lambda m, c: {"matcher": m, "hooks": [{"type": "command", "command": c}]}
+json.dump({"hooks": {
+    "PostToolUse": [old("Bash", "/elsewhere/iwork --hook"), old("Write|Edit|MultiEdit", "/elsewhere/iwork --hook"), other],
+    "Stop": [{"hooks": [{"type": "command", "command": "/elsewhere/iwork --hook"}]}],
+}}, open(sys.argv[1], "w"))
+PY
+  iw install-hooks "$SB/settings.json" >/dev/null 2>&1
+  assert_eq "one iwork per event, at this path, and the other tool's kept" "PostToolUse=other-tool working,iwork;Stop=iwork" "$(python3 - "$SB/settings.json" <<'PY'
+import json, sys
+hooks = json.load(open(sys.argv[1]))["hooks"]
+name = lambda c: "elsewhere" if c.startswith("/elsewhere") else ("iwork" if c.endswith("iwork --hook") else c)
+print(";".join(ev + "=" + ",".join(name(h["command"]) for e in hooks[ev] for h in e["hooks"]) for ev in ("PostToolUse", "Stop")), end="")
+PY
+)"
+}
+
+test_hook_tool_call_after_a_stop_means_working() {
+  command -v sqlite3 >/dev/null 2>&1 || { printf '    skip (no sqlite3)\n'; return 0; }
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local dir="$SB_TASKS/feat-one" WANT_SESSION_ID="sess-tools" WANT_CLAUDE_PID="$$"
+  hook_fire "$dir" '{"hook_event_name":"SessionStart"}' >/dev/null
+  hook_fire "$dir" '{"hook_event_name":"Stop"}' >/dev/null
+  assert_eq "stopped" "waiting" "$(session_column sess-tools state)"
+  # A background task's result starts a turn with no prompt, and in Code Mode
+  # its tools are not Bash.
+  hook_fire "$dir" '{"hook_event_name":"PostToolUse","tool_name":"REPL","tool_input":{}}' >/dev/null
+  assert_eq "a tool call means working again" "working" "$(session_column sess-tools state)"
+  sqlite3 "$SB/iwork.db" "UPDATE sessions SET state = 'idle' WHERE id = 'sess-tools'"
+  hook_fire "$dir" '{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{}}' >/dev/null
+  assert_eq "and is said once, not on every call" "idle" "$(session_column sess-tools state)"
+  hook_fire "$dir" '{"hook_event_name":"SessionEnd","reason":"exit"}' >/dev/null
+  assert_eq "its note is gone with the session" "" "$(ls "$SB_HOME/.local/state/iwork/hook-state" 2>/dev/null)"
+}
+
 # --- review findings: durability ----------------------------------------------
 
 test_todo_ids_are_wide_enough_to_not_collide() {
@@ -1682,44 +2463,50 @@ test_todo_ids_are_wide_enough_to_not_collide() {
   # 16-bit ids collided at a couple of hundred todos, and a collision made both
   # entries permanently unclosable. Check the width, then check a realistic
   # volume actually stays unique.
-  iw_in "$SB_TASKS/feat-one" todo "width probe" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "width probe" >/dev/null 2>&1
   local id
-  id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$SB_PROJECTS/myproj/TODO.md" | head -1)"
+  id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$(pf myproj TODO.md)" | head -1)"
   assert_eq "id is 8 hex digits" "9" "${#id}"
 
   local i
   for i in $(seq 1 200); do
     printf -- '- [ ] (%s) filler %s — from feat-one, 2026-08-21\n' \
-      "$(iw_in "$SB_TASKS/feat-one" todo "item $i" | sed -n 's/^Captured \(t[0-9a-f]*\).*/\1/p')" \
+      "$(iw_in "$SB_TASKS/feat-one" todo --fix "item $i" | sed -n 's/^Captured \(t[0-9a-f]*\).*/\1/p')" \
       "$i" >/dev/null
   done
   local total unique
-  total="$(grep -c '^- \[' "$SB_PROJECTS/myproj/TODO.md")"
-  unique="$(grep -o '(t[0-9a-f]*)' "$SB_PROJECTS/myproj/TODO.md" | sort -u | wc -l | tr -d ' ')"
+  total="$(grep -c '^- \[' "$(pf myproj TODO.md)")"
+  unique="$(grep -o '(t[0-9a-f]*)' "$(pf myproj TODO.md)" | sort -u | wc -l | tr -d ' ')"
   assert_eq "no id collisions across 201 todos" "$total" "$unique"
 }
 
 test_ambiguous_todo_id_is_recoverable() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  # Hand-craft the collision that a 16-bit id used to produce, and check there
-  # is a way out. Previously both entries were unclosable forever.
-  {
-    printf -- '- [ ] (tdeadbeef) first colliding item — from feat-one, 2026-08-21\n'
-    printf -- '- [ ] (tdeadbeef) second colliding item — from feat-one, 2026-08-21\n'
-  } >> "$SB_PROJECTS/myproj/TODO.md"
+  # Seventeen handles over sixteen first digits: two must share a prefix.
+  local i
+  for i in $(seq 1 17); do
+    iw_in "$SB_TASKS/feat-one" todo --fix "item $i" >/dev/null 2>&1
+  done
+  local todo prefix
+  todo="$(pf myproj TODO.md)"
+  prefix="$(sed -n 's/.*(\(t[0-9a-f]\)[0-9a-f]*).*/\1/p' "$todo" | sort | uniq -d | head -1)"
+  local n
+  n="$(grep -c "($prefix" "$todo" | tr -d ' ')"
 
   local out
-  out="$(iw_in "$SB_TASKS/feat-one" "done" tdeadbeef 2>&1)"
-  assert_contains "ambiguity lists the candidates" "first colliding item" "$out"
+  out="$(iw_in "$SB_TASKS/feat-one" "done" "$prefix" 2>&1)"
+  assert_contains "ambiguity lists the candidates" \
+    "$(grep "($prefix" "$todo" | head -1 | sed 's/.*) \(item [0-9]*\).*/\1/')" "$out"
   assert_contains "ambiguity offers --nth" "--nth" "$out"
 
   assert_ok "--nth closes the chosen one" \
-    iw_in "$SB_TASKS/feat-one" "done" tdeadbeef --nth 2
-  assert_grep "second is closed" '\[x\].*second colliding item' "$SB_PROJECTS/myproj/TODO.md"
-  assert_grep "first left alone" '\[ \].*first colliding item' "$SB_PROJECTS/myproj/TODO.md"
+    iw_in "$SB_TASKS/feat-one" "done" "$prefix" --nth 2
+  todo="$(pf myproj TODO.md)"
+  assert_eq "exactly one of them is closed" "1" "$(grep -c "\[x\] ($prefix" "$todo" | tr -d ' ')"
+  assert_eq "the rest are left alone" "$((n - 1))" "$(grep -c "\[ \] ($prefix" "$todo" | tr -d ' ')"
   assert_fails "--nth out of range refused" \
-    iw_in "$SB_TASKS/feat-one" "done" tdeadbeef --nth 9
+    iw_in "$SB_TASKS/feat-one" "done" "$prefix" --nth 99
 }
 
 test_captured_text_is_length_capped() {
@@ -1732,10 +2519,10 @@ test_captured_text_is_length_capped() {
 
   local longest
   longest="$(awk '{ if (length($0) > m) m = length($0) } END { print m + 0 }' \
-    "$SB_PROJECTS/myproj/LOG.md")"
+    "$(pf myproj LOG.md)")"
   # An uncapped entry would be injected into every future session forever.
   if (( longest < 1200 )); then ok; else bad "log line not capped (longest $longest chars)"; fi
-  assert_grep "truncation is visible" "truncated" "$SB_PROJECTS/myproj/LOG.md"
+  assert_grep "truncation is visible" "truncated" "$(pf myproj LOG.md)"
 }
 
 test_hook_exits_zero_when_it_cannot_write() {
@@ -1780,17 +2567,17 @@ test_pr_autolog_ignores_mentions_of_the_command() {
   # tool OUTPUT, e.g. grepping the docs for "gh pr create".
   local grepping='{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"grep -rn \"gh pr create\" docs/"},"tool_response":{"stdout":"docs/x.md:4: see https://github.com/acme/backend/pull/9001\n"}}'
   printf '%s' "$grepping" | iw_in "$SB_TASKS/feat-one" --hook >/dev/null 2>&1
-  assert_no_grep "a grep for the command logs nothing" "9001" "$SB_PROJECTS/myproj/LOG.md"
+  assert_no_grep "a grep for the command logs nothing" "9001" "$(pf myproj LOG.md)"
 
   local reading='{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"cat CONTRIBUTING.md"},"tool_response":{"stdout":"Run gh pr create. See https://github.com/acme/backend/pull/1\n"}}'
   printf '%s' "$reading" | iw_in "$SB_TASKS/feat-one" --hook >/dev/null 2>&1
   assert_no_grep "reading a file that mentions it logs nothing" "pull/1" \
-    "$SB_PROJECTS/myproj/LOG.md"
+    "$(pf myproj LOG.md)"
 
   # ...but a real invocation still lands, including behind a cd chain.
   local real='{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"cd backend && gh pr create --fill"},"tool_response":{"stdout":"https://github.com/acme/backend/pull/77\n"}}'
   printf '%s' "$real" | iw_in "$SB_TASKS/feat-one" --hook >/dev/null 2>&1
-  assert_grep "a real gh pr create is still logged" "pull/77" "$SB_PROJECTS/myproj/LOG.md"
+  assert_grep "a real gh pr create is still logged" "pull/77" "$(pf myproj LOG.md)"
 }
 
 test_project_link_beats_the_env_var() {
@@ -1801,37 +2588,21 @@ test_project_link_beats_the_env_var() {
 
   # Exporting IWORK_PROJECT once used to misfile every capture from every other
   # project's tasks, silently.
-  WANT_PROJECT_ENV=beta iw_in "$SB_TASKS/feat-one" todo "belongs to alpha" >/dev/null 2>&1
+  WANT_PROJECT_ENV=beta iw_in "$SB_TASKS/feat-one" todo --fix "belongs to alpha" >/dev/null 2>&1
   assert_grep "capture went to the task's own project" "belongs to alpha" \
-    "$SB_PROJECTS/alpha/TODO.md"
+    "$(pf alpha TODO.md)"
   assert_no_grep "and not to the env var's project" "belongs to alpha" \
-    "$SB_PROJECTS/beta/TODO.md"
+    "$(pf beta TODO.md)"
 
   # Outside a task it is still the fallback, and -p still wins everywhere.
-  WANT_PROJECT_ENV=beta iw_in "$SB" todo "outside any task" >/dev/null 2>&1
-  assert_grep "env var applies outside a task" "outside any task" "$SB_PROJECTS/beta/TODO.md"
-  WANT_PROJECT_ENV=beta iw_in "$SB_TASKS/feat-one" todo "explicit wins" -p beta >/dev/null 2>&1
-  assert_grep "-p overrides both" "explicit wins" "$SB_PROJECTS/beta/TODO.md"
+  WANT_PROJECT_ENV=beta iw_in "$SB" todo --fix "outside any task" >/dev/null 2>&1
+  assert_grep "env var applies outside a task" "outside any task" "$(pf beta TODO.md)"
+  WANT_PROJECT_ENV=beta iw_in "$SB_TASKS/feat-one" todo --fix "explicit wins" -p beta >/dev/null 2>&1
+  assert_grep "-p overrides both" "explicit wins" "$(pf beta TODO.md)"
 }
 
 # --- review findings: correctness ---------------------------------------------
 
-test_project_cat_refuses_a_symlink_out() {
-  mk_repo backend
-  iw feat/one -r backend -p myproj >/dev/null 2>&1
-  echo "SECRET" > "$SB/outside.txt"
-  ln -s "$SB/outside.txt" "$SB_PROJECTS/myproj/notes/link.md"
-  ln -s /etc "$SB_PROJECTS/myproj/notes/etc"
-
-  # The '..' check was not containment: a symlink inside the project reached
-  # outside it without one.
-  assert_fails "symlinked file refused" \
-    iw_in "$SB_TASKS/feat-one" project cat notes/link.md
-  assert_fails "symlinked directory refused" \
-    iw_in "$SB_TASKS/feat-one" project cat notes/etc/hosts
-  assert_ok "a real file inside is still readable" \
-    iw_in "$SB_TASKS/feat-one" project cat LOG.md
-}
 
 test_park_validates_the_task_before_creating_a_project() {
   mk_repo backend
@@ -1863,25 +2634,24 @@ test_detach_is_recorded_in_history() {
   iw feat/one -r backend -p myproj >/dev/null 2>&1
   iw project rm myproj feat-one >/dev/null 2>&1
 
-  assert_grep "detach recorded" "detached" "$SB_PROJECTS/myproj/history.tsv"
-  rm -rf "$SB_TASKS/feat-one"
-  local out
-  out="$(iw project show myproj 2>&1)"
-  # Without the detach event the task showed as 'opened' forever.
-  assert_contains "past tasks show the detach" "detached" "$out"
+  assert_grep "detach recorded" "detached" "$(pf myproj history.tsv)"
+  case "$(iw project show myproj 2>&1)" in
+    *feat-one*) bad "a detached task is no longer one of the project's" ;;
+    *) ok ;;
+  esac
 }
 
 test_done_and_drop_reject_kind_flags() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "a thing" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "a thing" >/dev/null 2>&1
   local id
-  id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$SB_PROJECTS/myproj/TODO.md" | head -1)"
+  id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$(pf myproj TODO.md)" | head -1)"
 
   # These were silently accepted and ignored.
   assert_fails "done rejects --shipped" iw_in "$SB_TASKS/feat-one" "done" "$id" --shipped
   assert_fails "drop rejects --decision" iw_in "$SB_TASKS/feat-one" drop "$id" --decision
-  assert_grep "todo untouched" '^- \[ \]' "$SB_PROJECTS/myproj/TODO.md"
+  assert_grep "todo untouched" '^- \[ \]' "$(pf myproj TODO.md)"
 }
 
 test_misplaced_flag_after_repos_is_an_error() {
@@ -1944,7 +2714,7 @@ test_project_delete_requires_force_for_real() {
   # exercised the -f requirement at all.
   assert_fails "delete without -f is refused" iw project delete myproj
   assert_dir "project survives the refusal" "$SB_PROJECTS/myproj"
-  assert_grep "memory intact" "worth keeping" "$SB_PROJECTS/myproj/LOG.md"
+  assert_grep "memory intact" "worth keeping" "$(pf myproj LOG.md)"
 
   assert_ok "delete -f removes it" iw project delete -f myproj
   assert_no_file "project is gone" "$SB_PROJECTS/myproj"
@@ -1955,25 +2725,6 @@ test_project_delete_refuses_while_attached_even_with_force() {
   iw feat/one -r backend -p myproj >/dev/null 2>&1
   assert_fails "attached task blocks delete even with -f" iw project delete -f myproj
   assert_dir "project survives" "$SB_PROJECTS/myproj"
-}
-
-test_flip_todo_takes_the_lock() {
-  mk_repo backend
-  iw feat/one -r backend -p myproj >/dev/null 2>&1
-  iw_in "$SB_TASKS/feat-one" todo "a thing" >/dev/null 2>&1
-  local id
-  id="$(sed -n 's/.*(\(t[0-9a-f]*\)).*/\1/p' "$SB_PROJECTS/myproj/TODO.md" | head -1)"
-
-  # A live lock held by this very shell must block the rewrite. Without this,
-  # removing the lock entirely from flip_todo went unnoticed.
-  mkdir -p "$SB_PROJECTS/myproj/.lock"
-  echo "$$" > "$SB_PROJECTS/myproj/.lock/pid"
-  assert_fails "flip refuses while the lock is genuinely held" \
-    iw_in "$SB_TASKS/feat-one" "done" "$id"
-  assert_grep "todo untouched" '^- \[ \]' "$SB_PROJECTS/myproj/TODO.md"
-  rm -rf "$SB_PROJECTS/myproj/.lock"
-
-  assert_ok "and succeeds once released" iw_in "$SB_TASKS/feat-one" "done" "$id"
 }
 
 # --- review findings: tmux, which nothing exercised ---------------------------
@@ -2003,7 +2754,7 @@ test_a_projects_task_goes_to_the_projects_session() {
 
   assert_contains "the project's task landed in the project session" "feat-one" \
     "$(tmux_t list-windows -t '=projects-myproj' -F '#{window_name}' 2>/dev/null | tr '\n' ' ')"
-  assert_link "and it is attached" "$SB_TASKS/feat-one/.project"
+  assert_file "and it is attached" "$SB_TASKS/feat-one/.iwork/task"
 
   local shared
   shared="$(tmux_t list-windows -t '=tasks' -F '#{window_name}' 2>/dev/null | tr '\n' ' ')"
@@ -2052,18 +2803,17 @@ test_project_names_differing_only_by_case() {
   # resolve to the existing project rather than becoming a second name sharing
   # its files.
   iw feat/two -r frontend -p MyProj >/dev/null 2>&1
-  local linked
-  linked="$(basename "$(cd "$SB_TASKS/feat-two/.project" && pwd -P)")"
-  assert_eq "second task linked to the existing spelling" "myproj" "$linked"
+  assert_grep "second task linked to the existing spelling" "IWORK_PROJECT=.*myproj" \
+    "$SB_TASKS/feat-two/.iwork/task"
 
   local out
   out="$(iw project show myproj 2>&1)"
   assert_contains "first task listed as live" "feat-one" "$out"
   assert_contains "second task listed as live too" "feat-two" "$out"
 
-  iw_in "$SB_TASKS/feat-two" todo "captured via the other spelling" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-two" todo --fix "captured via the other spelling" >/dev/null 2>&1
   assert_grep "capture landed in the one project" "captured via the other spelling" \
-    "$SB_PROJECTS/myproj/TODO.md"
+    "$(pf myproj TODO.md)"
 }
 
 test_install_hooks_refuses_malformed_settings() {
@@ -2088,17 +2838,17 @@ test_project_add_infers_the_current_task() {
 
   # From the task root, and from a nested worktree directory.
   iw_in "$SB_TASKS/feat-oops" project add token-work >/dev/null 2>&1
-  assert_link "attached without naming the task" "$SB_TASKS/feat-oops/.project"
+  assert_file "attached without naming the task" "$SB_TASKS/feat-oops/.iwork/task"
 
   iw feat/other -r backend >/dev/null 2>&1 || true
   mkdir -p "$SB_TASKS/feat-other/backend/src/deep"
   iw_in "$SB_TASKS/feat-other/backend/src/deep" project add token-work >/dev/null 2>&1
-  assert_link "works from deep inside a worktree" "$SB_TASKS/feat-other/.project"
+  assert_file "works from deep inside a worktree" "$SB_TASKS/feat-other/.iwork/task"
 
   # An explicit name still wins over the current directory.
   iw feat/third -r backend >/dev/null 2>&1 || true
   iw_in "$SB_TASKS/feat-oops" project add token-work feat-third >/dev/null 2>&1
-  assert_link "explicit name overrides the cwd" "$SB_TASKS/feat-third/.project"
+  assert_file "explicit name overrides the cwd" "$SB_TASKS/feat-third/.iwork/task"
 }
 
 test_project_rm_infers_both_project_and_task() {
@@ -2176,11 +2926,11 @@ test_agents_register_on_session_start() {
 
   hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart"}' >/dev/null
 
-  assert_file "agents.tsv is written" "$SB_PROJECTS/myproj/agents.tsv"
+  assert_file "agents.tsv is written" "$(pf myproj agents.tsv)"
   assert_grep "the session is recorded against its task" \
-    "registered[[:space:]]feat-one[[:space:]]sess-aaa" "$SB_PROJECTS/myproj/agents.tsv"
+    "registered[[:space:]]feat-one[[:space:]]sess-aaa" "$(pf myproj agents.tsv)"
   # The pane, not the session id, is what the master can turn into an address.
-  assert_grep "the pane is recorded too" "%42" "$SB_PROJECTS/myproj/agents.tsv"
+  assert_grep "the pane is recorded too" "%42" "$(pf myproj agents.tsv)"
 
   local out
   out="$(iw_in "$SB_TASKS/feat-one" project agents 2>&1)"
@@ -2202,8 +2952,8 @@ test_agents_deregister_on_session_end() {
   assert_contains "gone after SessionEnd" "(none)" \
     "$(iw_in "$SB_TASKS/feat-one" project agents 2>&1)"
   # Append-only: leaving is a new row, not the removal of an old one.
-  assert_grep "both events survive on disk" "ended" "$SB_PROJECTS/myproj/agents.tsv"
-  assert_grep "including the registration" "registered" "$SB_PROJECTS/myproj/agents.tsv"
+  assert_grep "both events survive on disk" "ended" "$(pf myproj agents.tsv)"
+  assert_grep "including the registration" "registered" "$(pf myproj agents.tsv)"
 }
 
 test_agents_drops_a_session_that_died() {
@@ -2219,7 +2969,7 @@ test_agents_drops_a_session_that_died() {
   local WANT_SESSION_ID="sess-ccc" WANT_CLAUDE_PID="$dead" WANT_PANE="%9"
   hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart"}' >/dev/null
 
-  assert_grep "the row is still on disk" "sess-ccc" "$SB_PROJECTS/myproj/agents.tsv"
+  assert_grep "the row is still on disk" "sess-ccc" "$(pf myproj agents.tsv)"
   assert_contains "but liveness is derived, so it is not listed" "(none)" \
     "$(iw_in "$SB_TASKS/feat-one" project agents 2>&1)"
 }
@@ -2271,8 +3021,8 @@ test_agents_last_active_comes_from_the_transcript() {
   hook_fire "$SB_TASKS/feat-one" \
     "{\"hook_event_name\":\"SessionStart\",\"transcript_path\":\"$SB/transcript.jsonl\"}" >/dev/null
 
-  assert_grep "the transcript path is recorded" "transcript.jsonl" \
-    "$SB_PROJECTS/myproj/agents.tsv"
+  assert_contains "the transcript path is recorded" "transcript.jsonl" \
+    "$(iw project agents --tsv myproj 2>&1)"
   assert_contains "and reported as an age, derived on read" "last active" \
     "$(iw_in "$SB_TASKS/feat-one" project agents 2>&1)"
 }
@@ -2290,14 +3040,15 @@ test_agents_without_a_session_id_registers_nothing() {
     "$(iw_in "$SB_TASKS/feat-one" project agents 2>&1)"
 }
 
-test_agents_registration_is_silent_outside_a_project() {
+test_agents_registration_works_outside_a_project() {
   mk_repo backend
   iw feat/plain -r backend >/dev/null 2>&1
   local WANT_SESSION_ID="sess-ggg" WANT_CLAUDE_PID="$$"
 
-  assert_eq "SessionStart says nothing for a task with no project" "" \
+  # A task with no project still has memory of its own in the server.
+  assert_contains "SessionStart names the task" "feat-plain" \
     "$(hook_fire "$SB_TASKS/feat-plain" '{"hook_event_name":"SessionStart"}')"
-  assert_eq "nor does SessionEnd" "" \
+  assert_eq "SessionEnd says nothing" "" \
     "$(hook_fire "$SB_TASKS/feat-plain" '{"hook_event_name":"SessionEnd"}')"
   assert_eq "nor either of them outside a task at all" "" \
     "$(hook_fire "$SB" '{"hook_event_name":"SessionEnd"}')"
@@ -2309,12 +3060,12 @@ test_agents_tsv_appears_for_a_project_that_predates_it() {
 
   # Projects created before this feature have no agents.tsv, and there is no
   # migration step — the first registration has to grow the file itself.
-  rm -f "$SB_PROJECTS/myproj/agents.tsv"
+  rm -f "$(pf myproj agents.tsv)"
   local WANT_SESSION_ID="sess-hhh" WANT_CLAUDE_PID="$$" WANT_PANE="%8"
   hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart"}' >/dev/null
 
-  assert_file "the file is recreated" "$SB_PROJECTS/myproj/agents.tsv"
-  assert_grep "with its header" "^# timestamp" "$SB_PROJECTS/myproj/agents.tsv"
+  assert_file "the file is recreated" "$(pf myproj agents.tsv)"
+  assert_grep "with its header" "^# timestamp" "$(pf myproj agents.tsv)"
   assert_contains "and the session is listed" "sess-hhh" \
     "$(iw_in "$SB_TASKS/feat-one" project agents 2>&1)"
 }
@@ -2323,22 +3074,21 @@ test_agents_row_without_a_pid_or_pane_still_lists() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
 
-  # A harness that exports no pid, or a row written before one was recorded.
-  # There is nothing to signal, so the 'ended' event is the only thing that can
-  # retire it — and the display must not choke on the empty columns.
-  printf '2026-01-01T00:00:00+0000\tregistered\tfeat-one\tsess-old\t\t\t\n' \
-    >> "$SB_PROJECTS/myproj/agents.tsv"
+  # A harness that exports no pid: there is nothing to signal, so SessionEnd is
+  # the only thing that can retire it, and the display must not choke on the
+  # empty columns.
+  local WANT_SESSION_ID="sess-old" WANT_CLAUDE_PID="" WANT_PANE=""
+  hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart"}' >/dev/null
 
   local out
   out="$(iw_in "$SB_TASKS/feat-one" project agents 2>&1)"
   assert_contains "listed despite the empty columns" "sess-old" "$out"
   assert_contains "under its task" "feat-one" "$out"
   assert_contains "and counted by project show" "1 agent" \
-    "$(iw_in "$SB_TASKS/feat-one" project show 2>&1)"
+    "$(iw project show myproj 2>&1)"
 
-  local WANT_SESSION_ID="sess-old" WANT_CLAUDE_PID="$$"
   hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionEnd"}' >/dev/null
-  assert_contains "and an 'ended' row still retires it" "(none)" \
+  assert_contains "and SessionEnd still retires it" "(none)" \
     "$(iw_in "$SB_TASKS/feat-one" project agents 2>&1)"
 }
 
@@ -2368,7 +3118,8 @@ test_read_verbs_work_from_the_project_directory() {
   assert_contains "and the task's agents are listed" "sess-iii" "$out"
 
   assert_ok "show works there too" iw_in "$SB_PROJECTS/myproj" project show
-  assert_ok "and from a subdirectory of it" iw_in "$SB_PROJECTS/myproj/notes" project show
+  mkdir -p "$SB_PROJECTS/myproj/scratch"
+  assert_ok "and from a subdirectory of it" iw_in "$SB_PROJECTS/myproj/scratch" project show
 
   out="$(iw_in "$SB" project agents 2>&1 || true)"
   assert_contains "outside both kinds of directory it still says how to say which" \
@@ -2394,12 +3145,12 @@ test_project_flag_and_message_coexist() {
   # and neither swallows the other's value.
   local out
   out="$(iw feat/one -r backend -m "start on the refactor" -p myproj 2>&1)"
-  assert_link "the task still joined the project" "$SB_TASKS/feat-one/.project"
-  assert_grep "and got its project block" "iwork:project" "$SB_TASKS/feat-one/CLAUDE.md"
+  assert_file "the task still joined the project" "$SB_TASKS/feat-one/.iwork/task"
+  assert_grep "and its context names the project" "myproj" "$SB_TASKS/feat-one/CLAUDE.md"
   assert_contains "-m says it could not be delivered without tmux" "-m was not delivered" "$out"
 
   out="$(iw -m "another" feat/two -r backend -p myproj 2>&1)"
-  assert_link "-m ahead of the branch name works too" "$SB_TASKS/feat-two/.project"
+  assert_file "-m ahead of the branch name works too" "$SB_TASKS/feat-two/.iwork/task"
 }
 
 test_message_undelivered_on_project_subcommands() {
@@ -2416,90 +3167,6 @@ test_message_undelivered_on_project_subcommands() {
   done
 }
 
-# The pre-marker template, as anyone who used iwork before the marker blocks
-# existed still has on disk.
-write_old_template() {
-  cat > "$SB_HOME/.config/iwork/task-context.md.tmpl" <<'TMPL'
-# Task: {{TASK}}
-
-My own note, which must survive.
-
-{{REPOS}}
-
-## Scope
-
-- Stay within this task directory.
-TMPL
-}
-
-test_old_context_template_gains_the_repos_markers() {
-  mk_repo backend
-  mk_repo frontend
-  write_old_template
-
-  local tmpl="$SB_HOME/.config/iwork/task-context.md.tmpl"
-  local out
-  out="$(iw feat/one -r backend 2>&1)"
-
-  assert_grep "the template gained the markers" "<!-- iwork:repos -->" "$tmpl"
-  assert_grep "and the closing one" "<!-- /iwork:repos -->" "$tmpl"
-  assert_grep "the placeholder is still there" "{{REPOS}}" "$tmpl"
-  assert_grep "and the owner's own line is untouched" "My own note, which must survive." "$tmpl"
-  assert_contains "the repair is announced, not silent" "added <!-- iwork:repos --> markers" "$out"
-
-  # The point of the repair: add-repo can now correct the list it writes.
-  assert_grep "the task got a marked block" "<!-- iwork:repos -->" "$SB_TASKS/feat-one/CLAUDE.md"
-  iw_in "$SB_TASKS/feat-one" add-repo -r frontend >/dev/null 2>&1
-  assert_grep "and add-repo refreshed it" "frontend" "$SB_TASKS/feat-one/CLAUDE.md"
-}
-
-test_context_template_upgrade_runs_once() {
-  mk_repo backend
-  write_old_template
-  local tmpl="$SB_HOME/.config/iwork/task-context.md.tmpl"
-
-  iw feat/one -r backend >/dev/null 2>&1
-  local first
-  first="$(cat "$tmpl")"
-
-  # A second task must not add a second pair, nor say anything.
-  local out
-  out="$(iw feat/two -r backend 2>&1)"
-  assert_eq "the template is unchanged the second time" "$first" "$(cat "$tmpl")"
-  assert_eq "markers appear exactly once" "1" "$(grep -c '^<!-- iwork:repos -->$' "$tmpl")"
-  case "$out" in
-    *"added <!-- iwork:repos --> markers"*) bad "announced the repair twice" ;;
-    *) ok ;;
-  esac
-}
-
-test_context_template_upgrade_leaves_odd_shapes_alone() {
-  mk_repo backend
-  mk_repo frontend
-  # Inlined, so wrapping the line would make refresh_task_blocks overwrite the
-  # prose around it. Left to its owner instead.
-  cat > "$SB_HOME/.config/iwork/task-context.md.tmpl" <<'TMPL'
-# Task: {{TASK}}
-
-Repos: {{REPOS}}
-TMPL
-  local tmpl="$SB_HOME/.config/iwork/task-context.md.tmpl"
-  local before
-  before="$(cat "$tmpl")"
-
-  local out
-  out="$(iw feat/one -r backend 2>&1)"
-  assert_eq "an inlined placeholder is not rewritten" "$before" "$(cat "$tmpl")"
-  case "$out" in
-    *"added <!-- iwork:repos --> markers"*) bad "claimed a repair it did not make" ;;
-    *) ok ;;
-  esac
-
-  # And the existing warning still fires where it matters.
-  out="$(iw_in "$SB_TASKS/feat-one" add-repo -r frontend 2>&1 || true)"
-  assert_contains "add-repo still says the list is stale" "iwork:repos" "$out"
-}
-
 # --- master ------------------------------------------------------------------
 
 test_master_hook_gives_the_project_role() {
@@ -2507,7 +3174,7 @@ test_master_hook_gives_the_project_role() {
   iw feat/one -r backend -p myproj >/dev/null 2>&1
 
   local out
-  out="$(hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}')"
+  out="$(WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}')"
   assert_contains "says which project it is master of" \
     "master session for project 'myproj'" "$out"
   assert_contains "carries the project brief" "Tasks (live)" "$out"
@@ -2522,8 +3189,8 @@ test_master_hook_gives_the_project_role() {
   # forever on a message nobody will read.
   assert_contains "names the live channel" "SendMessage" "$out"
   assert_contains "and how to find who to send to" "ListAgents" "$out"
-  assert_contains "naming the key it pairs on" "on the pane" "$out"
-  assert_contains "and says to verify it landed" "did not land" "$out"
+  assert_contains "naming the key it pairs on" "on the tmux pane" "$out"
+  assert_contains "and says to verify it landed" "flipped to working" "$out"
   # A task with nothing running is started with its instruction, not messaged.
   assert_contains "and what to do when nothing is running there" "claude <task>" "$out"
   # -m after the subcommand is forwarded to claude, which rejects it; the brief
@@ -2539,13 +3206,128 @@ test_master_hook_gives_the_project_role() {
   esac
 }
 
+test_plan_new_story_show_and_a_leads_decisions() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+
+  local out ws="$SB_PROJECTS/myproj"
+  out="$(iw_in "$ws" plan new "Paid plans" 2>&1)"
+  assert_contains "makes the plan in the workspace's project" "Made plan p1 in project 'myproj'" "$out"
+  out="$(WANT_PLAN_OF=p1 iw_in "$ws" plan story add --actor Tenant --change new "pays by card" 2>&1)"
+  assert_contains "a lead's plan is implied" "Added story 1 to plan p1" "$out"
+  out="$(iw_in "$ws" plan criterion add --plan p1 --story 1 "Given a card, when paying, then it is charged" 2>&1)"
+  assert_contains "elsewhere --plan names it" "Added criterion 1 to plan p1" "$out"
+  out="$(printf '# Why\n\nMoney.\n' | iw_in "$ws" plan section put why -f - --plan p1 2>&1)"
+  assert_contains "a section is stored from stdin" "plans/1/why.md" "$out"
+  out="$(iw_in "$ws" plan story add --actor Tenant --change better "x" 2>&1)"
+  assert_contains "without a plan it asks which" "which plan?" "$out"
+
+  out="$(WANT_SESSION_ID=lead-1 WANT_CLAUDE_PID=$$ WANT_PLAN_OF=p1 hook_fire "$ws" '{"hook_event_name":"SessionStart"}')"
+  assert_contains "the lead is told its plan" "you lead plan p1, 'Paid plans'" "$out"
+  assert_contains "and to leave the master alone" "must not be asked to take part" "$out"
+  assert_contains "and gets the plan itself" "story 1  Tenant: pays by card  (new)" "$out"
+  case "$out" in
+    *"but it is not the project's master"*) bad "a lead is told it is a stray project session" ;;
+    *) ok ;;
+  esac
+
+  out="$(WANT_SESSION_ID=lead-1 WANT_PLAN_OF=p1 iw_in "$ws" decided "cards first, most tenants have one" 2>&1)"
+  assert_contains "a lead's decision is the plan's" "for plan p1" "$out"
+  out="$(WANT_SESSION_ID=lead-1 WANT_PLAN_OF=p1 iw_in "$ws" todo --decide "Stripe or Adyen?" 2>&1)"
+  assert_contains "and so is its question" "for plan p1" "$out"
+  iw_in "$ws" decided "a project decision" >/dev/null 2>&1
+
+  out="$(iw_in "$ws" plan show p1 2>&1)"
+  assert_contains "show has the story" "story 1  Tenant: pays by card  (new)" "$out"
+  assert_contains "its criterion" "Given a card, when paying" "$out"
+  assert_contains "the plan's decision" "cards first" "$out"
+  assert_contains "its open question" "Stripe or Adyen?" "$out"
+  assert_contains "the live lead" "Lead: live" "$out"
+  assert_contains "and what it lacks" "Ready to execute: not yet" "$out"
+  case "$out" in
+    *"a project decision"*) bad "show lists a decision that is not the plan's" ;;
+    *) ok ;;
+  esac
+  assert_contains "show --json" '"stories"' "$(iw_in "$ws" plan show p1 --json 2>&1)"
+  assert_contains "list names it" "p1    drafting  Paid plans" "$(iw_in "$ws" plan list 2>&1)"
+
+  out="$(WANT_SESSION_ID=master-1 WANT_CLAUDE_PID=$$ WANT_MASTER_OF=myproj hook_fire "$ws" '{"hook_event_name":"SessionStart"}')"
+  assert_contains "the master is told of the plan and its lead" "p1  Paid plans  (drafting, lead live)" "$out"
+  assert_contains "and that it is not the master's" "do not take one over" "$out"
+}
+
+test_plan_design_parts_a_model_field_and_a_flow_step() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+
+  local out ws="$SB_PROJECTS/myproj"
+  iw_in "$ws" plan new "Paid plans" >/dev/null 2>&1
+  out="$(iw_in "$ws" plan model field Invoice state --plan p1 --type text --choices "draft|paid" --repo backend 2>&1)"
+  assert_contains "a field makes its entity" "Set state in model 1 (Invoice) of plan p1" "$out"
+  out="$(iw_in "$ws" plan model field invoice state --plan p1 --detail "where it is" 2>&1)"
+  assert_contains "the same field again changes it" "Set state in model 1 (invoice) of plan p1" "$out"
+  out="$(iw_in "$ws" plan flow step "Pay an invoice" "Tenant pays" --plan p1 --repo web --gate flag 2>&1)"
+  assert_contains "a step makes its flow" "Set Tenant pays in flow 2 (Pay an invoice) of plan p1" "$out"
+  out="$(iw_in "$ws" plan flow step "Pay an invoice" "Charge" --plan p1 --gate maybe 2>&1)"
+  assert_contains "a gate the review has no word for is refused" "a step's gate is flag, none or upstream" "$out"
+  out="$(iw_in "$ws" plan repo add web --effect works "reads the state" --plan p1 2>&1)"
+  assert_contains "a repository part" "Added repo 3 to plan p1" "$out"
+  out="$(printf '{"text":"Invoices have no state","holds":"yes"}' | iw_in "$ws" plan claim put -f - --plan p1 2>&1)"
+  assert_contains "a part as JSON" "Stored claim 4 of plan p1" "$out"
+  out="$(iw_in "$ws" plan summary --plan p1 "Tenants pay by card" 2>&1)"
+  assert_contains "a summary" "Plan p1 is drafting" "$out"
+
+  out="$(iw_in "$ws" plan show p1 2>&1)"
+  assert_contains "show has the summary" "Summary: Tenants pay by card" "$out"
+  assert_contains "the field" "+ state  text, one of draft | paid  (where it is)" "$out"
+  assert_contains "the step" "1. web: Tenant pays  [new, behind a flag]" "$out"
+  assert_contains "json has the design" '"design"' "$(iw_in "$ws" plan show p1 --json 2>&1)"
+  out="$(iw_in "$ws" plan model rm Invoice --plan p1 2>&1)"
+  assert_contains "an entity goes by its name" "Removed model Invoice from plan p1" "$out"
+}
+
+test_plan_artifact_add_show_edit_and_rm() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+
+  local out ws="$SB_PROJECTS/myproj"
+  iw_in "$ws" plan new "Paid plans" >/dev/null 2>&1
+  iw_in "$ws" plan story add --plan p1 --actor Tenant --change new "pays by card" >/dev/null 2>&1
+  iw_in "$ws" plan flow step "Pay an invoice" "Tenant pays" --plan p1 >/dev/null 2>&1
+  out="$(iw_in "$ws" plan artifact add --plan p1 "https://claude.ai/artifacts/abc" --title "Pay, mobile" --covers 1 --flow "pay an invoice" --note "the card form" 2>&1)"
+  assert_contains "a design is added" "Added artifact 2 to plan p1" "$out"
+  out="$(iw_in "$ws" plan artifact add --plan p1 --url "https://claude.ai/artifacts/other" --title "Other" 2>&1)"
+  assert_contains "the link may be an option" "Added artifact 3 to plan p1" "$out"
+  out="$(iw_in "$ws" plan artifact add --plan p1 --url "https://claude.ai/artifacts/x" "https://claude.ai/artifacts/y" --title "Twice" 2>&1)"
+  assert_contains "but not both" "give the URL once" "$out"
+  iw_in "$ws" plan artifact rm Other --plan p1 >/dev/null 2>&1
+  out="$(iw_in "$ws" plan artifact add --plan p1 "javascript:alert(1)" --title "Bad" 2>&1)"
+  assert_contains "only http and https links" "an http or https link" "$out"
+  out="$(iw_in "$ws" plan artifact add --plan p1 "https://claude.ai/artifacts/x" --title "Bad" --covers 7 2>&1)"
+  assert_contains "a story that is not in the plan" "has no story 7" "$out"
+  out="$(iw_in "$ws" plan artifact add --plan p1 "https://claude.ai/artifacts/x" --title "Bad" --flow Checkout 2>&1)"
+  assert_contains "a flow that is not in the plan" "has no such flow" "$out"
+  out="$(iw_in "$ws" plan artifact add --plan p1 "https://claude.ai/artifacts/x" 2>&1)"
+  assert_contains "a title is needed" "needs a title" "$out"
+
+  out="$(iw_in "$ws" plan show p1 2>&1)"
+  assert_contains "show lists the design" "artifact 2  Pay, mobile  https://claude.ai/artifacts/abc" "$out"
+  assert_contains "with what it shows" "shows: story 1; flow Pay an invoice" "$out"
+  assert_contains "json has it" '"url": "https://claude.ai/artifacts/abc"' "$(iw_in "$ws" plan show p1 --json 2>&1)"
+  out="$(iw_in "$ws" plan artifact edit "pay, mobile" --plan p1 --url "https://claude.ai/artifacts/def" --note "v2" 2>&1)"
+  assert_contains "an edit finds it by its title" "Changed artifact pay, mobile of plan p1" "$out"
+  assert_contains "and changes the link" "https://claude.ai/artifacts/def" "$(iw_in "$ws" plan show p1 2>&1)"
+  out="$(iw_in "$ws" plan artifact rm "Pay, mobile" --plan p1 2>&1)"
+  assert_contains "removed by its title" "Removed artifact Pay, mobile from plan p1" "$out"
+}
+
 test_task_session_still_gets_the_task_brief() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
 
   local out
   out="$(hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart"}')"
-  assert_contains "a task still gets the task brief" "this task belongs to project" "$out"
+  assert_contains "a task still gets the task brief" "you are working on task 'feat-one'" "$out"
   case "$out" in
     *"master session for project"*) bad "gave a task the master brief" ;;
     *) ok ;;
@@ -2556,7 +3338,7 @@ test_master_registers_with_its_role() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
 
-  local WANT_SESSION_ID="sess-master" WANT_CLAUDE_PID="$$"
+  local WANT_SESSION_ID="sess-master" WANT_CLAUDE_PID="$$" WANT_MASTER_OF=myproj
   hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}' >/dev/null
 
   local out
@@ -2578,7 +3360,7 @@ test_master_deregisters_on_session_end() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
 
-  local WANT_SESSION_ID="sess-master" WANT_CLAUDE_PID="$$"
+  local WANT_SESSION_ID="sess-master" WANT_CLAUDE_PID="$$" WANT_MASTER_OF=myproj
   hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}' >/dev/null
   hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionEnd"}' >/dev/null
 
@@ -2586,6 +3368,243 @@ test_master_deregisters_on_session_end() {
     "$(iw project agents myproj 2>&1)"
   assert_contains "and project show says so" "Master: not running" \
     "$(iw project show myproj 2>&1)"
+}
+
+# Master by launch, not by folder: only a session started with the marker is
+# the master, and a project has one.
+test_hook_registers_a_master_only_with_the_marker() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out
+
+  out="$(WANT_SESSION_ID=plain-1 hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}')"
+  assert_contains "a session without the marker is told it is not the master" "is not the project's master" "$out"
+  assert_no_grep_str "and gets no master brief" "you are the master session" "$out"
+  assert_contains "it still gets the project's context" "Project: myproj" "$out"
+  out="$(iw project agents myproj 2>&1)"
+  assert_contains "it is listed as a plain session" "(project session, not the master)" "$out"
+  assert_contains "project show says no master runs" "Master: not running" "$(iw project show myproj 2>&1)"
+
+  out="$(WANT_SESSION_ID=other-1 WANT_MASTER_OF=otherproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}')"
+  assert_contains "another project's marker does not make a master here" "is not the project's master" "$out"
+
+  out="$(WANT_SESSION_ID=master-1 WANT_PANE=%11 WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}')"
+  assert_contains "the marker makes the master" "you are the master session for project 'myproj'" "$out"
+  assert_contains "context names it by session" "session master-1" "$(iw project show myproj 2>&1)"
+  assert_contains "and a task is told it by session too" "session master-1" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+}
+
+test_look_gives_a_repo_to_read_at_its_newest_main() {
+  mk_repo backend
+  mk_repo frontend
+  iw feat/one -r backend >/dev/null 2>&1
+  local out path
+
+  out="$(iw_in "$SB_TASKS/feat-one" look 2>&1)"
+  assert_contains "it lists the repositories" "frontend" "$out"
+  out="$(iw look --set frontend --about "The web app." --uses "backend: orders" 2>&1)"
+  assert_contains "the map is corrected" "uses backend (orders)" "$out"
+  assert_contains "a task is told who uses its repository" "used by frontend (orders)" "$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+
+  git clone -q "$SB_ORIGINS/frontend.git" "$SB/elsewhere"
+  echo new > "$SB/elsewhere/new.txt"
+  git -C "$SB/elsewhere" add -A
+  git -C "$SB/elsewhere" commit -qm "pushed by someone else"
+  git -C "$SB/elsewhere" push -q
+  out="$(iw_in "$SB_TASKS/feat-one" look frontend 2>&1)"
+  path="$(printf '%s\n' "$out" | head -n 1)"
+  assert_file "the copy has what was pushed since the clone was made" "$path/new.txt"
+  assert_contains "it says what it is" "The web app." "$out"
+  assert_fails "a repository that is not there" iw look nosuchrepo
+  assert_fails "one that is not there among others" iw look nosuchrepo frontend
+  assert_contains "the others are still given" "$path" "$(iw look nosuchrepo frontend 2>/dev/null || true)"
+
+  out="$(iw_in "$SB_TASKS/feat-one" add-repo -r frontend 2>&1)"
+  assert_dir "a task adds one it has to change" "$SB_TASKS/feat-one/frontend"
+}
+
+# Claude Code fires SessionStart again after a compaction, and a master made in
+# the panel, or running from before the marker, has none in its environment.
+test_a_master_without_the_marker_stays_the_master_when_it_compacts() {
+  iw project new myproj >/dev/null 2>&1
+  local out
+
+  WANT_SESSION_ID=master-1 WANT_PANE=%11 WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}' >/dev/null
+  out="$(WANT_SESSION_ID=master-1 WANT_PANE=%11 hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart","source":"compact"}')"
+  assert_contains "it is given the master's brief again" "you are the master session for project 'myproj'" "$out"
+  assert_no_grep_str "and not told it is not the master" "is not the project's master" "$out"
+  assert_contains "and is listed as the master" "(master)" "$(iw project agents myproj 2>&1)"
+}
+
+test_a_second_master_is_refused() {
+  iw project new myproj >/dev/null 2>&1
+  local out
+
+  WANT_SESSION_ID=master-1 WANT_PANE=%11 WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}' >/dev/null
+  out="$(WANT_SESSION_ID=master-2 WANT_PANE=%12 WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}')"
+  assert_contains "the second is told the project has a master" "already has a master: session master-1" "$out"
+  assert_contains "and how to replace it" "iwork master --take-over myproj" "$out"
+  assert_no_grep_str "it gets no master brief" "you are the master session" "$out"
+  out="$(iw project agents myproj 2>&1)"
+  assert_contains "the first stays the master" "(master)" "$out"
+  assert_contains "the second is a plain session" "(project session, not the master)" "$out"
+
+  out="$(WANT_SESSION_ID=master-3 WANT_PANE=%11 WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}')"
+  assert_contains "the master's own pane (a /clear) carries on as the master" "you are the master session for project 'myproj'" "$out"
+}
+
+test_master_focuses_the_live_one_instead_of_starting_another() {
+  iw project new myproj >/dev/null 2>&1
+  : > "$SB/claude-argv"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> %q\n' "$SB/claude-argv" > "$SB/bin/claude"
+  WANT_SESSION_ID=master-1 WANT_MASTER_OF=myproj hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}' >/dev/null
+
+  local out
+  out="$(iw master myproj 2>&1)"
+  assert_contains "it says the master is running, and where" "the master of project 'myproj' is already running: session master-1" "$out"
+  assert_contains "and how to replace it" "iwork master --take-over myproj" "$out"
+  assert_eq "no second master was started" "" "$(cat "$SB/claude-argv")"
+
+  out="$(iw master --take-over myproj 2>&1)"
+  assert_contains "take-over retires the old one" "Retired the master of project 'myproj' (session master-1)" "$out"
+  assert_contains "and starts a new one" "" "$(cat "$SB/claude-argv")"
+  [[ -s "$SB/claude-argv" ]] && ok || bad "take-over started no master"
+  out="$(iw project agents myproj 2>&1)"
+  assert_contains "the old one keeps running, as a plain session" "(project session, not the master)" "$out"
+  assert_no_grep_str "and nobody is the master until the new one registers" "(master)" "$out"
+}
+
+test_run_agents_iwork_starts_the_agent_without_tmux() {
+  mk_repo backend
+  # Claude Code in print mode: it takes the first message on stdin.
+  cat > "$SB/bin/claude" <<STUB
+#!/bin/sh
+printf '%s\n' "\$@" > "$SB/held-argv"
+read -r init
+read -r first
+printf '%s\n' "\$first" > "$SB/held-first"
+STUB
+  chmod +x "$SB/bin/claude"
+
+  local out
+  out="$(WANT_RUN_AGENTS=iwork iw feat/one -r backend -m "Fix the login bug" 2>&1)"
+  local i=0
+  while [[ ! -s "$SB/held-first" ]] && (( i < 100 )); do sleep 0.05; i=$((i + 1)); done
+
+  assert_contains "it says iwork runs it" "run by iwork" "$out"
+  assert_grep "Claude asks iwork for permissions" "^stdio$" "$SB/held-argv"
+  assert_grep "on a session iwork chose" "^--session-id$" "$SB/held-argv"
+  assert_grep "and the brief is its first message" "Fix the login bug" "$SB/held-first"
+  assert_fails "the setting is tmux or iwork" iw config set run-agents screen
+
+  # Its agent goes with the task.
+  local holders
+  out="$(iw archive feat-one 2>&1)" || true
+  holders="$(pgrep -f -- "hold --session [0-9a-f-]* --dir $SB_TASKS" || true)"
+  assert_eq "archive stops the agent iwork ran" "" "$holders"
+}
+
+test_starting_an_agent_without_its_hooks_says_so() {
+  mk_repo backend
+  local out
+  out="$(iw --agent codex feat/one -r backend 2>&1)"
+  assert_contains "codex without iwork's hooks is named" "iwork hooks for codex are not installed" "$out"
+  assert_contains "with how to fix it" "iwork install-hooks --agent codex" "$out"
+
+  mkdir -p "$SB_HOME/.codex"
+  printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/x/iwork --hook --agent codex"}]}]}}\n' > "$SB_HOME/.codex/hooks.json"
+  out="$(iw codex feat-one 2>&1)"
+  assert_no_grep_str "and not once they are there" "hooks for codex are not installed" "$out"
+
+  cat > "$SB/bin/codex" <<'STUB'
+#!/bin/sh
+[ "$1" = app-server ] || exit 0
+echo '{"id":1,"result":{}}'
+echo '{"id":2,"result":{"data":[{"hooks":[{"eventName":"sessionStart","command":"/x/iwork --hook --agent codex","trustStatus":"untrusted"},{"eventName":"stop","command":"/x/iwork --hook --agent codex","trustStatus":"trusted"},{"eventName":"stop","command":"workmux","trustStatus":"untrusted"}]}]}}'
+STUB
+  out="$(iw --agent codex feat/two -r backend 2>&1)"
+  assert_contains "untrusted iwork hooks are named" "Codex has not trusted iwork's hooks yet (sessionStart)" "$out"
+  assert_contains "with how to trust them" "run /hooks" "$out"
+  printf '#!/bin/sh\nexit 0\n' > "$SB/bin/codex"
+}
+
+test_run_agents_comes_from_the_panel_setting() {
+  mk_repo backend
+  cat > "$SB/bin/claude" <<STUB
+#!/bin/sh
+printf '%s\n' "\$@" > "$SB/held-argv"
+read -r init
+read -r first
+STUB
+  chmod +x "$SB/bin/claude"
+  sbcurl -s -X POST -H 'X-Iwork-Fetch: 1' --data 'run_agents=iwork' "$SB_SERVER_URL/settings" >/dev/null
+
+  local out
+  out="$(WANT_RUN_AGENTS= iw feat/one -r backend -m "brief" 2>&1)"
+  pkill -f -- "hold --session [0-9a-f-]* --dir $SB_TASKS" 2>/dev/null || true
+  assert_contains "the shared setting starts it without tmux" "run by iwork" "$out"
+  out="$(WANT_RUN_AGENTS=tmux iw feat/two -r backend -m "brief" 2>&1)"
+  assert_no_grep_str "this machine's config wins" "run by iwork" "$out"
+}
+
+test_master_starts_as_the_master_type() {
+  iw project new myproj >/dev/null 2>&1
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" > %q\nprintf "%%s\\n" "$IWORK_MASTER_OF" > %q\n' "$SB/claude-argv" "$SB/master-of" > "$SB/bin/claude"
+  sbcurl -s -X PUT -H 'Content-Type: application/json' "$SB_SERVER_URL/api/agent-types/project-master" \
+    --data '{"name":"Project master","agent":"claude","model":"claude-opus-5-5","effort":"high","access":"can-edit"}' >/dev/null
+
+  iw master myproj >/dev/null 2>&1
+  assert_eq "the master starts on the type's model and effort" "--model claude-opus-5-5 --effort high" "$(cat "$SB/claude-argv")"
+  assert_eq "with the marker the hooks register it by" "myproj" "$(cat "$SB/master-of")"
+  iw --model claude-sonnet-5-5 master myproj >/dev/null 2>&1
+  assert_eq "--model still wins for one run" "--model claude-sonnet-5-5 --effort high" "$(cat "$SB/claude-argv")"
+}
+
+test_template_picks_the_executor_and_is_recorded() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  recording_claude
+  sbcurl -s -X PUT -H 'Content-Type: application/json' "$SB_SERVER_URL/api/agent-types/careful-executor" \
+    --data '{"name":"Careful executor","instructions":"Write the test first.","agent":"claude","model":"claude-opus-5-5","effort":"high","access":"can-edit"}' >/dev/null
+  sbcurl -s -X PUT -H 'Content-Type: application/json' "$SB_SERVER_URL/api/task-templates/careful" \
+    --data '{"name":"Careful","executor":"careful-executor","members":[{"agent_type":"sparring-partner","role":"consult"}]}' >/dev/null
+
+  assert_fails "an unknown template is refused" iw feat/nope -r backend --template nosuch
+  assert_no_file "before any worktree is made" "$SB_TASKS/feat-nope"
+  assert_fails "and so is one that is not a slug" iw feat/nope -r backend --template 'Bad Name'
+
+  WANT_TMUX=1 iw --detach feat/one -r backend --template careful >/dev/null 2>&1
+  wait_for_claude_argv 'opus' || true
+  assert_eq "the executor starts on the template's model and effort" "--model claude-opus-5-5 --effort high" "$(tail -n 1 "$SB/claude-argv" 2>/dev/null)"
+  local out
+  out="$(iw_in "$SB_TASKS/feat-one" context 2>&1)"
+  assert_contains "context names the template and the role" "template Careful; you are its Careful executor" "$out"
+  assert_contains "and gives the role's instructions" "Write the test first." "$out"
+  assert_grep "CLAUDE.md has the role" "## Your role: Careful executor" "$SB_TASKS/feat-one/CLAUDE.md"
+
+  WANT_TMUX=1 iw --detach feat/two -r backend --template careful --model claude-sonnet-5-5 >/dev/null 2>&1
+  wait_for_claude_argv 'sonnet' || true
+  assert_eq "--model wins over the template" "--model claude-sonnet-5-5 --effort high" "$(tail -n 1 "$SB/claude-argv" 2>/dev/null)"
+
+  iw feat/three -r backend >/dev/null 2>&1
+  assert_contains "no template is the default, today's agent" "template Default; you are its Task executor" "$(iw_in "$SB_TASKS/feat-three" context 2>&1)"
+
+  iw project new myproj >/dev/null 2>&1
+  sbcurl -s -X POST -H 'HX-Request: true' --data 'template=careful' "$SB_SERVER_URL/p/myproj/template" >/dev/null
+  iw feat/four -r backend -p myproj >/dev/null 2>&1
+  assert_contains "a project's own template is its tasks' default" "template Careful" "$(iw_in "$SB_TASKS/feat-four" context 2>&1)"
+}
+
+test_propose_takes_a_template() {
+  mk_repo backend
+  local thread out
+  thread="$(assistant_thread "fix the ledger")"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/ledger -r backend -m "fix it" --template accounting-work 2>&1)"
+  assert_contains "it is proposed" "Proposed task fix/ledger" "$out"
+  assert_contains "the tray shows the template" "Accounting work" "$(sbcurl -s "$SB_SERVER_URL/assistant/$thread")"
+  out="$(IWORK_ASSISTANT_THREAD="$thread" iw propose task --branch fix/other -r backend -m "fix it" --template nosuch 2>&1)"
+  assert_contains "an unknown template is refused" "no template 'nosuch'" "$out"
+  assert_contains "usage lists it" "--template <slug>" "$(iw propose -h 2>&1)"
 }
 
 test_master_resolves_the_project_from_where_it_stands() {
@@ -2856,9 +3875,9 @@ test_task_created_from_the_project_directory_joins_it() {
   iw feat/one -r backend -p myproj >/dev/null 2>&1
 
   iw_in "$SB_PROJECTS/myproj" feat/two -r backend >/dev/null 2>&1
-  assert_link "the new task was attached without -p" "$SB_TASKS/feat-two/.project"
+  assert_file "the new task was attached without -p" "$SB_TASKS/feat-two/.iwork/task"
   assert_eq "to the project it was created from" "myproj" \
-    "$(basename "$(readlink "$SB_TASKS/feat-two/.project")")"
+    "$(sed -n 's/^IWORK_PROJECT=//p' "$SB_TASKS/feat-two/.iwork/task")"
 }
 
 test_rm_refuses_from_the_project_directory() {
@@ -2894,25 +3913,25 @@ test_from_is_recorded_in_the_project_history() {
   # Once the task folders are gone this is the only record that the stack
   # existed, which is the point at which the stack matters.
   assert_grep "the base a task was stacked on is recorded" "from=feat-one" \
-    "$SB_PROJECTS/myproj/history.tsv"
+    "$(pf myproj history.tsv)"
   assert_eq "and only the stacked task records one" "1" \
-    "$(grep -c 'from=' "$SB_PROJECTS/myproj/history.tsv" | tr -d ' ')"
+    "$(grep -c 'from=' "$(pf myproj history.tsv)" | tr -d ' ')"
 }
 
 test_agents_row_with_a_pane_but_no_pid_still_lists() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
 
-  # Tab is IFS whitespace, so 'read' collapsed the empty pid into the pane and
-  # this row was dropped by 'kill -0 %3'. A harness that exports a pane but no
-  # pid was invisible in the listing that exists to find it.
-  printf '2026-01-01T00:00:00+0000\tregistered\tfeat-one\tsess-pane\t\t%%3\t\ttask\n' \
-    >> "$SB_PROJECTS/myproj/agents.tsv"
+  # Tab is IFS whitespace, so 'read' once collapsed the empty pid into the pane.
+  # A harness that exports a pane but no pid was invisible in the listing that
+  # exists to find it.
+  local WANT_SESSION_ID="sess-pane" WANT_CLAUDE_PID="" WANT_PANE="%3"
+  hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart"}' >/dev/null
 
   local out
   out="$(iw project agents myproj 2>&1)"
   assert_contains "a row with a pane but no pid is still listed" "sess-pane" "$out"
-  assert_contains "and its pane is the field that survives" "%3" "$out"
+  assert_contains "and its pane is the field that survives" "pane %3" "$out"
 }
 
 test_agents_json_is_parseable_and_joinable() {
@@ -2925,7 +3944,7 @@ test_agents_json_is_parseable_and_joinable() {
   local out
   out="$(iw project agents --json myproj 2>&1)"
   assert_ok "the json parses" python3 -c 'import json,sys; json.load(sys.stdin)' <<<"$out"
-  assert_contains "carries a version for consumers to check" '"api_version": 1' "$out"
+  assert_contains "carries a version for consumers to check" '"api_version": 2' "$out"
   assert_contains "names the project" '"project": "myproj"' "$out"
   assert_contains "carries the session id to join on" '"session": "sess-task"' "$out"
   assert_contains "and the pane to fall back to" '"pane": "%7"' "$out"
@@ -2933,8 +3952,8 @@ test_agents_json_is_parseable_and_joinable() {
 
   # An empty column is null rather than "", so a consumer testing for a pane
   # does not have to know that "" means there is none.
-  printf '2026-01-01T00:00:00+0000\tregistered\t\tsess-bare\t\t\t\tmaster\n' \
-    >> "$SB_PROJECTS/myproj/agents.tsv"
+  WANT_SESSION_ID="sess-bare" WANT_PANE=""
+  hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}' >/dev/null
   out="$(iw project agents --json myproj 2>&1)"
   assert_ok "still parses with empty columns" python3 -c 'import json,sys; json.load(sys.stdin)' <<<"$out"
   assert_contains "a master has no task" '"task": null' "$out"
@@ -2954,9 +3973,8 @@ test_agents_json_is_empty_but_valid_with_no_agents() {
 test_agents_tsv_keeps_empty_columns_as_columns() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-
-  printf '2026-01-01T00:00:00+0000\tregistered\tfeat-one\tsess-pane\t\t%%3\t\ttask\n' \
-    >> "$SB_PROJECTS/myproj/agents.tsv"
+  local WANT_SESSION_ID="sess-pane" WANT_CLAUDE_PID="" WANT_PANE="%3"
+  hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart"}' >/dev/null
 
   local out
   out="$(iw project agents --tsv myproj 2>&1)"
@@ -3026,6 +4044,25 @@ test_resurrect_opens_a_window_for_a_task_that_has_none() {
     "$(WANT_TMUX=1 iw resurrect 2>&1)"
   assert_contains "in the session the task belongs to" "feat-one" \
     "$(tmux_t list-windows -t '=tasks' -F '#{window_name}' 2>/dev/null | tr '\n' ' ')"
+}
+
+test_resurrect_restarts_only_what_the_server_says_is_live() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  iw feat/one -r backend >/dev/null 2>&1
+  iw feat/two -r backend >/dev/null 2>&1
+  printf 'half done\n' > "$SB_TASKS/feat-two/backend/scratch.txt"
+  iw archive feat-two >/dev/null 2>&1
+  assert_dir "the archived task kept its folder" "$SB_TASKS/feat-two"
+
+  local out
+  out="$(WANT_TMUX=1 iw resurrect 2>&1)"
+  assert_contains "a live task is brought back" "feat-one: opened a window" "$out"
+  assert_contains "an archived one whose folder stayed is not" "feat-two: not a live task in iwork; left alone" "$out"
+  assert_no_grep_str "and gets no window" "feat-two" "$(tmux_t list-windows -a -F '#{window_name}' 2>/dev/null | tr '\n' ' ')"
+
+  assert_contains "without the server it restarts nothing" "resurrect needs the iwork server" \
+    "$(WANT_SERVER_URL=http://127.0.0.1:9 WANT_TMUX=1 iw resurrect 2>&1)"
 }
 
 test_resurrect_closes_a_window_whose_task_is_gone() {
@@ -3159,6 +4196,20 @@ test_resurrect_big_refuses_a_task_that_is_not_there() {
     "$(WANT_TMUX=1 iw resurrect --big feat-nope 2>&1)"
 }
 
+test_project_delete_closes_only_its_master_when_other_windows_are_there() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  iw project new myproj >/dev/null 2>&1
+  WANT_TMUX=1 iw master myproj >/dev/null 2>&1
+  # A task detached from the project whose window was not moved out, say.
+  tmux_t new-window -d -t '=projects-myproj' -n feat-left >/dev/null 2>&1
+
+  WANT_TMUX=1 iw project delete -f myproj >/dev/null 2>&1
+  local windows
+  windows="$(tmux_t list-windows -t '=projects-myproj' -F '#{window_name}' 2>/dev/null | tr '\n' ' ')"
+  assert_contains "the other window survives" "feat-left" "$windows"
+  assert_no_grep_str "the master is closed" "myproj" "$windows"
+}
+
 test_resurrect_keeps_a_master_window() {
   command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
   mk_repo backend
@@ -3229,17 +4280,11 @@ test_resurrect_brings_masters_back_after_the_server_died() {
   iw project new gamma >/dev/null 2>&1
   WANT_TMUX=1 iw --detach master alpha >/dev/null 2>&1
   local p=""
-  for p in alpha gamma delta epsilon; do
-    printf '2026-11-05T19:00:00+0000\tregistered\t\tsess-%s\t1\t%%1\t/x.jsonl\tmaster\n' "$p" \
-      >> "$SB_PROJECTS/$p/agents.tsv"
-  done
   for p in alpha gamma delta; do
-    printf '2026-11-05T19:48:44+0000\tended\t\tsess-%s\t1\t%%1\t/x.jsonl\tmaster\n' "$p" \
-      >> "$SB_PROJECTS/$p/agents.tsv"
+    fake_master "$p" "sess-$p" ""
   done
-  printf '2026-11-05T20:00:00+0000\tregistered\t\tsess-d2\t1\t%%1\t/x.jsonl\tmaster\t\n' >> "$SB_PROJECTS/delta/agents.tsv"
-  printf '2026-11-05T20:10:00+0000\tended\t\tsess-d2\t1\t%%1\t/x.jsonl\tmaster\tprompt_input_exit\n' >> "$SB_PROJECTS/delta/agents.tsv"
-  printf '2026-11-05T20:10:00+0000\tended\t\tsess-epsilon\t1\t%%1\t/x.jsonl\tmaster\tother\n' >> "$SB_PROJECTS/epsilon/agents.tsv"
+  fake_master delta sess-d2 prompt_input_exit
+  fake_master epsilon sess-epsilon other
 
   # The server dies and takes every window with it. tmux_t clears $TMUX, so
   # this is the sandbox's server and nobody else's.
@@ -3284,15 +4329,15 @@ test_resurrect_brings_masters_back_after_the_server_died() {
 test_session_end_records_why_it_ended() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
-  local WANT_SESSION_ID="sess-r1" WANT_CLAUDE_PID="$$" WANT_PANE="%7"
+  local WANT_SESSION_ID="sess-r1" WANT_CLAUDE_PID="$$" WANT_PANE="%7" WANT_MASTER_OF=myproj
   hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionStart"}' >/dev/null
   hook_fire "$SB_PROJECTS/myproj" '{"hook_event_name":"SessionEnd","reason":"prompt_input_exit"}' >/dev/null
   WANT_SESSION_ID="sess-r2"
   hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart"}' >/dev/null
   hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionEnd","reason":"other"}' >/dev/null
-  unset WANT_SESSION_ID WANT_CLAUDE_PID WANT_PANE
+  unset WANT_SESSION_ID WANT_CLAUDE_PID WANT_PANE WANT_MASTER_OF
 
-  local f="$SB_PROJECTS/myproj/agents.tsv"
+  local f="$(pf myproj agents.tsv)"
   assert_eq "a master's /exit is recorded" "master prompt_input_exit" \
     "$(awk -F'\t' '$4 == "sess-r1" && $2 == "ended" { print $8, $9 }' "$f")"
   assert_eq "a task's hangup is recorded" "task other" \
@@ -3309,7 +4354,7 @@ test_resurrect_dry_run_names_the_master_it_would_reopen() {
   mk_repo frontend
   WANT_TMUX=1 iw --detach feat/one -r backend -p alpha >/dev/null 2>&1
   WANT_TMUX=1 iw --detach feat/two -r frontend -p alpha >/dev/null 2>&1
-  printf '2026-11-05T19:00:00+0000\tregistered\t\tsess-a\t1\t%%1\t/x.jsonl\tmaster\n' >> "$SB_PROJECTS/alpha/agents.tsv"
+  fake_master alpha sess-a ""
   tmux_t kill-server >/dev/null 2>&1
   tmux_t start-server </dev/null >/dev/null 2>&1
 
@@ -3394,7 +4439,7 @@ test_resurrect_keeps_remote_control_on_a_master() {
   local out
   out="$(WANT_TMUX=1 WANT_MASTER_RC=on iw resurrect -n 2>&1)"
   assert_contains "the master comes back with Remote Control" \
-    "master of 'myproj': would run 'claude --continue --remote-control myproj\ \(master\)'" "$out"
+    "master of 'myproj': would run 'env IWORK_MASTER_OF=myproj claude --continue --remote-control myproj\ \(master\)'" "$out"
   assert_contains "and the task comes back without" "feat-one: would run 'claude --continue'" "$out"
 }
 
@@ -3410,7 +4455,7 @@ test_update_keeps_remote_control_on_a_master() {
   local out
   out="$(WANT_TMUX=1 WANT_MASTER_RC=on WANT_UPDATE_CLAUDE="$(bump_version_command)" iw update-agents -n 2>&1)"
   assert_contains "the master restarts with Remote Control" \
-    "master of 'myproj': would restart with 'claude --continue --remote-control myproj\ \(master\)'" "$out"
+    "master of 'myproj': would restart with 'env IWORK_MASTER_OF=myproj claude --continue --remote-control myproj\ \(master\)'" "$out"
   assert_contains "and the task without" "feat-one: would restart with 'claude --continue'" "$out"
 }
 
@@ -3428,29 +4473,6 @@ test_master_remote_control_off_means_off() {
   esac
 }
 
-# 'iwork master' refuses such a name, but resurrect and update-agents walk every
-# directory under the projects dir, hand-made ones included. The resume line is
-# typed into a shell, so the name has to arrive as one argument, quotes and all.
-test_resurrect_quotes_a_master_name_with_spaces_and_quotes() {
-  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
-  local project="it's \"my\" proj"
-  local session="projects-it's \"my\" proj"
-  recording_claude
-  mkdir -p "$SB_PROJECTS/$project"
-  # A plain sh in a clean environment: the operator's shell startup would put
-  # a real claude back ahead of the recording stub.
-  tmux_t new-session -d -s "$session" -n "$project" -c "$SB_PROJECTS/$project" \
-    env -i HOME="$SB_HOME" PATH="$SB/bin:/usr/bin:/bin" /bin/sh 2>/dev/null ||
-    { printf '    skip (tmux would not make the session)\n'; return 0; }
-
-  local out
-  out="$(WANT_TMUX=1 WANT_MASTER_RC=on iw resurrect --fresh 2>&1)"
-  wait_for_claude_argv 'remote-control' || true
-  assert_eq "the name arrives as one argument, quotes intact" \
-    "--remote-control it's \"my\" proj (master)" "$(cat "$SB/claude-argv" 2>/dev/null)"
-  assert_contains "and resurrect says what it ran" "master of '$project': restarted with" "$out"
-}
-
 test_master_refuses_a_project_name_with_spaces() {
   recording_claude
   mkdir -p "$SB_PROJECTS/my proj"
@@ -3466,21 +4488,6 @@ test_config_checks_master_remote_control() {
   assert_contains "a value that is neither on nor off is refused" "is on or off" "$out"
   iw config set master-remote-control on >/dev/null 2>&1
   assert_eq "on is accepted and read back" "on" "$(iw config get master-remote-control 2>&1)"
-}
-
-test_resurrect_leaves_remote_control_off_for_an_unsafe_name() {
-  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
-  local project="=ls"
-  mkdir -p "$SB_PROJECTS/$project"
-  tmux_t new-session -d -s "projects-$project" -n "$project" -c "$SB_PROJECTS/$project" \
-    env -i HOME="$SB_HOME" PATH="$SB/bin:/usr/bin:/bin" /bin/sh 2>/dev/null ||
-    { printf '    skip (tmux would not make the session)\n'; return 0; }
-
-  local out
-  out="$(WANT_TMUX=1 WANT_MASTER_RC=On iw resurrect -n 2>&1)"
-  assert_contains "the master still comes back, without the flag" \
-    "master of '$project': would run 'claude --continue'" "$out"
-  assert_contains "and says why" "not safe to type into a shell" "$out"
 }
 
 test_master_remote_control_value_is_not_case_sensitive() {
@@ -3502,8 +4509,7 @@ test_resurrect_reopened_master_keeps_remote_control() {
   WANT_TMUX=1 iw --detach feat/two -r frontend -p beta >/dev/null 2>&1
   local p=""
   for p in alpha beta; do
-    printf '2026-11-07T10:00:00+0000\tregistered\t\tsess-%s\t1\t%%1\t/x.jsonl\tmaster\t\n' "$p" >> "$SB_PROJECTS/$p/agents.tsv"
-    printf '2026-11-07T10:05:00+0000\tended\t\tsess-%s\t1\t%%1\t/x.jsonl\tmaster\tother\n' "$p" >> "$SB_PROJECTS/$p/agents.tsv"
+    fake_master "$p" "sess-$p" other
   done
   tmux_t kill-server >/dev/null 2>&1
   tmux_t start-server </dev/null >/dev/null 2>&1
@@ -3511,7 +4517,7 @@ test_resurrect_reopened_master_keeps_remote_control() {
 
   local out
   out="$(WANT_TMUX=1 WANT_MASTER_RC=on iw resurrect 2>&1)"
-  assert_contains "the report shows the flag" "master of 'alpha': opened its window running 'claude --continue --remote-control alpha\ \(master\)'" "$out"
+  assert_contains "the report shows the flag" "master of 'alpha': opened its window running 'env IWORK_MASTER_OF=alpha claude --continue --remote-control alpha\ \(master\)'" "$out"
   local i=""
   for i in $(seq 50); do
     [ "$(grep -c -- '--remote-control' "$SB/claude-argv" 2>/dev/null)" -ge 2 ] && break
@@ -3607,6 +4613,15 @@ test_config_set_writes_the_file_and_keeps_the_rest_of_it() {
   assert_eq "and reading it back agrees" "codex" "$(iw config get agent)"
 }
 
+test_config_stays_private_once_it_holds_a_token() {
+  iw config set IWORK_SERVER_TOKEN abc123 >/dev/null 2>&1
+  assert_eq "a token makes the config private" "-rw-------" "$(ls -l "$SB/config" | cut -c1-10)"
+  iw config set IWORK_EDITOR vim >/dev/null 2>&1
+  assert_eq "and the next set keeps it so" "-rw-------" "$(ls -l "$SB/config" | cut -c1-10)"
+  iw config unset IWORK_EDITOR >/dev/null 2>&1
+  assert_eq "and so does unset" "-rw-------" "$(ls -l "$SB/config" | cut -c1-10)"
+}
+
 test_config_set_replaces_a_commented_example_in_place() {
   printf '# IWORK_SHOW_LOG_LINES=12      # how many entries project show prints\n' >> "$SB/config"
 
@@ -3620,11 +4635,36 @@ test_config_set_replaces_a_commented_example_in_place() {
     "$(grep -c 'IWORK_SHOW_LOG_LINES' "$SB/config" | tr -d ' ')"
 }
 
+test_config_set_off_turns_a_switch_off() {
+  iw config set big off >/dev/null 2>&1
+  assert_grep "it is written as given" '^IWORK_BIG="off"' "$SB/config"
+  assert_eq "and iwork takes it as off" "" "$(iw config get big 2>/dev/null)"
+  assert_fails "a switch is on or off" iw config set big sometimes
+}
+
+test_config_refuses_a_group_name_the_file_cannot_hold() {
+  assert_fails "a space in a group name is refused" iw config set 'repo-group-a b' x
+  assert_ok "and every later command still works" iw config get agent
+}
+
+test_config_set_replaces_the_assignment_that_counts() {
+  printf '# IWORK_SHOW_LOG_LINES=12   # how many\nIWORK_SHOW_LOG_LINES="5"\nIWORK_SHOW_LOG_LINES="7"\n' >> "$SB/config"
+
+  iw config set show-log-lines 20 >/dev/null 2>&1
+
+  assert_eq "the set is what the file says" "20" "$(iw config get show-log-lines)"
+  assert_eq "one real assignment is left" "1" "$(grep -c '^IWORK_SHOW_LOG_LINES=' "$SB/config" | tr -d ' ')"
+  assert_grep "and the commented example stays" '^# IWORK_SHOW_LOG_LINES=12' "$SB/config"
+}
+
 test_config_set_checks_the_value() {
   assert_fails "an agent iwork does not know is refused" iw config set agent emacs
   assert_contains "and says what it knows" "knows claude and codex" \
     "$(iw config set agent emacs 2>&1)"
 
+  assert_fails "a PR sync interval must be a duration" iw config set pr-sync-interval often
+  assert_ok "such as 90s" iw config set pr-sync-interval 90s
+  assert_fails "PR sync is on or off" iw config set pr-sync sometimes
   assert_fails "a non-numeric line count is refused" iw config set show-log-lines lots
   assert_contains "and says what it wants" "positive integer" \
     "$(iw config set show-log-lines lots 2>&1)"
@@ -3655,14 +4695,23 @@ test_config_group_set_and_rm() {
   mk_repo frontend
 
   iw config group set claims backend frontend >/dev/null 2>&1
-  assert_grep "the group is written" 'IWORK_REPO_GROUP_CLAIMS="backend frontend"' "$SB/config"
 
   assert_contains "and listed back" "@claims" "$(iw config group 2>&1)"
   assert_contains "with its repos" "backend frontend" "$(iw config group 2>&1)"
 
   iw config group rm claims >/dev/null 2>&1
-  assert_no_grep "and removed" 'IWORK_REPO_GROUP_CLAIMS' "$SB/config"
+  case "$(iw config group 2>&1)" in
+    *"@claims"*) bad "and removed" ;;
+    *) ok ;;
+  esac
   assert_fails "removing it twice says so" iw config group rm claims
+}
+
+test_config_group_rm_tells_a_down_server_from_a_missing_group() {
+  local out
+  out="$(WANT_SERVER_URL=http://127.0.0.1:9 iw config group rm claims 2>&1)"
+  assert_contains "a server that is down says so" "cannot reach the iwork server" "$out"
+  assert_no_grep_str "rather than that the group does not exist" "no repo group" "$out"
 }
 
 test_config_group_set_warns_about_a_repo_that_is_not_there() {
@@ -3673,7 +4722,7 @@ test_config_group_set_warns_about_a_repo_that_is_not_there() {
   local out
   out="$(iw config group set claims backend nope 2>&1)"
   assert_contains "the unknown repo is named" "'nope' is not a repo" "$out"
-  assert_grep "and the group is still written" 'IWORK_REPO_GROUP_CLAIMS' "$SB/config"
+  assert_contains "and the group is still written" "@claims" "$(iw config group 2>&1)"
 }
 
 test_config_path_prints_the_file() {
@@ -3723,7 +4772,7 @@ test_an_unknown_group_says_how_to_define_it() {
   local out
   out="$(WANT_GROUP_STACK="backend" iw feat/one -r @nope 2>&1)"
   assert_contains "it names the group" "no repo group 'nope'" "$out"
-  assert_contains "and the variable to set" 'IWORK_REPO_GROUP_NOPE=' "$out"
+  assert_contains "and how to define it" 'iwork config group set nope' "$out"
   # The one thing you want when you have mistyped a name is the list of real
   # ones.
   assert_contains "and the groups that do exist" "stack" "$out"
@@ -4326,20 +5375,6 @@ test_branch_flag_is_refused_when_creating_a_task() {
     "$(iw feat/one -b feat/other -r backend 2>&1)"
 }
 
-test_project_add_lists_the_branches_too() {
-  mk_repo backend
-  mk_repo frontend
-  iw feat/one -r backend frontend >/dev/null 2>&1
-  drift_a_worktree feat-one frontend feat/went-its-own-way
-
-  # A project records one branch per task, so this hits the same wall and used
-  # to give the same dead-end message.
-  local out
-  out="$(iw project add myproj feat-one 2>&1)"
-  assert_contains "the branches are listed" "feat/went-its-own-way" "$out"
-  assert_contains "with its own way out" "records one branch per task" "$out"
-}
-
 # --- skills from the worktrees -----------------------------------------------
 
 # Claude Code loads project skills from the directory the session is rooted in,
@@ -4528,6 +5563,75 @@ commit_in_task() {
   [[ -z "$push" ]] || git -C "$SB_TASKS/$task/$repo" push -q -u origin HEAD >/dev/null 2>&1
 }
 
+test_archive_removes_what_git_gives_back_and_closes_the_task_as_archived() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  commit_in_task feat-one backend push
+
+  local out
+  out="$(iw archive feat-one 2>&1)"
+  assert_no_file "the folder is gone" "$SB_TASKS/feat-one"
+  assert_ok "the branch stays" git -C "$SB_REPOS/backend" rev-parse --verify feat/one
+  local js
+  js="$(sbcurl -s -H 'Accept: application/json' "$SB_SERVER_URL/api/tasks/feat-one")"
+  assert_contains "the task is archived in iwork" '"close_reason": "archived"' "$js"
+}
+
+test_archive_keeps_uncommitted_work_on_disk_and_out_of_every_list() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  commit_in_task feat-one backend push
+  printf 'half done\n' > "$SB_TASKS/feat-one/backend/scratch.txt"
+
+  local out
+  out="$(iw archive feat-one 2>&1)"
+  assert_contains "it says what it keeps" "uncommitted changes in backend" "$out"
+  assert_dir "the folder stays" "$SB_TASKS/feat-one"
+  assert_contains "archived in iwork, saying what was kept" '"close_note": "kept on disk: uncommitted changes in backend' "$(sbcurl -s -H 'Accept: application/json' "$SB_SERVER_URL/api/tasks/feat-one")"
+
+  out="$(iw restore feat-one 2>&1)"
+  assert_contains "restore brings it back" "Restored 'feat-one'" "$out"
+  assert_contains "and it is active again" "active" "$(sbcurl -s "$SB_SERVER_URL/api/tasks/feat-one")"
+}
+
+test_archive_takes_a_project_with_its_tasks_and_restore_brings_it_back() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  commit_in_task feat-one backend push
+
+  local out
+  out="$(iw archive -p myproj 2>&1)"
+  assert_contains "it archives the project" "Archived project 'myproj'" "$out"
+  assert_no_file "its tasks go" "$SB_TASKS/feat-one"
+  assert_no_grep_str "it leaves the project list" "myproj" "$(iw project list 2>&1)"
+
+  out="$(iw restore -p myproj 2>&1)"
+  assert_contains "restore brings the project back" "Restored project 'myproj'" "$out"
+  assert_contains "into the list" "myproj" "$(iw project list 2>&1)"
+}
+
+test_archive_takes_a_task_whose_folder_is_gone() {
+  local out=""
+
+  mk_repo backend
+  iw feat/one -r backend >/dev/null 2>&1
+  rm -rf "$SB_TASKS/feat-one"
+  assert_contains "the dry run says so" "its folder is gone already" "$(iw archive -n feat-one 2>&1)"
+  assert_contains "and changes nothing" '"status": "active"' "$(sbcurl -s -H 'Accept: application/json' "$SB_SERVER_URL/api/tasks/feat-one")"
+  out="$(iw archive feat-one 2>&1)"
+  assert_contains "it is archived" "archived in iwork" "$out"
+  assert_contains "in the server too" '"close_reason": "archived"' "$(sbcurl -s -H 'Accept: application/json' "$SB_SERVER_URL/api/tasks/feat-one")"
+  assert_contains "a name iwork does not know is still refused" "no such task folder: feat-none" "$(iw archive feat-none 2>&1)"
+}
+
+test_archive_dry_run_changes_nothing() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  commit_in_task feat-one backend push
+  assert_contains "it says what it would do" "would stop its agents and remove it" "$(iw archive -n feat-one 2>&1)"
+  assert_dir "and does nothing" "$SB_TASKS/feat-one"
+}
+
 test_cull_removes_a_task_git_can_give_back() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1
@@ -4569,6 +5673,44 @@ test_cull_takes_commits_that_never_reached_a_remote() {
     git -C "$SB_REPOS/backend" rev-parse --verify feat/one
   assert_contains "which is where the work went" "work" \
     "$(git -C "$SB_REPOS/backend" show --name-only --format= feat/one 2>&1)"
+}
+
+test_cull_keeps_commits_on_no_branch() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  git -C "$SB_TASKS/feat-one/backend" checkout -q --detach
+  commit_in_task feat-one backend ""
+
+  local out
+  out="$(iw cull --all -p myproj 2>&1)"
+  assert_contains "the reason is named" "commits on no branch in backend" "$out"
+  assert_dir "and the task stays" "$SB_TASKS/feat-one"
+}
+
+test_rm_counts_commits_on_no_branch_as_unsaved() {
+  mk_repo backend
+  iw feat/one -r backend >/dev/null 2>&1
+  git -C "$SB_TASKS/feat-one/backend" checkout -q --detach
+  commit_in_task feat-one backend ""
+
+  assert_contains "rm names them" "commits on no branch" "$(ASSUME_YES= iw rm feat-one </dev/null 2>&1)"
+  assert_dir "and keeps the task without -f" "$SB_TASKS/feat-one"
+}
+
+test_cull_goes_on_past_a_task_it_cannot_remove() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  iw feat/two -r backend -p myproj >/dev/null 2>&1
+  commit_in_task feat-one backend push
+  commit_in_task feat-two backend push
+  # A locked worktree is one git will not remove even with --force.
+  git -C "$SB_REPOS/backend" worktree lock "$SB_TASKS/feat-one/backend"
+
+  local out
+  out="$(iw cull --all -p myproj 2>&1)" || true
+  assert_contains "the count is still printed" "Culled 1, kept 1" "$out"
+  assert_dir "the one it could not remove stays" "$SB_TASKS/feat-one"
+  assert_no_file "and the other is gone" "$SB_TASKS/feat-two"
 }
 
 test_cull_keeps_a_task_with_files_that_were_never_committed() {
@@ -4723,7 +5865,103 @@ test_per_agent_params_are_passed_on() {
     "$(pane_text_eventually '=tasks:feat-one' 'CODEX RAN')"
 }
 
+test_model_and_effort_flags_reach_the_agent() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  recording_claude
+
+  WANT_TMUX=1 iw --detach --model claude-opus-5-5 --effort high -m go feat/one -r backend >/dev/null 2>&1
+  wait_for_claude_argv 'effort high' || true
+  assert_eq "the run's own model and effort, then the prompt" "--model claude-opus-5-5 --effort high -- go" \
+    "$(cat "$SB/claude-argv" 2>/dev/null)"
+
+  # What the config says about them is replaced for this run, and the rest of
+  # it is kept; without the flags the config is all there is.
+  : > "$SB/claude-argv"
+  WANT_AGENT_ARGS_CLAUDE="--model sonnet --effort=low --verbose" WANT_TMUX=1 \
+    iw --detach --model claude-opus-5-5 --effort high -m go feat/two -r backend >/dev/null 2>&1
+  wait_for_claude_argv 'effort high' || true
+  assert_eq "the config's model and effort are dropped" "--verbose --model claude-opus-5-5 --effort high -- go" \
+    "$(cat "$SB/claude-argv" 2>/dev/null)"
+
+  : > "$SB/claude-argv"
+  WANT_AGENT_ARGS_CLAUDE="--model sonnet --effort=low --verbose" WANT_TMUX=1 \
+    iw --detach -m go feat/three -r backend >/dev/null 2>&1
+  wait_for_claude_argv 'verbose' || true
+  assert_eq "and are what runs without them" "--model sonnet --effort=low --verbose -- go" \
+    "$(cat "$SB/claude-argv" 2>/dev/null)"
+
+  : > "$SB/claude-argv"
+  WANT_AGENT_ARGS_CLAUDE="--verbose" WANT_TMUX=1 iw --detach --effort max -m go feat/four -r backend >/dev/null 2>&1
+  wait_for_claude_argv 'effort max' || true
+  assert_eq "one of the two alone" "--verbose --effort max -- go" "$(cat "$SB/claude-argv" 2>/dev/null)"
+}
+
+test_model_and_effort_reach_codex_in_its_own_shape() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/codex-argv"\n' "$SB" > "$SB/bin/codex"
+  chmod +x "$SB/bin/codex"
+
+  WANT_AGENT_ARGS_CODEX="-m old-model --full-auto" WANT_TMUX=1 \
+    iw --detach --agent codex --model gpt-5-codex --effort max feat/one -r backend >/dev/null 2>&1
+  local waited=0
+  while (( waited < 50 )) && [[ ! -s "$SB/codex-argv" ]]; do command sleep 0.1; waited=$((waited + 1)); done
+  assert_contains "codex takes the model as a flag and the effort as config, max as xhigh" \
+    "--full-auto --model gpt-5-codex -c model_reasoning_effort=xhigh -c sandbox_workspace_write.network_access=true" "$(cat "$SB/codex-argv" 2>/dev/null)"
+}
+
+wait_for_codex_argv() {
+  local waited=0
+  while (( waited < 50 )) && [[ ! -s "$SB/codex-argv" ]]; do command sleep 0.1; waited=$((waited + 1)); done
+}
+
+test_codex_starts_in_a_sandbox_a_task_can_work_in() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/codex-argv"\n' "$SB" > "$SB/bin/codex"
+  chmod +x "$SB/bin/codex"
+
+  WANT_TMUX=1 iw --detach --agent codex feat/one -r backend >/dev/null 2>&1
+  wait_for_codex_argv
+  local argv
+  argv="$(cat "$SB/codex-argv" 2>/dev/null)"
+  assert_contains "workspace-write, as a task needs it" "--sandbox workspace-write -c sandbox_workspace_write.network_access=true" "$argv"
+  assert_contains "the repositories are writable: a worktree commits into its main checkout" "sandbox_workspace_write.writable_roots=[\"$SB_REPOS\",\"$SB_TASKS\"" "$argv"
+  assert_contains "and the temporary folder, where every iwork command writes its request" '"/tmp"' "$argv"
+  assert_contains "it never stops to ask; the sandbox decides" 'approval_policy="never"' "$argv"
+
+  : > "$SB/codex-argv"
+  WANT_CODEX_SANDBOX=full WANT_TMUX=1 iw --detach --agent codex feat/two -r backend >/dev/null 2>&1
+  wait_for_codex_argv
+  argv="$(cat "$SB/codex-argv" 2>/dev/null)"
+  assert_contains "full runs it as claude runs" "--sandbox danger-full-access" "$argv"
+  assert_no_grep_str "with nothing else to open" "network_access" "$argv"
+
+  : > "$SB/codex-argv"
+  WANT_CODEX_SANDBOX=codex WANT_AGENT_ARGS_CODEX="--full-auto" WANT_TMUX=1 iw --detach --agent codex feat/three -r backend >/dev/null 2>&1
+  wait_for_codex_argv
+  assert_eq "codex leaves Codex's own config alone" "--full-auto" "$(cat "$SB/codex-argv" 2>/dev/null)"
+}
+
+test_inside_codex_sandbox_the_cli_says_why_it_cannot_reach_the_server() {
+  local out
+  out="$(WANT_SERVER_URL=http://127.0.0.1:9 WANT_IN_CODEX_SANDBOX=1 WANT_AUTOSTART=on iw todos -p anything 2>&1)"
+  assert_contains "it names the sandbox" "Codex's sandbox, which has no network" "$out"
+  assert_no_grep_str "and starts no server from inside it" "starting this machine's server" "$out"
+}
+
+test_a_model_or_effort_it_cannot_take_is_refused() {
+  mk_repo backend
+  assert_contains "an effort it does not know" "unknown effort 'extreme'" "$(iw --effort extreme feat/one -r backend 2>&1)"
+  assert_contains "a model that could be a flag" "not a model name" "$(iw --model --full-auto feat/one -r backend 2>&1)"
+  assert_contains "a model with nothing after it" "--model needs a model" "$(iw --model 2>&1)"
+  assert_no_file "and nothing was created" "$SB_TASKS/feat-one"
+}
+
 test_a_first_prompt_is_shaped_for_the_agent() {
+  # The prompt's shape is what is tested here, not the sandbox codex starts in.
+  local WANT_CODEX_SANDBOX=codex
   command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
   mk_repo backend
   printf '#!/bin/sh\necho "CODEX RAN: $*"\n' > "$SB/bin/codex"
@@ -4741,6 +5979,26 @@ test_a_first_prompt_is_shaped_for_the_agent() {
     *"CODEX RAN: --"*) bad "codex was handed claude's '--' shape" ;;
     *) ok ;;
   esac
+}
+
+test_a_long_first_prompt_reaches_the_agent_whole() {
+  # The prompt's shape is what is tested here, not the sandbox codex starts in.
+  local WANT_CODEX_SANDBOX=codex
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  printf '#!/bin/sh\nprintf "%%s" "$*" > "%s/codex-args"\n' "$SB" > "$SB/bin/codex"
+  chmod +x "$SB/bin/codex"
+
+  # A shell still starting holds typed input in a 1024-byte line and drops the
+  # rest, Enter included; a long command goes through a script instead.
+  local long i
+  long="$(printf 'the scraper died on its first request; %.0s' $(seq 1 40))ENDOFPROMPT"
+  WANT_AGENT=codex WANT_TMUX=1 \
+    iw -m "$long" --detach feat/long -r backend >/dev/null 2>&1
+
+  for i in $(seq 1 50); do [[ -s "$SB/codex-args" ]] && break; sleep 0.1; done
+  assert_eq "the whole prompt reached the agent" "$long" "$(cat "$SB/codex-args" 2>/dev/null)"
+  assert_eq "and the script removed itself" "" "$(ls "${TMPDIR:-/tmp}"/iwork-start.* 2>/dev/null)"
 }
 
 test_a_task_can_be_named_the_way_its_branch_was() {
@@ -5072,11 +6330,13 @@ test_repos_concurrent_syncs_do_not_duplicate() {
   mk_repo frontend
   mk_repo shared
   # Two session switches in a row fire the hook twice, in the background.
-  local i
+  # Waited on by pid: a bare wait would also wait for the sandbox's iworkd.
+  local i pids=()
   for i in 1 2 3 4; do
     WANT_TMUX=1 iw --sync-repos >/dev/null 2>&1 &
+    pids+=("$!")
   done
-  wait
+  wait "${pids[@]}"
   assert_eq "each new repo opened once" "backend frontend shared " "$(windows_of_session repos)"
 }
 
@@ -5219,12 +6479,1057 @@ test_big_without_tmux_still_succeeds() {
   assert_dir "and the worktree is there" "$SB_TASKS/feat-one/backend"
 }
 
+# Every sandbox runs a real iworkd, built once per suite from this checkout;
+# without Go the suite cannot run.
+IWORKD_BIN=""
+IWORKD_DIR=""
+IWORKD_BUILT=""
+SB_IWORKD_PID=""
+SB_SERVER_URL=""
+
+need_iworkd() {
+  if [[ -z "$IWORKD_BUILT" ]]; then
+    IWORKD_BUILT=1
+    command -v go >/dev/null 2>&1 || return 1
+    IWORKD_DIR="$(mktemp -d "$TMP_BASE/iwork-test-iworkd.XXXXXX")" || return 1
+    if ( cd "$TESTS_DIR/../server" && go build -o "$IWORKD_DIR/iworkd" . ) >"$IWORKD_DIR/build.log" 2>&1; then
+      IWORKD_BIN="$IWORKD_DIR/iworkd"
+    else
+      echo "    (iworkd did not build; see $IWORKD_DIR/build.log)"
+    fi
+  fi
+  [[ -n "$IWORKD_BIN" ]]
+}
+
+# On a port the OS picks, with its database in the sandbox; its output goes to
+# a file so it cannot hold the suite's stdout open.
+start_iworkd() {
+  local token="${1:-}"
+  local waited=0
+
+  shift || true
+  need_iworkd || return 1
+  rm -f "$SB/iworkd.addr"
+  HOME="$SB_HOME" IWORK_SERVER_TOKEN="$token" "$IWORKD_BIN" serve --db "$SB/iwork.db" --addr 127.0.0.1:0 --addr-file "$SB/iworkd.addr" \
+    --state-dir "$SB_HOME/.local/share/iwork" --repo-dir "$SB_REPOS" \
+    --projects-dir "$SB_PROJECTS" --tasks-dir "$SB_TASKS" --claude-dir "$SB_HOME/.claude/projects" \
+    --pr-sync off --gh "$SB/no-gh" --claude "$SB/bin/claude" "$@" \
+    </dev/null >"$SB/iworkd.log" 2>&1 &
+  SB_IWORKD_PID=$!
+  while [[ ! -s "$SB/iworkd.addr" ]] && (( waited < 50 )); do
+    command sleep 0.1
+    waited=$((waited + 1))
+  done
+  [[ -s "$SB/iworkd.addr" ]] || return 1
+  SB_SERVER_URL="http://$(head -1 "$SB/iworkd.addr")"
+}
+
+# The iwork under test, installed the way a checkout is: its own server/ beside
+# it, with the binary 'iwork server build' put there. Built once per suite and
+# copied (mtimes kept, so the binary stays newer than the sources) into each
+# test that needs one. HOME is the sandbox's, so go keeps the real caches.
+IW_GO_ENV=()
+CO=""
+CO_URL=""
+CO_PORT=""
+
+need_checkout() {
+  local tpl="$IWORKD_DIR/checkout"
+
+  [[ -f "$tpl/server/iworkd.build" ]] && return 0
+  need_iworkd || return 1
+  IW_GO_ENV=(GOCACHE="$(go env GOCACHE)" GOMODCACHE="$(go env GOMODCACHE)" GOPATH="$(go env GOPATH)")
+  mkdir -p "$tpl/server" || return 1
+  cp -p "$IWORK_SRC" "$tpl/iwork" || return 1
+  tar -C "$TESTS_DIR/../server" --exclude testdata --exclude '*_test.go' --exclude 'iworkd*' -cf - . | tar -C "$tpl/server" -xf - || return 1
+  WANT_IWORK="$tpl/iwork" iw server build >"$IWORKD_DIR/checkout-build.log" 2>&1 || { cat "$IWORKD_DIR/checkout-build.log"; return 1; }
+}
+
+# A checkout of its own, and a server of its own on a port of its own, started
+# by that checkout's iwork.
+mk_checkout() {
+  CO_PORT="$(free_port)"
+  [[ -n "$CO_PORT" ]] || { printf '    skip (no python3 to pick a port)\n'; return 1; }
+  if [[ -n "$(command -v iworkd 2>/dev/null)" ]]; then
+    printf '    skip (an iworkd on PATH takes precedence over the checkout'"'"'s)\n'
+    return 1
+  fi
+  need_checkout || { printf '    skip (could not build a checkout)\n'; return 1; }
+  CO="$SB/co"
+  CO_URL="http://127.0.0.1:$CO_PORT"
+  cp -Rp "$IWORKD_DIR/checkout" "$CO" || return 1
+  co_iw server start >/dev/null 2>&1 || { bad "the checkout's server did not start"; return 1; }
+}
+
+co_iw() {
+  WANT_IWORK="$CO/iwork" WANT_SERVER_BIN="" WANT_SERVER_URL="$CO_URL" WANT_AUTOSTART="${CO_AUTOSTART:-on}" iw "$@"
+}
+
+co_pid() { cat "$SB_HOME/.local/state/iwork/iworkd.pid" 2>/dev/null; }
+
+co_touch_source() {
+  command sleep 1
+  printf '\n// changed by a test\n' >> "$CO/server/main.go"
+}
+
+# One a test had iwork start (autostart, 'server start'), whether or not the
+# test got as far as stopping it.
+stop_autostarted_iworkd() {
+  local pidfile="$SB_HOME/.local/state/iwork/iworkd.pid"
+  local pid=""
+
+  pid="$(cat "$pidfile" 2>/dev/null || true)"
+  [[ -n "$pid" ]] || return 0
+  if [[ "$(ps -p "$pid" -o comm= 2>/dev/null)" == *iworkd* ]]; then
+    kill "$pid" 2>/dev/null
+  fi
+  rm -f "$pidfile"
+}
+
+stop_iworkd() {
+  if [[ -n "$SB_IWORKD_PID" ]]; then
+    kill "$SB_IWORKD_PID" 2>/dev/null
+    wait "$SB_IWORKD_PID" 2>/dev/null
+  fi
+  SB_IWORKD_PID=""
+  SB_SERVER_URL=""
+}
+
+
+
+marker_value() { sed -n "s/^$2=//p" "$1" 2>/dev/null; }
+
+test_a_task_is_a_row_with_an_id_its_folder_carries() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+
+  local marker="$SB_TASKS/feat-one/.iwork/task" id out
+  assert_file "the task folder carries a marker" "$marker"
+  id="$(marker_value "$marker" IWORK_TASK_ID)"
+  assert_ok "naming the task's id" test -n "$id"
+  assert_eq "and its project" "myproj" "$(marker_value "$marker" IWORK_PROJECT)"
+  assert_eq "whose id the server knows" "$(marker_value "$marker" IWORK_PROJECT_ID)" \
+    "$(sbcurl -s "$SB_SERVER_URL/api/projects/myproj" | cut -f1)"
+
+  out="$(sbcurl -s "$SB_SERVER_URL/api/tasks/feat-one")"
+  assert_eq "the server has the task by name" "$id" "$(printf '%s' "$out" | cut -f2)"
+  assert_eq "with this machine's folder for it" "$SB_TASKS/feat-one" "$(printf '%s' "$out" | cut -f8)"
+
+  assert_grep "CLAUDE.md is the server's context" "<!-- iwork:context -->" "$SB_TASKS/feat-one/CLAUDE.md"
+  assert_grep "naming the task's id" "$id" "$SB_TASKS/feat-one/CLAUDE.md"
+  assert_grep "and pointing at iwork context" "iwork context" "$SB_TASKS/feat-one/AGENTS.md"
+  assert_contains "task show works for any task" "Task: feat-one  (id $id)" "$(iw task show feat-one 2>&1)"
+  assert_fails "a second live task of that name is refused" iw feat/one -r backend
+}
+
+test_context_brief_report_docs_and_search() {
+  mk_repo backend
+  printf 'Find out why Hvítibjörn lapsed.\n' > "$SB/brief.md"
+  local out
+  out="$(iw feat/one -r backend -p myproj --brief "$SB/brief.md" 2>&1)"
+  assert_contains "the brief is stored" "Stored the brief" "$out"
+  assert_contains "and the agent is told to read it" "-m was not delivered" "$out"
+
+  iw_in "$SB_TASKS/feat-one" decided "trial starts at approval" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" todo --fix "backfill lapsed trials" >/dev/null 2>&1
+  out="$(iw_in "$SB_TASKS/feat-one/backend" context 2>&1)"
+  assert_contains "context starts with the brief" "Find out why Hvítibjörn lapsed." "$out"
+  assert_contains "and what this task decided" "decision: trial starts at approval" "$out"
+  assert_contains "and the project around it" "Project: myproj" "$out"
+  assert_eq "brief prints it" "Find out why Hvítibjörn lapsed." "$(iw_in "$SB_TASKS/feat-one" brief 2>&1)"
+
+  printf 'The clock ran from submit.\n' > "$SB/report.md"
+  iw_in "$SB_TASKS/feat-one" report -f "$SB/report.md" >/dev/null 2>&1
+  assert_eq "report reads back by task name" "The clock ran from submit." "$(iw report feat-one 2>&1)"
+  printf '# Plan\n' > "$SB/plan.md"
+  iw_in "$SB_TASKS/feat-one" doc put notes/plan.md -f "$SB/plan.md" >/dev/null 2>&1
+  out="$(iw_in "$SB_TASKS/feat-one" doc ls 2>&1)"
+  assert_contains "doc ls lists the project's note" "notes/plan.md" "$out"
+  assert_contains "and the task's own documents" "tasks/feat-one/report.md" "$out"
+  assert_eq "doc cat reads it" "# Plan" "$(iw_in "$SB_TASKS/feat-one" doc cat notes/plan.md 2>&1)"
+  assert_fails "LOG.md is a view, not a document" iw_in "$SB_TASKS/feat-one" doc put LOG.md -f "$SB/plan.md"
+  assert_fails "content must be named, not read from a stray stdin" iw_in "$SB_TASKS/feat-one" doc put notes/x.md
+
+  out="$(iw_in "$SB_TASKS/feat-one" doc ls --all 2>&1)"
+  assert_contains "doc ls --all lists a project's note with its project" "myproj  notes/plan.md" "$out"
+  assert_contains "and a task's report under its task" "myproj/feat-one  report.md" "$out"
+  assert_contains "a write with no session is the operator's or imported" "(you-or-imported)" "$out"
+  assert_eq "--all takes a text filter" "1" "$(iw_in "$SB_TASKS/feat-one" doc ls --all plan 2>&1 | grep -c 'notes/plan.md')"
+  assert_contains "and a kind" "report.md" "$(iw_in "$SB_TASKS/feat-one" doc ls --all --kind report 2>&1)"
+  assert_eq "nothing matching prints nothing" "" "$(iw_in "$SB_TASKS/feat-one" doc ls --all zzznothing 2>&1)"
+  assert_eq "--agent keeps only what no operator wrote last" "" "$(iw_in "$SB_TASKS/feat-one" doc ls --all --agent 2>&1)"
+
+  out="$(iw_in "$SB_TASKS/feat-one" search hvitibjorn 2>&1)"
+  assert_contains "search ignores accents" "Hvítibjörn" "$out"
+  out="$(iw_in "$SB_TASKS/feat-one" search submi 2>&1)"
+  assert_contains "and matches the last word as a prefix" "report.md" "$out"
+  assert_fails "no match is exit 1, as grep" iw_in "$SB_TASKS/feat-one" search zzznothing
+
+  out="$(iw_in "$SB_PROJECTS/myproj" doc cat --task notes/plan.md 2>&1)"
+  assert_contains "--task outside a task says so" "--task needs to be run from inside a task" "$out"
+
+  iw_in "$SB_TASKS/feat-one" doc rm notes/plan.md >/dev/null 2>&1
+  assert_fails "a removed document is gone from view" iw_in "$SB_TASKS/feat-one" doc cat notes/plan.md
+}
+
+test_search_is_logged_and_the_assistant_is_told_apart() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" decided "trial starts at approval" >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" search approval >/dev/null 2>&1
+  IWORK_ASSISTANT_THREAD=th1 iw_in "$SB_TASKS/feat-one" search approval --all >/dev/null 2>&1
+  iw_in "$SB_TASKS/feat-one" search zzznothing >/dev/null 2>&1 || true
+  local page
+  page="$(sbcurl -s "$SB_SERVER_URL/search/log")"
+  assert_contains "the log page lists the searches" "/search?q=approval" "$page"
+  assert_contains "and the one that found nothing" "/search?q=zzznothing" "$page"
+  assert_contains "the assistant's is told apart" "assistant, assistant" "$page"
+  assert_contains "and a terminal's is the operator's" 'operator <span class="muted small">cli' "$(sbcurl -s "$SB_SERVER_URL/search/log?actor=operator")"
+}
+
+test_a_task_outside_any_project_keeps_its_own_memory() {
+  mk_repo backend
+  iw feat/solo -r backend >/dev/null 2>&1
+  local out
+  out="$(iw_in "$SB_TASKS/feat-solo" decided "kept on its own" 2>&1)"
+  assert_contains "a decision without a project is the task's" "in task 'feat-solo'" "$out"
+  iw_in "$SB_TASKS/feat-solo" todo --fix "still to do" >/dev/null 2>&1
+  assert_contains "its context shows it" "kept on its own" "$(iw_in "$SB_TASKS/feat-solo" context 2>&1)"
+
+  iw project add myproj feat-solo >/dev/null 2>&1
+  assert_eq "joining a project rewrites the marker" "myproj" "$(marker_value "$SB_TASKS/feat-solo/.iwork/task" IWORK_PROJECT)"
+  out="$(iw project show -p myproj 2>&1)"
+  assert_contains "and what it recorded comes along" "kept on its own" "$out"
+  assert_contains "todos too" "still to do" "$out"
+}
+
+test_a_session_older_than_its_tasks_registration_is_picked_up() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+
+  # No SessionStart: the session was already running when the task got its row.
+  local WANT_SESSION_ID="sess-before" WANT_CLAUDE_PID="$$" WANT_PANE="%9"
+  hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"UserPromptSubmit"}' >/dev/null
+  local out
+  out="$(iw project agents myproj 2>&1)"
+  assert_contains "its first prompt registers it" "sess-before" "$out"
+  assert_contains "as working" "working" "$out"
+}
+
+test_hooks_register_the_session_and_point_out_stray_files() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+
+  local out
+  out="$(printf '%s' '{"hook_event_name":"SessionStart","transcript_path":"/tmp/t.jsonl"}' |
+    WANT_SESSION_ID=sess-1 WANT_CLAUDE_PID=$$ WANT_PANE=%7 iw_in "$SB_TASKS/feat-one" --hook 2>&1)"
+  assert_contains "SessionStart names the task" "you are working on task 'feat-one'" "$out"
+  assert_contains "and gives its context" "Project: myproj" "$out"
+
+  out="$(iw_in "$SB_TASKS/feat-one" project agents --json 2>&1)"
+  assert_contains "the session is registered" '"session": "sess-1"' "$out"
+  assert_contains "with its pane" '"pane": "%7"' "$out"
+
+  printf '%s' '{"hook_event_name":"UserPromptSubmit"}' | WANT_SESSION_ID=sess-1 iw_in "$SB_TASKS/feat-one" --hook >/dev/null 2>&1
+  assert_contains "a prompt marks it working" '"state": "working"' "$(iw_in "$SB_TASKS/feat-one" project agents --json 2>&1)"
+
+  out="$(printf '{"hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{"file_path":"%s"}}' "$SB_TASKS/feat-one/report.md" |
+    WANT_SESSION_ID=sess-1 iw_in "$SB_TASKS/feat-one" --hook 2>&1)"
+  assert_contains "a file written at the task root is pointed out" "additionalContext" "$out"
+  assert_contains "with where it belongs" "iwork report -f report.md" "$out"
+  out="$(printf '{"hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{"file_path":"%s"}}' "$SB_TASKS/feat-one/backend/main.go" |
+    WANT_SESSION_ID=sess-1 iw_in "$SB_TASKS/feat-one" --hook 2>&1)"
+  assert_eq "a file inside a worktree is the work itself" "" "$out"
+  out="$(printf '{"hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{"file_path":"%s"}}' "$SB_TASKS/feat-one/report.md" |
+    WANT_SESSION_ID=sess-1 iw_in "$SB_TASKS/feat-one" --hook 2>&1)"
+  assert_eq "a stray file is pointed out once per session" "" "$out"
+  out="$(printf '{"hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{"file_path":"%s"}}' "$SB_TASKS/feat-one/report.md" |
+    WANT_SESSION_ID=sess-2 iw_in "$SB_TASKS/feat-one" --hook 2>&1)"
+  assert_contains "and again to the next session" "additionalContext" "$out"
+
+  local pr='{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"gh pr create --fill"},"tool_response":"https://github.com/o/r/pull/9"}'
+  printf '%s' "$pr" | iw_in "$SB_TASKS/feat-one" --hook >/dev/null 2>&1
+  printf '%s' "$pr" | iw_in "$SB_TASKS/feat-one" --hook >/dev/null 2>&1
+  assert_eq "a PR is logged once" "1" "$(grep -c 'pull/9' "$(pf myproj LOG.md)" | tr -d ' ')"
+
+  printf '%s' '{"hook_event_name":"SessionEnd","reason":"prompt_input_exit"}' |
+    WANT_SESSION_ID=sess-1 iw_in "$SB_TASKS/feat-one" --hook >/dev/null 2>&1
+  assert_no_grep_str "an ended session is not live" "sess-1" "$(iw_in "$SB_TASKS/feat-one" project agents 2>&1)"
+}
+
+test_consult_asks_only_a_companion() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local d="$SB_TASKS/feat-one"
+  assert_contains "a consult names a companion and a question" "usage: iwork consult" "$(iw_in "$d" consult sparring-partner 2>&1)"
+  assert_contains "a task whose template has none has nobody to ask" "has no companions to consult" \
+    "$(iw_in "$d" consult sparring-partner "Which helper?" 2>&1)"
+}
+
+test_consult_from_a_plans_lead_names_the_plan() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local ws="$SB_PROJECTS/myproj" out
+  assert_contains "an unknown plan template is refused" "no plan template 'nope'" "$(iw_in "$ws" plan new "Paid plans" --template nope 2>&1)"
+  iw_in "$ws" plan new "Paid plans" --template default >/dev/null 2>&1
+  out="$(iw_in "$ws" plan show p1 2>&1)"
+  assert_contains "show names the plan's template" "Template: iwork default (default)" "$out"
+  assert_contains "and the companions its lead may consult" "plan-analyzer  Plan analyzer; 0 of 10 used" "$out"
+
+  assert_contains "outside a task or a lead there is nobody to ask for" "a task's agent or a plan's lead" \
+    "$(iw_in "$ws" consult plan-analyzer "Does today hold?" 2>&1)"
+  out="$(WANT_PLAN_OF=p1 iw_in "$ws" consult sparring-partner "Does today hold?" 2>&1)"
+  assert_contains "a lead's consult reaches the server as the plan's" "not a companion of this plan; it can consult plan-analyzer" "$out"
+  out="$(WANT_PLAN_OF=p1 iw_in "$ws" consult plan-analyzer "Does today hold?" --diff 2>&1)"
+  assert_contains "a plan has no diff to attach" "a plan has none" "$out"
+}
+
+test_ask_and_waiting_say_what_a_turn_ended_on() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local d="$SB_TASKS/feat-one" out
+  local WANT_SESSION_ID="sess-ask" WANT_CLAUDE_PID="$$" WANT_PANE="%9"
+
+  hook_fire "$d" '{"hook_event_name":"UserPromptSubmit"}' >/dev/null
+  out="$(CLAUDE_CODE_SESSION_ID=sess-ask iw_in "$d" ask "Which plan, A or B?" --recommend "A" 2>&1)"
+  assert_contains "a question is recorded, with its id" "Recorded q1" "$out"
+  assert_contains "and the verb to close it" "iwork answered q1" "$out"
+  out="$(CLAUDE_CODE_SESSION_ID=sess-ask iw_in "$d" ask "Which plan, A or B?" 2>&1)"
+  assert_contains "asking the same again opens nothing" "Already open q1" "$out"
+  CLAUDE_CODE_SESSION_ID=sess-ask iw_in "$d" ask "And the reviewers?" >/dev/null 2>&1
+  out="$(iw_in "$d" project agents --json 2>&1)"
+  assert_contains "the agents list says it needs the operator" '"needs_you": true' "$out"
+  assert_contains "with its first question" "Which plan, A or B?" "$out"
+  out="$(iw_in "$d" context 2>&1)"
+  assert_contains "iwork context lists its open questions with ids" "(q2) And the reviewers?" "$out"
+
+  hook_fire "$d" '{"hook_event_name":"Stop"}' >/dev/null
+  hook_fire "$d" '{"hook_event_name":"UserPromptSubmit"}' >/dev/null
+  assert_contains "a new turn does not throw a question away" "(q1) Which plan, A or B?" "$(iw_in "$d" context 2>&1)"
+
+  out="$(CLAUDE_CODE_SESSION_ID=sess-ask iw_in "$d" answered q1 --note "they chose A" 2>&1)"
+  assert_contains "the agent closes it" "Marked q1 answered" "$out"
+  out="$(iw_in "$d" context 2>&1)"
+  assert_no_grep_str "which is no longer listed" "(q1)" "$out"
+  assert_contains "the other stays" "(q2)" "$out"
+  assert_contains "answered takes a bare number" "Marked q2 answered" "$(CLAUDE_CODE_SESSION_ID=sess-ask iw_in "$d" answered 2 2>&1)"
+  assert_contains "answered wants an id" "an id like q12" "$(iw_in "$d" answered soon 2>&1)"
+
+  # waiting: recorded, and cleared by the next prompt through the hook.
+  out="$(CLAUDE_CODE_SESSION_ID=sess-ask iw_in "$d" waiting "CI on backend#12" 2>&1)"
+  assert_contains "a wait is recorded" "waiting on something else, not on you" "$out"
+  hook_fire "$d" '{"hook_event_name":"Stop"}' >/dev/null
+  out="$(iw_in "$d" project agents --json 2>&1)"
+  assert_contains "the session is idle, waiting on it" '"label": "waiting on CI on backend#12"' "$out"
+  assert_contains "from the agent" '"tip": "from the agent"' "$out"
+  hook_fire "$d" '{"hook_event_name":"UserPromptSubmit"}' >/dev/null
+  out="$(iw_in "$d" project agents --json 2>&1)"
+  assert_no_grep_str "the next prompt clears it" "CI on backend#12" "$out"
+  assert_contains "and the session is working" '"state": "working"' "$out"
+
+  assert_contains "a PR given to --pr must be one" "not a pull request" "$(CLAUDE_CODE_SESSION_ID=sess-ask iw_in "$d" waiting "review" --pr nonsense 2>&1)"
+  assert_contains "ask wants a question" "usage: iwork ask" "$(iw_in "$d" ask 2>&1)"
+  assert_contains "waiting wants a reason" "usage: iwork waiting" "$(iw_in "$d" waiting 2>&1)"
+}
+
+test_the_assistant_may_not_say_what_a_turn_ended_on() {
+  local out
+  out="$(IWORK_ASSISTANT_THREAD=x iw ask "may I?" 2>&1)"
+  assert_contains "ask is refused for the assistant" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD=x iw waiting "CI" 2>&1)"
+  assert_contains "so is waiting" "may only read and propose" "$out"
+  out="$(IWORK_ASSISTANT_THREAD=x iw answered q1 2>&1)"
+  assert_contains "and answered" "may only read and propose" "$out"
+}
+
+test_a_master_works_in_its_workspace() {
+  iw project new myproj >/dev/null 2>&1
+  local ws="$SB_PROJECTS/myproj" out
+  assert_file "the workspace is marked" "$ws/.iwork/project"
+  assert_grep "and given its master's context" "master" "$ws/CLAUDE.md"
+
+  out="$(printf '%s' '{"hook_event_name":"SessionStart"}' | WANT_SESSION_ID=m-1 WANT_MASTER_OF=myproj iw_in "$ws" --hook 2>&1)"
+  assert_contains "a session started as its master is the master" "you are the master session for project 'myproj'" "$out"
+  printf 'where things stand\n' > "$SB/handoff.md"
+  iw_in "$ws" handoff -f "$SB/handoff.md" >/dev/null 2>&1
+  assert_contains "context names the newest handoff" "Latest handoff: notes/master-handoff-" "$(iw_in "$ws" context 2>&1)"
+  assert_contains "whoami there names the project" "project: myproj" "$(iw_in "$ws" whoami 2>&1)"
+}
+
+test_a_server_that_is_down_refuses_or_is_out_of_step() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out rc=0
+
+  out="$(WANT_SERVER_URL=http://127.0.0.1:9 iw_in "$SB_TASKS/feat-one" todo --fix "lost?" 2>&1)" || rc=$?
+  assert_eq "a write with no server fails" "1" "$rc"
+  assert_contains "and says why" "cannot reach the iwork server" "$out"
+  out="$(IWORKD_BIN="$SB/no-iworkd" WANT_SERVER_URL=http://127.0.0.1:9 iw_in "$SB_TASKS/feat-one" todo --fix "lost?" 2>&1)"
+  assert_contains "with no server built, it says how to build one" "iwork server build" "$out"
+  out="$(printf '%s' '{"hook_event_name":"SessionStart"}' | WANT_SERVER_URL=http://127.0.0.1:9 WANT_SESSION_ID=s iw_in "$SB_TASKS/feat-one" --hook 2>&1)"
+  assert_eq "a hook with no server says nothing" "" "$out"
+
+  stop_iworkd
+  start_iworkd "" --min-client-api 99 || { bad "could not restart iworkd"; return 0; }
+  out="$(iw_in "$SB_TASKS/feat-one" todo --fix "x" 2>&1)"
+  assert_contains "an iwork too old for its server is told to update" "update iwork" "$out"
+  out="$(printf '%s' '{"hook_event_name":"SessionStart"}' | WANT_SESSION_ID=s iw_in "$SB_TASKS/feat-one" --hook 2>&1)"
+  assert_contains "and a session it refuses is told it has no memory" "this session has no project memory" "$out"
+
+  stop_iworkd
+  start_iworkd s3cret-token || { bad "could not restart iworkd"; return 0; }
+  out="$(iw_in "$SB_TASKS/feat-one" todo --fix "x" 2>&1)"
+  assert_contains "a server that wants a token says so" "IWORK_SERVER_TOKEN" "$out"
+  assert_contains "the token works" "Captured" "$(WANT_SERVER_TOKEN=s3cret-token iw_in "$SB_TASKS/feat-one" todo --fix "x" 2>&1)"
+}
+
+test_server_calls_ignore_curlrc_and_proxies() {
+  printf 'url = "http://127.0.0.1:9/"\n' > "$SB_HOME/.curlrc"
+  local out
+  out="$(http_proxy=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 all_proxy=http://127.0.0.1:9 iw project new viaproxy 2>&1)"
+  assert_contains "neither ~/.curlrc nor a proxy gets between iwork and its server" "Created project 'viaproxy'" "$out"
+}
+
+test_migrate_moves_an_older_iworks_files_in() {
+  mk_repo backend
+  local p="$SB_PROJECTS/legacy" t="$SB_TASKS/feat-old"
+  mkdir -p "$p/notes" "$t"
+  printf '# legacy\n\nThe old way.\n' > "$p/PROJECT.md"
+  printf '# Log — legacy\n\n- 2026-09-22 14:59  feat-old  decision: kept from the files\n' > "$p/LOG.md"
+  printf '# Todo — legacy\n\n- [ ] (t0000aaaa) carried over — from feat-old, 2026-09-22 16:06\n' > "$p/TODO.md"
+  printf '# timestamp\tevent\ttask\trepos\tref\tnote\n2026-09-22T14:52:29+0000\topened\tfeat-old\tbackend\tfeat/old\t\n' > "$p/history.tsv"
+  printf '# Plan\n' > "$p/notes/plan.md"
+  git -C "$SB_REPOS/backend" worktree add -q -b feat/old "$t/backend" 2>/dev/null
+  ln -s "$p" "$t/.project"
+  printf 'the old brief\n' > "$t/BRIEF.md"
+  mkdir -p "$p/.claude" "$SB_HOME/.config/iwork"
+  printf '{}\n' > "$p/.claude/settings.local.json"
+  printf '<!-- iwork:repos -->\n- backend\n<!-- /iwork:repos -->\nmy own notes\n' > "$t/CLAUDE.md"
+  printf 'old template\n' > "$SB_HOME/.config/iwork/task-context.md.tmpl"
+
+  local out
+  out="$(iw project show legacy 2>&1)"
+  assert_contains "before migrating, a project in files says so" "iwork migrate" "$out"
+  out="$(iw migrate --dry-run 2>&1)"
+  assert_contains "a dry run reports" "Would import" "$out"
+  assert_no_file "and moves nothing" "$t/.iwork/task"
+
+  out="$(WANT_GROUP_STACK="backend" iw migrate 2>&1)"
+  assert_contains "migrate verifies" "files match the database" "$out"
+  assert_contains "and says it is done" "Moved in" "$out"
+  assert_file "the task has its marker" "$t/.iwork/task"
+  assert_no_file "the symlink is gone" "$t/.project"
+  assert_no_file "the old LOG.md is moved aside" "$p/LOG.md"
+  assert_ok "into the before-server folder" compgen -G "$SB_PROJECTS/.before-server-*/legacy/LOG.md"
+  assert_ok "the brief left at the task root too" compgen -G "$SB_PROJECTS/.before-server-*/_tasks/feat-old/BRIEF.md"
+  assert_file "the master's .claude/ stays where Claude Code reads it" "$p/.claude/settings.local.json"
+  assert_ok "an old CLAUDE.md is kept before it is replaced" grep -q "my own notes" "$SB_PROJECTS"/.before-server-*/_tasks/feat-old/CLAUDE.md
+  assert_grep "by the server's context" "<!-- iwork:context -->" "$t/CLAUDE.md"
+  assert_contains "an old template is pointed out" "task-context.md.tmpl" "$out"
+
+  out="$(iw_in "$t" context 2>&1)"
+  assert_contains "the task knows its log" "decision: kept from the files" "$out"
+  assert_contains "and its brief" "the old brief" "$out"
+  assert_contains "and the project's todo" "carried over" "$(iw project show legacy 2>&1)"
+  assert_eq "notes came across" "# Plan" "$(iw project cat -p legacy notes/plan.md 2>&1)"
+  assert_contains "the repo group moved into the server" "@stack" "$(iw config group list 2>&1)"
+  out="$(iw migrate 2>&1)"
+  assert_contains "a second run is harmless" "Moved in" "$out"
+}
+
+test_refresh_context_after_a_template_change() {
+  mk_repo backend
+  iw feat/one -r backend >/dev/null 2>&1
+  printf 'custom for {{.Task.Name}}\n' > "$SB/tmpl.md"
+  iw template set task-context -f "$SB/tmpl.md" >/dev/null 2>&1
+  printf 'notes the agent added\n' >> "$SB_TASKS/feat-one/CLAUDE.md"
+  iw refresh-context --all >/dev/null 2>&1
+  assert_grep "the new template is in force" "custom for feat-one" "$SB_TASKS/feat-one/CLAUDE.md"
+  assert_grep "and what was added around the block stays" "notes the agent added" "$SB_TASKS/feat-one/CLAUDE.md"
+  printf '{{.Task' > "$SB/bad.md"
+  assert_fails "a template that does not parse is refused" iw template set task-context -f "$SB/bad.md"
+  iw template reset task-context >/dev/null 2>&1
+  assert_contains "reset goes back to the built-in one" "built in" "$(iw template list 2>&1 | grep task-context)"
+}
+
+test_autostart_starts_this_machines_server() {
+  local port out
+  port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])' 2>/dev/null)"
+  [[ -n "$port" ]] || { printf '    skip (no python3 to pick a port)\n'; return 0; }
+  out="$(WANT_SERVER_URL="http://127.0.0.1:$port" WANT_AUTOSTART=on iw project new auto 2>&1)"
+  assert_contains "a command that needs the server starts it" "starting this machine's server" "$out"
+  assert_contains "and then does its work" "Created project 'auto'" "$out"
+  assert_contains "status sees it" "running" "$(WANT_SERVER_URL="http://127.0.0.1:$port" iw server status 2>&1)"
+  WANT_SERVER_URL="http://127.0.0.1:$port" iw server stop >/dev/null 2>&1
+  assert_fails "stop stops it" sbcurl -sf "http://127.0.0.1:$port/api/health"
+}
+
+test_completion_never_starts_the_server() {
+  local port out
+  port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])' 2>/dev/null)"
+  [[ -n "$port" ]] || { printf '    skip (no python3 to pick a port)\n'; return 0; }
+  out="$(WANT_SERVER_URL="http://127.0.0.1:$port" WANT_AUTOSTART=on iw --complete-projects "" 2>&1)"
+  assert_no_grep_str "completion does not start a server" "starting this machine's server" "$out"
+  assert_fails "and none is running" sbcurl -sf "http://127.0.0.1:$port/api/health"
+}
+
+test_server_start_leaves_a_running_server_alone() {
+  local out
+  out="$(iw server restart 2>&1)"
+  assert_contains "a server that answers is left alone" "already running" "$out"
+  assert_no_file "and no pid file claims it" "$SB_HOME/.local/state/iwork/iworkd.pid"
+  assert_ok "and it still answers" sbcurl -sf "$SB_SERVER_URL/api/health"
+}
+
+test_whoami_and_guide() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local out
+  out="$(iw_in "$SB_TASKS/feat-one" whoami 2>&1)"
+  assert_contains "whoami names the server" "server:" "$out"
+  assert_contains "the task" "task:    feat-one (id" "$out"
+  assert_contains "and the project" "project: myproj (id" "$out"
+  assert_contains "the guide is served" "# iwork for agents" "$(iw guide 2>&1)"
+}
+
+test_cull_and_rm_close_the_task_and_say_why() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  iw feat/two -r backend -p myproj >/dev/null 2>&1
+  iw_in "$SB_PROJECTS/myproj" cull feat-one >/dev/null 2>&1
+  iw rm -f feat-two >/dev/null 2>&1
+  assert_contains "a culled task is closed as culled" '"close_reason": "culled"' "$(sbcurl -s "$SB_SERVER_URL/api/tasks/feat-one?format=json")"
+  assert_contains "a removed one as removed" '"close_reason": "removed"' "$(sbcurl -s "$SB_SERVER_URL/api/tasks/feat-two?format=json")"
+}
+
+test_rm_while_the_server_is_down_frees_the_name() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local old new out
+  old="$(marker_value "$SB_TASKS/feat-one/.iwork/task" IWORK_TASK_ID)"
+  WANT_SERVER_URL=http://127.0.0.1:9 iw rm -f feat-one >/dev/null 2>&1
+  assert_no_file "the folder went" "$SB_TASKS/feat-one"
+  assert_eq "though the server still has the task live" "active" "$(sbcurl -s "$SB_SERVER_URL/api/tasks/feat-one" | cut -f3)"
+
+  out="$(iw feat/one -r backend -p myproj 2>&1)"
+  new="$(marker_value "$SB_TASKS/feat-one/.iwork/task" IWORK_TASK_ID)"
+  assert_ok "the name can be used again" test -n "$new"
+  assert_ok "as a new task" test "$new" != "$old"
+  assert_contains "the old one is closed as gone" '"close_reason": "gone"' "$(sbcurl -s "$SB_SERVER_URL/api/tasks/$old?format=json")"
+}
+
+test_add_repo_with_the_server_down_keeps_the_task() {
+  mk_repo backend
+  mk_repo frontend
+  iw feat/one -r backend >/dev/null 2>&1
+  local id out
+  id="$(marker_value "$SB_TASKS/feat-one/.iwork/task" IWORK_TASK_ID)"
+  out="$(WANT_SERVER_URL=http://127.0.0.1:9 iw add-repo feat-one -r frontend 2>&1)"
+  assert_dir "the worktree is added" "$SB_TASKS/feat-one/frontend"
+  assert_contains "and it says the repos were not recorded" "could not record the repos" "$out"
+  assert_no_grep_str "without advice to remove the task" "iwork rm" "$out"
+  assert_eq "which keeps its id" "$id" "$(marker_value "$SB_TASKS/feat-one/.iwork/task" IWORK_TASK_ID)"
+}
+
+free_port() {
+  python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])' 2>/dev/null
+}
+
+# A stand-in for launchctl and systemctl: it logs what it was asked and runs a
+# sandbox iworkd on $1's port the way the service would.
+mk_service_stub() {
+  local port="$1"
+
+  cat > "$SB/svcctl" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$SB/svc.log"
+up() {
+  HOME="$SB_HOME" "$IWORKD_BIN" serve --db "$SB/iwork.db" --addr 127.0.0.1:$port \\
+    --state-dir "$SB_HOME/.local/share/iwork" --projects-dir "$SB_PROJECTS" --tasks-dir "$SB_TASKS" \\
+    </dev/null >>"$SB/svc-iworkd.log" 2>&1 &
+  echo \$! > "$SB/svc.pid"
+}
+down() {
+  [[ -s "$SB/svc.pid" ]] || return 0
+  kill "\$(cat "$SB/svc.pid")" 2>/dev/null
+  while kill -0 "\$(cat "$SB/svc.pid")" 2>/dev/null; do sleep 0.1; done
+  rm -f "$SB/svc.pid"
+}
+case "\$*" in
+  bootstrap*|kickstart\ gui*|"--user start"*) [[ -s "$SB/svc.pid" ]] || up ;;
+  "kickstart -k"*|"--user restart"*) down; up ;;
+  bootout*|"--user stop"*) down ;;
+esac
+exit 0
+STUB
+  chmod +x "$SB/svcctl"
+}
+
+stop_service_stub() {
+  [[ -s "$SB/svc.pid" ]] && kill "$(cat "$SB/svc.pid")" 2>/dev/null
+  rm -f "$SB/svc.pid"
+}
+
+test_an_installed_service_runs_the_server() {
+  local port url out manager unit
+  port="$(free_port)"
+  [[ -n "$port" ]] || { printf '    skip (no python3 to pick a port)\n'; return 0; }
+  url="http://127.0.0.1:$port"
+  mk_service_stub "$port"
+
+  for manager in launchd systemd; do
+    : > "$SB/svc.log"
+    if [[ "$manager" == "launchd" ]]; then
+      unit="$SB_HOME/Library/LaunchAgents/is.iwork.iworkd.plist"
+    else
+      unit="$SB_HOME/.config/systemd/user/iworkd.service"
+    fi
+    mkdir -p "${unit%/*}" && : > "$unit"
+
+    out="$(WANT_SERVER_URL="$url" WANT_LAUNCHCTL="$SB/svcctl" WANT_SYSTEMCTL="$SB/svcctl" iw server start 2>&1)"
+    assert_contains "$manager: start asks the service manager" "$manager runs it" "$out"
+    assert_ok "$manager: and it answers" sbcurl -sf "$url/api/health"
+    assert_contains "$manager: status says who runs it" "service: $manager" \
+      "$(WANT_SERVER_URL="$url" iw server status 2>&1)"
+
+    out="$(WANT_SERVER_URL="$url" WANT_LAUNCHCTL="$SB/svcctl" WANT_SYSTEMCTL="$SB/svcctl" iw server restart 2>&1)"
+    assert_contains "$manager: restart goes through it too" "$manager runs it" "$out"
+
+    out="$(WANT_SERVER_URL="$url" WANT_LAUNCHCTL="$SB/svcctl" WANT_SYSTEMCTL="$SB/svcctl" iw server stop 2>&1)"
+    assert_contains "$manager: stop goes through it" "Stopped iworkd ($manager" "$out"
+    assert_fails "$manager: and it is down" sbcurl -sf "$url/api/health"
+
+    out="$(WANT_SERVER_URL="$url" WANT_AUTOSTART=on WANT_LAUNCHCTL="$SB/svcctl" WANT_SYSTEMCTL="$SB/svcctl" iw project new "via-$manager" 2>&1)"
+    assert_contains "$manager: autostart asks it rather than starting its own" "asking $manager to start" "$out"
+    assert_contains "$manager: and the command goes on" "Created project 'via-$manager'" "$out"
+    assert_no_file "$manager: with no second iworkd beside it" "$SB_HOME/.local/state/iwork/iworkd.pid"
+
+    if [[ "$manager" == "launchd" ]]; then
+      assert_grep "launchd: started by bootstrap" "^bootstrap gui/" "$SB/svc.log"
+      assert_grep "launchd: restarted by kickstart -k" "^kickstart -k gui/.*/is.iwork.iworkd" "$SB/svc.log"
+      assert_grep "launchd: stopped by bootout" "^bootout gui/.*/is.iwork.iworkd" "$SB/svc.log"
+    else
+      assert_grep "systemd: started by systemctl" "^--user start iworkd.service" "$SB/svc.log"
+      assert_grep "systemd: restarted" "^--user restart iworkd.service" "$SB/svc.log"
+      assert_grep "systemd: stopped" "^--user stop iworkd.service" "$SB/svc.log"
+    fi
+    stop_service_stub
+    rm -f "$unit"
+  done
+}
+
+test_server_install_hands_iworkd_to_the_service_manager() {
+  local port url out unit
+  port="$(free_port)"
+  [[ -n "$port" ]] || { printf '    skip (no python3 to pick a port)\n'; return 0; }
+  url="http://127.0.0.1:$port"
+  mk_service_stub "$port"
+  case "$(uname -s)" in
+    Darwin) unit="$SB_HOME/Library/LaunchAgents/is.iwork.iworkd.plist" ;;
+    Linux) unit="$SB_HOME/.config/systemd/user/iworkd.service" ;;
+    *) printf '    skip (no launchd or systemd here)\n'; return 0 ;;
+  esac
+
+  out="$(WANT_SERVER_URL="$url" WANT_LAUNCHCTL="$SB/svcctl" WANT_SYSTEMCTL="$SB/svcctl" iw server install 2>&1)"
+  assert_contains "install says what it wrote" "Installed $unit" "$out"
+  assert_file "the unit is in the sandbox's home" "$unit"
+  assert_grep "naming the database" "$SB/iwork.db" "$unit"
+  # The stub starts iworkd in the background; under a loaded machine it takes a moment.
+  local i
+  for i in $(seq 1 50); do
+    sbcurl -sf "$url/api/health" >/dev/null 2>&1 && break
+    command sleep 0.2
+  done
+  assert_ok "and the service manager started it" sbcurl -sf "$url/api/health"
+  stop_service_stub
+}
+
+test_concurrent_autostarts_leave_one_server_and_its_pid_file() {
+  local port url pid one two
+  port="$(free_port)"
+  [[ -n "$port" ]] || { printf '    skip (no python3 to pick a port)\n'; return 0; }
+  url="http://127.0.0.1:$port"
+  WANT_SERVER_URL="$url" WANT_AUTOSTART=on iw project new race-one >/dev/null 2>&1 &
+  one=$!
+  WANT_SERVER_URL="$url" WANT_AUTOSTART=on iw project new race-two >/dev/null 2>&1 &
+  two=$!
+  # Not a bare wait: that would wait for the watchdog too.
+  wait "$one" "$two"
+  pid="$(cat "$SB_HOME/.local/state/iwork/iworkd.pid" 2>/dev/null)"
+  assert_ok "one server answers" sbcurl -sf "$url/api/health"
+  assert_ok "and the pid file names a live iworkd" kill -0 "${pid:-0}"
+  WANT_SERVER_URL="$url" iw server stop >/dev/null 2>&1
+  assert_fails "which stop stops" sbcurl -sf "$url/api/health"
+}
+
+test_task_creation_checks_everything_before_creating_a_project() {
+  mk_repo backend
+  sbcurl -sf -o /dev/null -d name=feat-one -d branch=feat/one -d path=/elsewhere/feat-one "$SB_SERVER_URL/api/tasks"
+  local out
+  out="$(iw feat/one -r backend -p brandnew 2>&1)"
+  assert_contains "a live task of that name elsewhere is refused" "already exists" "$out"
+  assert_fails "before the project is created" iw project show brandnew
+
+  git -C "$SB_REPOS/backend" checkout -q main
+  ( cd "$SB_REPOS/backend" && iw park parked -p brandnew ) >/dev/null 2>&1
+  assert_fails "park refuses a base branch before creating one too" iw project show brandnew
+}
+
+test_a_task_id_by_name_is_only_this_folders() {
+  mk_repo backend
+  sbcurl -sf -o /dev/null -d name=feat-x -d branch=feat/x -d path=/elsewhere/feat-x "$SB_SERVER_URL/api/tasks"
+  mkdir -p "$SB_TASKS/feat-x"
+  local out
+  out="$(iw project add myproj feat-x 2>&1)"
+  assert_contains "a folder is not the live task of its name elsewhere" "not registered" "$out"
+}
+
+test_folders_from_before_the_server_name_migrate() {
+  mkdir -p "$SB_PROJECTS/legacy/notes" "$SB_TASKS/feat-old"
+  printf '# Log\n' > "$SB_PROJECTS/legacy/LOG.md"
+  local out
+  out="$(iw_in "$SB_PROJECTS/legacy/notes" todo --fix "x" 2>&1)"
+  assert_contains "a legacy project folder names migrate" "iwork migrate" "$out"
+  out="$(iw_in "$SB_TASKS/feat-old" todo --fix "x" 2>&1)"
+  assert_contains "a task folder with no marker is not migrated yet" "not migrated yet" "$out"
+  assert_contains "and names migrate" "iwork migrate" "$out"
+}
+
+test_a_session_whose_marker_the_server_does_not_know_is_told() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  sed -i.bak 's/^IWORK_TASK_ID=.*/IWORK_TASK_ID=tk-unknown/' "$SB_TASKS/feat-one/.iwork/task"
+  local out
+  out="$(printf '%s' '{"hook_event_name":"SessionStart"}' | WANT_SESSION_ID=s-404 iw_in "$SB_TASKS/feat-one" --hook 2>&1)"
+  assert_contains "it is told the server does not know its task" "task 'feat-one' is not known to the iwork server" "$out"
+  assert_contains "and to tell the operator" "Tell the operator" "$out"
+}
+
+test_finders_files_are_not_strays() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  : > "$SB_TASKS/feat-one/.DS_Store"
+  local out
+  out="$(printf '{"hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{"file_path":"%s"}}' "$SB_TASKS/feat-one/.DS_Store" |
+    WANT_SESSION_ID=s-1 iw_in "$SB_TASKS/feat-one" --hook 2>&1)"
+  assert_eq "a .DS_Store is not pointed out" "" "$out"
+  commit_in_task feat-one backend push
+  iw cull --all -p myproj >/dev/null 2>&1
+  assert_no_file "nor does it keep a task from cull" "$SB_TASKS/feat-one"
+}
+
+test_migrate_takes_repo_groups_out_of_the_config_file() {
+  mk_repo backend
+  printf 'IWORK_REPO_GROUP_STACK="backend"\n' >> "$SB/config"
+  iw migrate >/dev/null 2>&1
+  assert_contains "the group is in the server" "@stack" "$(iw config group list 2>&1)"
+  assert_no_grep "and no longer in the config file" "IWORK_REPO_GROUP_STACK" "$SB/config"
+
+  printf 'IWORK_REPO_GROUP_STACK="backend"\n' >> "$SB/config"
+  iw config group rm stack >/dev/null 2>&1
+  assert_no_grep "rm takes a leftover copy out of the file too" "IWORK_REPO_GROUP_STACK" "$SB/config"
+  assert_no_grep_str "so it is gone" "@stack" "$(iw config group list 2>&1)"
+}
+
+test_migrate_with_two_projects_leaves_project_less_tasks_alone() {
+  mk_repo backend
+  local name
+  for name in alpha beta; do
+    mkdir -p "$SB_PROJECTS/$name"
+    printf '# Log — %s\n' "$name" > "$SB_PROJECTS/$name/LOG.md"
+  done
+  printf 'my own notes for the master\n' > "$SB_PROJECTS/alpha/CLAUDE.md"
+  git -C "$SB_REPOS/backend" worktree add -q -b feat/solo "$SB_TASKS/feat-solo/backend" 2>/dev/null
+  printf 'scratch\n' > "$SB_TASKS/feat-solo/notes.md"
+
+  iw migrate -p alpha -p beta >/dev/null 2>&1
+  assert_file "a task outside both projects keeps its files" "$SB_TASKS/feat-solo/notes.md"
+  assert_grep "a hand-written CLAUDE.md in a project folder stays" "my own notes for the master" "$SB_PROJECTS/alpha/CLAUDE.md"
+  assert_grep "and gains the server's block" "<!-- iwork:context -->" "$SB_PROJECTS/alpha/CLAUDE.md"
+}
+
+test_a_source_change_rebuilds_and_restarts_the_server() {
+  mk_checkout || return 0
+  local id0 id1 pid0 pid1 out
+  id0="$(cat "$CO/server/iworkd.build")"
+  pid0="$(co_pid)"
+  assert_contains "the server reports the build it was built as" "$id0" "$(sbcurl -s "$CO_URL/api/health")"
+
+  co_touch_source
+  out="$(co_iw template list 2>&1)"
+  assert_contains "the next command rebuilds and restarts" "iwork: rebuilt and restarted the server for the new version" "$out"
+  assert_contains "and still does its work" "task-context" "$out"
+  assert_eq "saying so once" "1" "$(printf '%s\n' "$out" | grep -c 'for the new version')"
+  id1="$(cat "$CO/server/iworkd.build")"
+  pid1="$(co_pid)"
+  assert_ok "the build id follows the sources" test "$id1" != "$id0"
+  assert_ok "the server is a new process" test -n "$pid1" -a "$pid1" != "$pid0"
+  assert_contains "running the new build" "$id1" "$(sbcurl -s "$CO_URL/api/health")"
+  assert_eq "no binary or temp file is left in server/" "" "$(ls "$CO/server" | grep -E '^iworkd\.(new|build\.)' || true)"
+
+  out="$(co_iw template list 2>&1)"
+  assert_no_grep_str "a second command does nothing" "for the new version" "$out"
+  assert_eq "and leaves the server alone" "$pid1" "$(co_pid)"
+}
+
+test_a_server_older_than_its_binary_is_restarted() {
+  mk_checkout || return 0
+  local pid0 out
+  pid0="$(co_pid)"
+  co_touch_source
+  # What 'iwork server build' does by hand: the new binary, the old server.
+  co_iw server build >/dev/null 2>&1
+  assert_eq "the build alone does not restart" "$pid0" "$(co_pid)"
+
+  out="$(co_iw template list 2>&1)"
+  assert_contains "the next command restarts it" "iwork: restarted the server for the new version" "$out"
+  assert_no_grep_str "without a rebuild" "rebuilt" "$out"
+  assert_ok "as a new process" test "$(co_pid)" != "$pid0"
+  assert_contains "on the new build" "$(cat "$CO/server/iworkd.build")" "$(sbcurl -s "$CO_URL/api/health")"
+  assert_no_grep_str "and once only" "for the new version" "$(co_iw template list 2>&1)"
+}
+
+test_no_rebuild_when_autostart_is_off_or_in_a_hook() {
+  mk_checkout || return 0
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local pid0 id0 out
+  pid0="$(co_pid)"
+  id0="$(cat "$CO/server/iworkd.build")"
+  co_touch_source
+
+  out="$(CO_AUTOSTART=off co_iw template list 2>&1)"
+  assert_no_grep_str "autostart off: no rebuild" "for the new version" "$out"
+  out="$(printf '{"hook_event_name":"SessionStart"}' | ( cd "$SB_TASKS/feat-one" && WANT_SESSION_ID=hook-1 co_iw --hook 2>&1 ))"
+  assert_no_grep_str "a hook: no rebuild" "for the new version" "$out"
+  out="$(co_iw --complete-projects "" 2>&1)"
+  assert_no_grep_str "a completion: no rebuild" "for the new version" "$out"
+  out="$(co_iw server status 2>&1)"
+  assert_no_grep_str "iwork server: no rebuild" "for the new version" "$out"
+  assert_eq "the binary was not rebuilt" "$id0" "$(cat "$CO/server/iworkd.build")"
+  assert_eq "and the server not restarted" "$pid0" "$(co_pid)"
+  assert_ok "the source is still waiting for an ordinary command" test -n "$(find "$CO/server" -name main.go -newer "$CO/server/iworkd")"
+}
+
+test_without_go_the_stale_server_is_reported_once() {
+  mk_checkout || return 0
+  if [[ -n "$(PATH=/usr/bin:/bin command -v go 2>/dev/null)" ]]; then
+    printf '    skip (go is in /usr/bin or /bin)\n'
+    return 0
+  fi
+  local pid0 out
+  pid0="$(co_pid)"
+  co_touch_source
+  out="$(PATH=/usr/bin:/bin co_iw template list 2>&1)"
+  assert_contains "says the server is out of date" "the iwork server is out of date" "$out"
+  assert_contains "and how to build it" "iwork server build" "$out"
+  assert_contains "the command carries on with the old server" "task-context" "$out"
+  out="$(PATH=/usr/bin:/bin co_iw template list 2>&1)"
+  assert_no_grep_str "and says it once for that binary" "out of date" "$out"
+  assert_eq "nothing was restarted" "$pid0" "$(co_pid)"
+}
+
+test_a_held_upgrade_lock_is_skipped_until_it_goes_stale() {
+  mk_checkout || return 0
+  local lock="$SB_HOME/.local/state/iwork/upgrade.lock" pid0 out
+  pid0="$(co_pid)"
+  mkdir -p "$lock"
+  co_touch_source
+  out="$(co_iw template list 2>&1)"
+  assert_no_grep_str "a run that finds the lock held goes on without it" "for the new version" "$out"
+  assert_contains "and its command works" "task-context" "$out"
+  assert_dir "the lock is not its to remove" "$lock"
+  assert_eq "no restart" "$pid0" "$(co_pid)"
+
+  touch -t 200001010000 "$lock"
+  out="$(co_iw template list 2>&1)"
+  assert_contains "a lock left by a dead run is taken over" "rebuilt and restarted" "$out"
+  assert_no_file "and released" "$lock"
+}
+
+test_commands_racing_a_rebuild_leave_one_server() {
+  mk_checkout || return 0
+  local i n=0 lines=0 pids=()
+  co_touch_source
+  for i in 1 2 3 4 5 6; do
+    co_iw template list >"$SB/race.$i" 2>&1 &
+    pids+=($!)
+  done
+  wait "${pids[@]}"
+  for i in 1 2 3 4 5 6; do
+    lines=$((lines + $(grep -c 'for the new version' "$SB/race.$i")))
+  done
+  assert_eq "one of them rebuilt and restarted" "1" "$lines"
+  n="$(ps -axo command | grep -c "[i]workd serve .*--addr 127.0.0.1:$CO_PORT")"
+  assert_eq "and one server is running" "1" "$n"
+  assert_ok "which answers" sbcurl -sf "$CO_URL/api/health"
+  assert_contains "on the new build" "$(cat "$CO/server/iworkd.build")" "$(sbcurl -s "$CO_URL/api/health")"
+}
+
+
+# --- setup and Codex hooks ------------------------------------------------------
+
+session_column() {
+  sqlite3 "$SB/iwork.db" "SELECT $2 FROM sessions WHERE id = '$1'" 2>/dev/null
+}
+
+test_hook_codex_registers_a_codex_session() {
+  command -v sqlite3 >/dev/null 2>&1 || { printf '    skip (no sqlite3)\n'; return 0; }
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local dir="$SB_TASKS/feat-one" out="" sid="019c0001-aaaa-7bbb-8ccc-000000000001"
+  local rollout="$SB_HOME/.codex/sessions/2026/12/02/rollout-2026-12-02T10-00-00-$sid.jsonl"
+  mkdir -p "$(dirname "$rollout")" && : > "$rollout"
+
+  # The environment's Claude session id must not leak into a Codex session.
+  local WANT_SESSION_ID="claude-sess-not-this-one"
+  out="$(printf '{"session_id":"%s","transcript_path":null,"cwd":"%s","hook_event_name":"SessionStart","model":"gpt-5","source":"startup"}' "$sid" "$dir" |
+    iw_in "$dir" --hook --agent codex 2>&1)"
+  assert_contains "the brief reaches the agent as it does for Claude" "myproj" "$out"
+  assert_eq "registered as codex" "codex" "$(session_column "$sid" agent)"
+  assert_eq "under the id in the payload" "" "$(session_column claude-sess-not-this-one agent)"
+  assert_eq "with the rollout file found by session id" "$rollout" "$(session_column "$sid" transcript)"
+  assert_eq "as a task session" "task" "$(session_column "$sid" role)"
+
+  printf '{"session_id":"%s","hook_event_name":"UserPromptSubmit","prompt":"hi"}' "$sid" | iw_in "$dir" --hook --agent codex >/dev/null 2>&1
+  assert_eq "a prompt means working" "working" "$(session_column "$sid" state)"
+  printf '{"session_id":"%s","hook_event_name":"PermissionRequest","tool_name":"Bash"}' "$sid" | iw_in "$dir" --hook --agent codex >/dev/null 2>&1
+  assert_eq "a permission request means waiting" "waiting" "$(session_column "$sid" state)"
+  printf '{"session_id":"%s","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}' "$sid" | iw_in "$dir" --hook --agent codex >/dev/null 2>&1
+  assert_eq "a finished tool call means working again" "working" "$(session_column "$sid" state)"
+  printf '{"session_id":"%s","hook_event_name":"Stop"}' "$sid" | iw_in "$dir" --hook --agent codex >/dev/null 2>&1
+  assert_eq "stop means waiting" "waiting" "$(session_column "$sid" state)"
+
+  printf '{"session_id":"%s","transcript_path":"/x/own.jsonl","hook_event_name":"SessionStart","source":"resume"}' "$sid" | iw_in "$dir" --hook --agent codex >/dev/null 2>&1
+  assert_eq "a transcript path in the payload wins" "/x/own.jsonl" "$(session_column "$sid" transcript)"
+
+  printf '{"session_id":"%s","hook_event_name":"SessionStart"}' "other-sess" | iw_in "$dir" --hook --agent bogus >/dev/null 2>&1
+  assert_eq "an unknown harness is ignored" "" "$(session_column other-sess agent)"
+}
+
+test_hook_codex_logs_a_pr_without_chatter() {
+  mk_repo backend
+  iw feat/one -r backend -p myproj >/dev/null 2>&1
+  local dir="$SB_TASKS/feat-one" out=""
+  out="$(printf '%s' '{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"gh pr create --fill"},"tool_response":"https://github.com/acme/api/pull/7"}' |
+    iw_in "$dir" --hook --agent codex 2>&1)"
+  assert_eq "nothing printed, which Codex may not expect from PostToolUse" "" "$out"
+  assert_grep "the PR is in the log" "acme/api/pull/7" "$(pf myproj LOG.md)"
+}
+
+test_install_hooks_for_codex_keeps_other_tools_and_a_backup() {
+  command -v python3 >/dev/null 2>&1 || { printf '    skip (no python3)\n'; return 0; }
+  mkdir -p "$SB/codex"
+  cat > "$SB/codex/hooks.json" <<'JSON'
+{"hooks":{"SessionStart":[{"matcher":"startup|resume|clear","hooks":[{"type":"command","command":"other-tool register"}]}],
+ "Stop":[{"hooks":[{"type":"command","command":"other-tool done"}]}]},"other":{"keep":"me"}}
+JSON
+  cp "$SB/codex/hooks.json" "$SB/original.json"
+
+  iw install-hooks --agent codex "$SB/codex/hooks.json" >/dev/null 2>&1
+  assert_eq "a copy of the original" "$(cat "$SB/original.json")" "$(cat "$SB/codex/hooks.json.iwork-backup")"
+  assert_eq "the other tool's entries and keys are untouched, and iwork's are added" "other-tool register,other-tool done,keep=me,ev=PermissionRequest,PostToolUse,SessionEnd,SessionStart,Stop,UserPromptSubmit,iwork=6" "$(python3 - "$SB/codex/hooks.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+h = d["hooks"]
+other = [e["hooks"][0]["command"] for ev in ("SessionStart", "Stop") for e in h[ev] if "other-tool" in e["hooks"][0]["command"]]
+mine = sum(1 for ev in h.values() for e in ev for x in e["hooks"] if "--hook --agent codex" in x["command"])
+print(",".join(other), "keep=" + d["other"]["keep"], "ev=" + ",".join(sorted(h)), "iwork=%d" % mine, sep=",", end="")
+PY
+)"
+  assert_eq "SessionStart keeps the other tool's matcher" "startup|resume|clear" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["hooks"]["SessionStart"][0]["matcher"], end="")' "$SB/codex/hooks.json")"
+
+  cp "$SB/codex/hooks.json" "$SB/after-first.json"
+  iw install-hooks --agent codex "$SB/codex/hooks.json" >/dev/null 2>&1
+  assert_eq "a second run changes nothing" "$(cat "$SB/after-first.json")" "$(cat "$SB/codex/hooks.json")"
+  assert_eq "and the backup is still the original" "$(cat "$SB/original.json")" "$(cat "$SB/codex/hooks.json.iwork-backup")"
+  assert_fails "an unknown harness is refused" iw install-hooks --agent gemini "$SB/x.json"
+}
+
+test_setup_on_an_empty_machine_and_again() {
+  command -v python3 >/dev/null 2>&1 || { printf '    skip (no python3)\n'; return 0; }
+  rm -f "$SB/config"
+  mkdir -p "$SB_HOME/.claude" "$SB_HOME/.codex"
+  printf '%s\n' '{"model":"opus","statusLine":{"type":"command","command":"my-status"},"permissions":{"allow":["Bash(ls)"]}}' > "$SB_HOME/.claude/settings.json"
+  printf '%s\n' '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"other-tool register"}]}],"PostToolUse":[{"hooks":[{"type":"command","command":"other-tool working"}]}]}}' > "$SB_HOME/.codex/hooks.json"
+  local claude_before="" out=""
+  claude_before="$(cat "$SB_HOME/.claude/settings.json")"
+
+  out="$(iw setup --yes --skip login 2>&1)"
+  assert_eq "setup succeeds" "0" "$?"
+  assert_file "the config is written" "$SB/config"
+  assert_grep "with the repo dir" "IWORK_REPO_DIR=" "$SB/config"
+  assert_contains "the server is reported" "running at $SB_SERVER_URL" "$out"
+  assert_contains "claude is hooked" "hooks:    claude, codex" "$out"
+  assert_contains "the panel is linked" "panel:    $SB_SERVER_URL" "$out"
+  assert_contains "migration state is reported" "migrate:  nothing to move in" "$out"
+  assert_grep "claude's settings carry the hook" "iwork --hook" "$SB_HOME/.claude/settings.json"
+  assert_eq "claude's other settings are as they were" "opus,my-status,Bash(ls)" "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["model"], d["statusLine"]["command"], d["permissions"]["allow"][0], sep=",", end="")' "$SB_HOME/.claude/settings.json")"
+  assert_file "the original claude settings were kept" "$SB_HOME/.claude/settings.json.iwork-backup"
+  assert_eq "and are what they were" "$claude_before" "$(cat "$SB_HOME/.claude/settings.json.iwork-backup")"
+  assert_grep "codex has iwork's entries" "hook --agent codex" "$SB_HOME/.codex/hooks.json"
+  assert_grep "and the other tool's survive" "other-tool working" "$SB_HOME/.codex/hooks.json"
+  assert_file "with a backup" "$SB_HOME/.codex/hooks.json.iwork-backup"
+
+  local sums_before="" sums_after=""
+  sums_before="$(cksum "$SB/config" "$SB_HOME/.claude/settings.json" "$SB_HOME/.codex/hooks.json")"
+  out="$(iw setup --yes --skip login 2>&1)"
+  assert_eq "a second run succeeds" "0" "$?"
+  sums_after="$(cksum "$SB/config" "$SB_HOME/.claude/settings.json" "$SB_HOME/.codex/hooks.json")"
+  assert_eq "and changes nothing" "$sums_before" "$sums_after"
+  assert_contains "it reports what is in place" "config:   in place" "$out"
+  assert_contains "claude's hooks" "claude:   hooks in place" "$out"
+  assert_contains "codex's hooks" "codex:    hooks in place" "$out"
+  assert_no_grep_str "and offers nothing" "Will add" "$out"
+}
+
+test_setup_installs_the_login_service_once() {
+  printf '#!/bin/sh\nexit 0\n' > "$SB/okctl"
+  chmod +x "$SB/okctl"
+  local out=""
+  out="$(WANT_LAUNCHCTL="$SB/okctl" WANT_SYSTEMCTL="$SB/okctl" iw setup --yes --skip claude --skip codex 2>&1)"
+  assert_eq "setup succeeds" "0" "$?"
+  assert_contains "it says what it installs" "does not start at login" "$out"
+  assert_contains "and that it did" "starts at login" "$out"
+  out="$(WANT_LAUNCHCTL="$SB/okctl" WANT_SYSTEMCTL="$SB/okctl" iw setup --yes --skip claude --skip codex 2>&1)"
+  assert_contains "the second run only reports it" "login:    iworkd starts at login" "$out"
+  assert_no_grep_str "and installs nothing" "Installed" "$out"
+}
+
+test_setup_without_a_server_binary_or_go_says_so() {
+  local out="" rc=0 shortpath="$SB/bin:/usr/bin:/bin"
+  PATH="$shortpath" command -v go >/dev/null 2>&1 && { printf '    skip (go is in the base PATH)\n'; return 0; }
+  out="$(PATH="$shortpath" WANT_SERVER_URL=http://127.0.0.1:9 WANT_SERVER_BIN="$SB/no-such-iworkd" iw setup --yes --skip claude --skip codex 2>&1)" || rc=$?
+  assert_eq "setup reports it is unfinished" "1" "$rc"
+  assert_contains "Go is named as what is missing" "needs Go" "$out"
+  assert_contains "with where to get it" "go.dev/dl" "$out"
+}
+
+test_setup_skips_a_harness_that_is_not_installed() {
+  rm -f "$SB/bin/codex"
+  local out=""
+  out="$(PATH="$SB/bin:/usr/bin:/bin" iw setup --yes --skip login --skip claude 2>&1)"
+  assert_contains "it says so" "codex:    not installed here" "$out"
+  assert_no_file "and creates nothing" "$SB_HOME/.codex"
+}
+
 # --- runner -------------------------------------------------------------------
 
 echo "iwork tests  ($IWORK_SRC)"
 echo ""
 
-trap 'stop_watchdog' EXIT
+# An interrupted run leaves no sandbox server or tmux server behind.
+cleanup_on_exit() {
+  stop_watchdog
+  if [[ -n "$SB" ]]; then
+    stop_autostarted_iworkd
+    stop_iworkd
+    tmux_kill_server
+  fi
+  [[ -n "$IWORKD_DIR" ]] && rm -rf "$IWORKD_DIR"
+  return 0
+}
+trap cleanup_on_exit EXIT
 start_watchdog
 
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do

@@ -1,0 +1,21 @@
+{{define "content"}}
+<div class="page-head">
+  <div class="title-line"><h1>Settings</h1><span class="muted small">shared by every machine on this database</span></div>
+  <div class="head-meta"><a href="/agents">Agents</a> <span class="muted small">agent types, task templates, and which ones masters and new tasks start as</span></div>
+</div>
+<form method="post" action="/settings" hx-post="/settings" hx-swap="none" class="settings">
+  {{range .Groups}}<section class="set-sec">
+    <h2>{{.Name}}</h2>
+    {{if eq .Name "Browser notifications"}}<div class="set-row" id="notify-here">
+      <div class="set-what"><label>In this browser</label><p class="muted small set-help">Each browser is turned on by itself, and shows them while iwork is open in a tab. What is chosen below counts for all of them.</p></div>
+      <div class="set-in"><button type="button" class="mini" data-notify="on" hidden>Turn on</button><button type="button" class="mini quiet" data-notify="test" hidden>Send a test</button><button type="button" class="mini quiet" data-notify="off" hidden>Turn off</button><span class="muted small" data-notify-state></span></div>
+    </div>{{end}}
+    {{range .Settings}}<div class="set-row">
+      <div class="set-what"><label for="set-{{.Key}}">{{.Label}}</label>{{with .Help}}<p class="muted small set-help">{{.}}</p>{{end}}</div>
+      <div class="set-in">{{if eq .Kind "list"}}<input id="set-{{.Key}}" name="{{.Key}}" value="{{.Value}}" placeholder="none" autocomplete="off" spellcheck="false">{{else if eq .Kind "bool"}}<select id="set-{{.Key}}" name="{{.Key}}"><option value="on"{{if eq .Value "on"}} selected{{end}}>on</option><option value="off"{{if eq .Value "off"}} selected{{end}}>off</option></select>{{else if eq .Kind "model"}}<select id="set-{{.Key}}" name="{{.Key}}" class="model-pick">{{range .Opts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select><input name="{{.Key}}_other" class="model-other" placeholder="model id" aria-label="{{.Label}}: model id" autocomplete="off" spellcheck="false" hidden>{{else if eq .Kind "agenttype"}}<select id="set-{{.Key}}" name="{{.Key}}">{{range .Opts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select>{{else if eq .Kind "choice"}}{{$v := .Value}}<select id="set-{{.Key}}" name="{{.Key}}">{{range .Options}}<option value="{{.}}"{{if eq . $v}} selected{{end}}>{{.}}</option>{{end}}</select>{{else}}<input id="set-{{.Key}}" name="{{.Key}}" type="number" min="{{.Min}}" max="{{.Max}}" step="1" value="{{.Value}}" required>{{end}}{{with .Unit}} <span class="muted small">{{.}}</span>{{end}}
+        <span class="muted small set-def">{{if .IsDefault}}default{{else}}default: {{if .Default}}{{.Default}}{{else}}none{{end}}{{end}}{{if .ZeroMeans}}; 0 is {{.ZeroMeans}}{{end}}</span></div>
+    </div>{{end}}
+  </section>{{end}}
+  <div class="set-go"><button class="mini">Save</button></div>
+</form>
+{{end}}

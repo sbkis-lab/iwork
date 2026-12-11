@@ -1,0 +1,56 @@
+{{define "content"}}
+{{$t := .T}}
+<p class="crumbs"><a href="/agents#reviews">Agents</a></p>
+<h1>{{if .New}}New review template{{else}}{{$t.Name}} {{if $t.Builtin}}{{if $t.Edited}}<span class="badge working">edited</span>{{else}}<span class="badge">built in</span>{{end}}{{end}}{{if .Active}} <span class="badge working">new reviews use it</span>{{end}}{{end}}</h1>
+{{with .Error}}<p class="error">{{.}}</p>{{end}}
+<p class="muted small">A review template is the agent that leads a code review and the agents that read the change beside it. The leader writes the overview and the stories, records findings and checks the others' findings; it is the one you talk to. iwork gives every agent the change, the tools and the rules for writing to you. Who each agent is (its instructions, model and effort) is its agent type; what it looks at in this review is written here. A review keeps the template it was read with.</p>
+<form method="post" action="/agents/reviews/{{if .New}}new{{else}}{{$t.Slug}}{{end}}" hx-post="/agents/reviews/{{if .New}}new{{else}}{{$t.Slug}}{{end}}" hx-push-url="true" hx-headers='{"X-Iwork-Nav":"1"}' class="stack wide">
+  {{if .New}}<label>Slug <input name="slug" required pattern="[a-z0-9][a-z0-9-]{0,39}" placeholder="with-security" value="{{$t.Slug}}" autocomplete="off" spellcheck="false"></label>{{end}}
+  <label>Name <input name="name" required maxlength="80" value="{{$t.Name}}"></label>
+  <label>Description <textarea name="description" rows="2" maxlength="600">{{$t.Description}}</textarea></label>
+  <fieldset class="choices">
+    <legend>Leader</legend>
+    <label>Agent type <select name="lead">{{range .LeadOpts}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+    <label>Its task <span class="small">what it does in a review, step by step. iwork adds who else reads the change, or, when nobody does, that bugs are its to find too.</span>
+      <textarea name="lead_task" rows="14" required spellcheck="false" class="mono">{{$t.LeadTask}}</textarea></label>
+  </fieldset>
+  <fieldset class="choices">
+    <legend>Agents beside the leader</legend>
+    <p class="small muted">Each reads the same change at the same time and records findings, which the leader checks before you see them. Leave repos and paths empty for an agent that reads every change; with them, it reads only changes in those repositories, or that touch a matching file (<code>*.vue</code>, <code>migrations/</code>, <code>app/billing/*.py</code>).</p>
+    <table class="tasks members rmembers" id="members">
+    <tbody>{{range .Members}}{{template "rmemberrow" .}}{{end}}</tbody>
+    </table>
+    <p class="quiet-line" id="members-none"{{if .Members}} hidden{{end}}>Nobody beside the leader: it reads every change alone, and looks for bugs too.</p>
+    <template id="member-new">{{template "rmemberrow" .NewRow}}</template>
+    <div><button type="button" class="mini" id="member-add">+ Add an agent</button></div>
+  </fieldset>
+  <div><button>Save</button></div>
+</form>
+{{if not .New}}<section class="panel" id="stats">
+  <h2>How its agents did</h2>
+  <p class="muted small">The last {{.StatsDays}} days, from the {{.Decided}} review{{if ne .Decided 1}}s{{end}} read with this template where you sent or set aside a finding. <b>Sent</b> counts findings you added to a review or sent to the agent; <b>only it</b>, sent ones no other agent pointed at; <b>fixed</b>, sent ones the author fixed. The cost is of that agent reading and checking those changes, not of your conversations with the master.</p>
+  {{if .Stats}}<table class="tasks">
+  <thead><tr><th>Agent</th><th>Reviews</th><th>Raised</th><th>Sent</th><th>Only it</th><th>Fixed</th><th>Set aside</th><th>Cost</th><th>Sent per $</th></tr></thead>
+  <tbody>{{range .Stats}}<tr><td>{{.Name}}</td><td>{{.Reviews}}</td><td>{{.Raised}}</td><td>{{.Picked}}</td><td>{{.Alone}}</td><td>{{.Fixed}}</td>
+    <td>{{.Dismissed}}{{with .ReasonsText}} <span class="muted small">({{.}})</span>{{end}}</td>
+    <td>${{printf "%.2f" .CostUSD}}</td><td>{{if .CostUSD}}{{printf "%.1f" .PerDollar}}{{else}}<span class="muted">-</span>{{end}}</td></tr>{{end}}</tbody>
+  </table>{{else}}<p class="quiet-line">Nothing to count yet: decide a review read with it.</p>{{end}}
+</section>
+<div class="row-acts">
+{{if not .Active}}<form method="post" action="/agents/reviews/{{$t.Slug}}/use" hx-post="/agents/reviews/{{$t.Slug}}/use" hx-swap="none" class="inline"><button class="mini">Use for new reviews</button></form>{{end}}
+<a class="button mini quiet" href="/agents/reviews/new?from={{$t.Slug}}">Copy into a new template</a>
+{{if and $t.Builtin $t.Edited}}<form method="post" action="/agents/reviews/{{$t.Slug}}/reset" hx-post="/agents/reviews/{{$t.Slug}}/reset" hx-swap="none" class="inline"><button class="quiet">Back to iwork's default</button></form>{{end}}
+{{if not $t.Builtin}}<form method="post" action="/agents/reviews/{{$t.Slug}}/delete" hx-post="/agents/reviews/{{$t.Slug}}/delete" hx-swap="none" class="inline"><button class="quiet">Delete</button></form>{{end}}
+</div>{{end}}
+{{end}}
+
+{{define "rmemberrow"}}<tr class="member"><td><input type="hidden" name="member_pos" value="{{.Position}}"><div class="rm-grid">
+  <label>Name <input name="member_key" value="{{.Key}}" placeholder="security" pattern="[a-z0-9][a-z0-9-]{0,39}" autocomplete="off" spellcheck="false"></label>
+  <label>Agent type <select name="member_type">{{range .Types}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+  <label>Reads <select name="member_when"><option value="always"{{if not .SkipSmall}} selected{{end}}>every change</option><option value="not-small"{{if .SkipSmall}} selected{{end}}>not small changes</option></select></label>
+  <label class="rm-wide">What it looks at <textarea name="member_lens" rows="4" placeholder="Permissions and tenancy: who can call each new endpoint, and whether one customer can reach another's data.">{{.Lens}}</textarea></label>
+  <label>Only in repos <input name="member_repos" value="{{.ReposText}}" placeholder="accounting-api, rent-api" autocomplete="off"></label>
+  <label>Only when these change <input name="member_paths" value="{{.PathsText}}" placeholder="migrations/, *.vue" autocomplete="off"></label>
+</div></td>
+  <td class="member-acts"><button type="button" class="mini quiet" data-move="-1" title="Move up" aria-label="Move up">↑</button><button type="button" class="mini quiet" data-move="1" title="Move down" aria-label="Move down">↓</button><button type="button" class="mini quiet" data-remove title="Remove" aria-label="Remove">×</button></td>
+</tr>{{end}}

@@ -1,0 +1,294 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content='{"scrollIntoViewOnBoost":false,"historyCacheSize":12}'>
+<title>{{.Title}} · iwork</title>
+<meta name="iwork-asset" content="{{asset}}">
+<link rel="stylesheet" href="/static/app.css?v={{asset}}">
+<script src="/static/htmx.min.js"></script>
+<script src="/static/idiomorph-ext.min.js"></script>
+<script src="/static/app.js?v={{asset}}" defer></script>
+</head>
+<body hx-boost="true" hx-ext="morph">
+<header class="top">
+  <button type="button" class="menu" id="menu" aria-label="Show navigation" aria-controls="side" aria-expanded="false">{{template "ico" "menu"}}</button>
+  <a class="brand" href="/">iwork</a>
+  <button type="button" class="jump" id="jump" aria-haspopup="dialog" title="Jump to a project, task, PR or todo">{{template "ico" "search"}}<span class="jl">Jump to project, task, PR…</span><kbd>⌘K</kbd></button>
+  <button type="button" class="askbtn" id="ask-open" aria-controls="as-drawer" aria-expanded="false" title="Ask iwork">Ask</button>
+  <span class="grow"></span>
+  {{if multi}}{{with .Me}}<span id="machine" class="machine" title="This panel's machine">{{.Name}}</span>{{end}}{{end}}
+  <span id="limits" class="limits" hx-get="/limits/chips" hx-trigger="every 60s" hx-swap="morph:innerHTML">{{template "limitchips" .LimitChips}}</span>
+  <span id="tools" class="tools" hx-get="/tools/chips" hx-trigger="iwork:tool from:body throttle:2s, every 15s" hx-swap="morph:innerHTML">{{template "toolchips" .Tools}}</span>
+  <span id="live" class="live" title="Live updates">offline</span>
+</header>
+{{with .Flash}}<div class="flash" role="status"><span>{{.}}</span><button type="button" class="mini quiet flash-x">dismiss</button></div>{{end}}
+<div class="shell" hx-history-elt>
+<nav id="side" class="side" aria-label="Projects and tasks"{{if .Boosted}} hx-swap-oob="outerHTML"{{end}}{{with .Nav}} hx-get="/nav?{{.Refresh}}" hx-trigger="iwork:any from:body throttle:1500ms, every 60s" hx-swap="morph:innerHTML"{{end}}>{{with .Nav}}{{template "nav" .}}{{end}}</nav>
+<main id="main" data-project="{{with .Project}}{{.}}{{end}}" data-here="{{with .Here}}{{.}}{{end}}"{{if .Live}} hx-get="{{.Self}}" hx-trigger="iwork:changed from:body throttle:750ms{{with .Poll}}, every {{.}}{{end}}" hx-select="#main" hx-swap="morph:outerHTML" hx-disinherit="hx-select hx-swap"{{end}}>
+{{template "content" .}}
+</main>
+</div>
+<div id="switcher" class="switcher" hidden>
+  <div class="sw-box" role="dialog" aria-modal="true" aria-label="Jump to">
+    <input id="sw-q" type="text" placeholder="Jump to a project, task, PR or todo" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="sw-list" aria-autocomplete="list">
+    <ul id="sw-list" role="listbox" aria-label="Matches"></ul>
+    <div class="sw-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> go</span><span><kbd>⌘</kbd><kbd>Enter</kbd> ask iwork</span><span><kbd>⌘</kbd><kbd>J</kbd> assistant</span><span><kbd>Esc</kbd> close</span><span><kbd>N</kbd> next waiting</span><span><kbd>G</kbd> <kbd>P</kbd> project</span></div>
+  </div>
+</div>
+{{template "drawer" .}}
+<div id="selbar" class="selbar" role="region" aria-label="Selection" hidden>
+  <span class="n"></span>
+  <span class="g" data-g="todo">
+    <button type="button" class="mini" hx-post="/todos/bulk" hx-vals='{"action":"done"}' hx-swap="none" data-bulk="todo" data-opt="done">done</button>
+    <button type="button" class="mini quiet" hx-post="/todos/bulk" hx-vals='{"action":"drop"}' hx-swap="none" data-bulk="todo" data-opt="drop">drop</button>
+    <button type="button" class="mini quiet" hx-post="/todos/bulk" hx-vals='{"action":"queue"}' hx-swap="none" data-bulk="todo" data-opt="queue">queue</button>
+    <button type="button" class="mini quiet" hx-post="/todos/bulk" hx-vals='{"action":"unqueue"}' hx-swap="none" data-bulk="todo" data-opt="unqueue">unqueue</button>
+    <button type="button" class="mini quiet" hx-post="/todos/bulk" hx-vals='{"action":"reopen"}' hx-swap="none" data-bulk="todo" data-opt="reopen">reopen</button>
+    <select name="kind" hx-post="/todos/bulk" hx-vals='{"action":"kind"}' hx-trigger="change" hx-swap="none" data-bulk="todo" aria-label="Set the kind of the selected"><option value="">kind</option>{{range kinds}}<option>{{.}}</option>{{end}}<option>unsorted</option></select>
+    <details class="up" id="selbar-after"><summary class="mini quiet">after…</summary><span class="pop"><input name="after" data-after data-say="Name what they wait for, or use no gate." placeholder="api#12 merges, 2026-01-31, or words" size="28" aria-label="Condition"><button type="button" class="mini" hx-post="/todos/bulk" hx-vals='{"action":"gate"}' hx-include="[data-after]" data-needs="[data-after]" hx-swap="none" data-bulk="todo">set</button><button type="button" class="mini quiet" hx-post="/todos/bulk" hx-vals='{"action":"gate","after":""}' hx-params="none" hx-swap="none" data-bulk="todo">no gate</button></span></details>
+  </span>
+  <span class="g" data-g="entry">
+    <details class="up" id="selbar-revoke"><summary class="mini quiet">revoke…</summary><span class="pop"><input name="reason" data-reason data-say="Say why they are revoked." placeholder="Why none of them hold" size="28" aria-label="Reason"><button type="button" class="mini" hx-post="/log/bulk" hx-include="[data-reason]" data-needs="[data-reason]" hx-swap="none" data-bulk="entry" data-opt="revoke">Revoke</button></span></details>
+  </span>
+  <span class="msg" role="status"></span>
+  <button type="button" class="mini quiet" data-do="clear">clear selection</button>
+</div>
+<div id="toast" class="toast" role="alert" hidden></div>
+<a id="go" href="/" hidden tabindex="-1" aria-hidden="true"></a>
+</body>
+</html>{{end}}
+
+{{define "state"}}{{if eq . "waiting"}}<span class="badge waiting" title="Waiting for you">waiting</span>{{else if eq . "working"}}<span class="badge working">working</span>{{else if eq . "background"}}<span class="badge background" title="Its turn ended while background work it started still runs; it resumes when that reports">background</span>{{else if eq . "idle"}}<span class="badge idle">idle</span>{{end}}{{end}}
+
+{{define "sstate"}}{{if and .Attn (not .Attn.Needs)}}<span class="badge idle quiet-badge" title="{{.Attn.Tip}}">{{.Attn.Label}}</span>{{else}}{{template "state" .State}}{{end}}{{end}}
+
+{{define "qtext"}}<span class="q" title="{{.Ref}}">{{.Text}}</span>{{with .Recommendation}}<span class="rec" title="What the agent recommends">recommends: {{.}}</span>{{end}}{{end}}
+
+{{define "qacts"}}<span class="qacts"><button type="button" class="mini quiet" hx-post="/questions/{{.ID}}/answered" hx-swap="none" title="You answered it yourself">answered</button><button type="button" class="mini quiet" hx-post="/questions/{{.ID}}/dismiss" hx-swap="none" title="It needs no answer">dismiss</button></span>{{end}}
+
+{{/* The answers to one session's open questions, sent as one message typed into its agent. Enter in a box sends that question (app.js); buttons in the form say which. */}}
+{{define "qform"}}{{$f := .}}<form class="qans" id="qf-{{.SessionID}}" method="post" action="/s/{{.SessionID}}/answers" hx-post="/s/{{.SessionID}}/answers" hx-swap="none">
+  {{range .Held}}<div class="qfail" role="alert"><span>Not sent yet: {{.Error}}.</span> <details class="qmore" id="qfm-{{.ID}}"><summary>the message</summary><pre class="sentmsg">{{.Text}}</pre></details><span class="qacts"><button type="button" class="mini quiet" hx-post="/messages/{{.ID}}/dismiss" hx-swap="none" title="Never send it">cancel</button></span></div>{{end}}
+  {{range .Failed}}<div class="qfail" role="alert"><span>Not delivered: {{.Error}}</span> <details class="qmore" id="qfm-{{.ID}}"><summary>the message</summary><pre class="sentmsg">{{.Text}}</pre></details><span class="qacts"><button type="button" class="mini quiet" data-copy="{{.Text}}" title="Copy it to paste into the session">copy</button><button type="button" class="mini quiet" hx-post="/messages/{{.ID}}/dismiss" hx-swap="none">dismiss</button></span></div>{{end}}
+  {{with .Rows}}{{template "qrow" index . 0}}{{with slice . 1}}{{if $f.Lead}}<details class="qmore" id="qm-{{$f.SessionID}}"><summary>{{len .}} more question{{if ne (len .) 1}}s{{end}}</summary>{{range .}}{{template "qrow" .}}{{end}}</details>{{else}}{{range .}}{{template "qrow" .}}{{end}}{{end}}{{end}}
+  {{if gt (len .) 1}}<div class="qsend">{{if eq $f.Mode "send"}}<button name="all" value="1" class="mini" title="Send every answer you typed, as one message">Send answers</button>{{else if eq $f.Mode "copy"}}<button type="button" class="mini" data-copy-answers title="Copy every answer you typed, as one message">Copy answers</button>{{end}}</div>{{end}}{{end}}
+  {{if eq .Mode "copy"}}<p class="small muted qnote">{{.Note}}</p>{{end}}
+</form>{{end}}
+
+{{define "qrow"}}<div class="qa" data-q="{{.Q.Text}}">
+  {{if .ShowText}}<div class="qa-t">{{template "qtext" .Q}}{{if .Q.Ended}} <span class="muted small" title="The session it was asked in ended">session ended</span>{{end}}</div>{{end}}
+  {{if .Queued}}<div class="qa-wait"><span class="badge queued" title="{{.Queued.First}}">queued</span> <span class="muted small">{{if .Queued.Error}}not sent yet: {{.Queued.Error}}{{else}}delivered when the agent's turn ends{{end}}</span> <button type="button" class="mini quiet" hx-post="/messages/{{.Queued.ID}}/dismiss" hx-swap="none" title="Never send it">cancel</button></div>
+  {{else if .Mode}}<div class="qa-in"><textarea name="a{{.Q.ID}}" rows="1" data-qid="{{.Q.ID}}" data-mode="{{.Mode}}" placeholder="Answer the agent (Enter sends, Shift+Enter for a new line)" aria-label="Your answer to {{.Q.Ref}}"></textarea>
+    {{if eq .Mode "send"}}<button name="only" value="{{.Q.ID}}" class="mini" title="Send this answer to the agent">Send</button>{{with .Q.Recommendation}}<button name="use" value="{{$.Q.ID}}" class="mini quiet" title="Sends: Agreed: {{.}}">Use the recommendation</button>{{end}}{{else}}<button type="button" class="mini" data-copy-answers="{{.Q.ID}}" title="Copy the question and your answer, to paste into the session">Copy</button>{{end}}
+    {{if .Acts}}{{template "qacts" .Q}}{{end}}</div>
+  {{else if .Acts}}{{template "qacts" .Q}}{{end}}
+</div>{{end}}
+
+{{define "agenthead"}}<colgroup><col class="w-state"><col class="w-task"><col class="w-proj"><col>{{if multi}}<col class="w-mach">{{end}}<col class="w-dur"></colgroup>{{end}}
+
+{{define "agent"}}<tr>
+  <td>{{template "sstate" .}}</td>
+  <td>{{if eq .Role "master"}}<a href="/p/{{.ProjectID}}" title="The project's master session"><strong>master</strong></a>{{else if .TaskID}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{else}}<a href="/s/{{.ID}}" title="A session in the project's workspace that is not its master">project session</a>{{end}}{{with .Info.Short}} <span class="muted am">{{.}}</span>{{end}}{{with .Background}} <span class="bg-note">{{.}}</span>{{end}}</td>
+  <td class="c-proj">{{if .ProjectName}}<a href="/p/{{.ProjectID}}" title="{{.ProjectName}}">{{.ProjectName}}</a>{{else}}<span class="muted">no project</span>{{end}}</td>
+  <td title="{{.Last.Text}}">{{if .Last.Text}}<span class="muted">{{ago .Last.At}}</span> <span class="kind k-{{.Last.Kind}}">{{.Last.Kind}}</span> {{.Last.Text}}{{else}}<span class="muted">nothing recorded yet</span>{{end}}</td>
+  {{if multi}}<td class="muted" title="{{.ServerName}}">{{.ServerName}}{{if .Pane}} · {{.Pane}}{{end}}</td>{{end}}
+  <td class="num" title="{{.State}} since {{.StateAt}}{{if .Pane}}, pane {{.Pane}}{{end}}">{{if .Unknown}}<span class="warn" title="Its machine stopped reporting">?</span> {{end}}{{dur .StateAt}}</td>
+</tr>{{end}}
+
+{{define "agents"}}{{if .}}<table class="grid agents">{{template "agenthead"}}<tbody>{{range .}}{{template "agent" .}}{{end}}</tbody></table>{{end}}{{end}}
+
+{{define "where"}}{{if .TaskID}}<a class="chip" href="/t/{{.TaskID}}">{{.TaskName}}</a>{{end}}{{end}}
+
+{{define "entry"}}<li data-row="entry" class="row{{if ne .Status "active"}} inactive{{end}}">
+  <time title="{{.At}}">{{ago .At}}</time>
+  <div class="clamp" data-key="e{{.ID}}">{{template "entrysel" .}}{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{template "entrytext" .}}</div>
+  {{template "entryacts" .}}
+</li>{{end}}
+
+{{define "entry-here"}}<li data-row="entry-here" class="row{{if ne .Status "active"}} inactive{{end}}">
+  <time title="{{.At}}">{{ago .At}}</time>
+  <div class="clamp" data-key="e{{.ID}}">{{template "entrysel" .}}{{template "where" .}}{{template "entrytext" .}}</div>
+  {{template "entryacts" .}}
+</li>{{end}}
+
+{{define "logline"}}<li data-row="logline" class="row{{if ne .Status "active"}} inactive{{end}}" id="d{{.ID}}">
+  <time title="{{.At}}">{{ago .At}}</time>
+  <div class="clamp" data-key="e{{.ID}}">{{template "entrysel" .}}<span class="kind k-{{.Kind}}">{{.Kind}}</span>{{template "where" .}}{{template "entrytext" .}}</div>
+  {{template "entryacts" .}}
+</li>{{end}}
+
+{{define "entrytext"}}{{if eq .Status "revoked"}}<span class="revnote" title="{{.StatusAt}}{{with .StatusBy}} by {{.}}{{end}}">revoked{{with .StatusReason}}: {{.}}{{end}}</span> {{else if eq .Status "superseded"}}<span class="revnote">replaced by <a href="{{if .ProjectID}}/p/{{.ProjectID}}?kind={{.Kind}}{{else}}/t/{{.TaskID}}{{end}}#d{{.ReplacedBy}}" title="{{.Replacement}}">d{{.ReplacedBy}}</a></span> {{end}}<span class="txt">{{.Text}}</span>{{if .Replaces}} <span class="muted" title="Replaces d{{.Replaces}}">(revised)</span>{{end}}{{if multi}}{{with .ServerName}} <span class="muted">· {{.}}</span>{{end}}{{end}}{{end}}
+
+{{define "entryacts"}}{{if and (eq .Kind "decision") (eq .Status "active")}}<span class="acts">
+  <details class="pop" id="rv-{{.ID}}"><summary class="minibtn" title="Withdraw it, with a reason">revoke</summary>
+    <form method="post" action="/log/{{.ID}}/revoke" hx-post="/log/{{.ID}}/revoke" hx-target="closest [data-row]" hx-swap="outerHTML" data-opt="revoke"><input name="reason" required placeholder="Why it no longer holds" aria-label="Reason"><button class="mini">Revoke {{.Ref}}</button></form></details>
+  <details class="pop" id="ch-{{.ID}}"><summary class="minibtn" title="Record new text in its place">change</summary>
+    <form method="post" action="/log/{{.ID}}/revise" hx-post="/log/{{.ID}}/revise" hx-target="closest [data-row]" hx-swap="outerHTML"><textarea name="text" rows="4" required aria-label="New text">{{.Text}}</textarea><button class="mini">Replace {{.Ref}}</button></form></details>
+</span>{{end}}{{end}}
+
+{{define "todo"}}<li data-row="todo" class="row todo s-{{.Status}}{{template "gatecls" .}}" title="{{.Handle}}">
+  <time title="{{.CreatedAt}}">{{ago .CreatedAt}}</time>
+  <div class="clamp" data-key="d{{.ID}}">{{template "todosel" .}}{{template "todokind" .}}{{template "todogate" .}}{{if .ProjectID}}<a class="chip p" href="/p/{{.ProjectID}}">{{.ProjectName}}</a>{{end}}{{template "where" .}}{{template "todobadges" .}}{{.Text}}</div>
+  {{template "todoacts" .}}
+</li>{{end}}
+
+{{define "todo-here"}}<li data-row="todo-here" class="row todo s-{{.Status}}{{template "gatecls" .}}" title="{{.Handle}}">
+  <time title="{{.CreatedAt}}">{{ago .CreatedAt}}</time>
+  <div class="clamp" data-key="d{{.ID}}">{{template "todosel" .}}{{template "todokind" .}}{{template "todogate" .}}{{template "where" .}}{{template "todobadges" .}}{{.Text}}</div>
+  {{template "todoacts" .}}
+</li>{{end}}
+
+{{define "todobadges"}}{{if eq .Status "open"}}{{if .AssignedTaskID}}<a class="badge working" href="/t/{{.AssignedTaskID}}" title="{{if .AssignedSession}}Taken by session {{short .AssignedSession}}{{else}}Assigned{{end}} {{.AssignedAt}}">in progress: {{.AssignedTaskName}} · {{if .AssignedSession}}taken{{else}}assigned{{end}} {{ago .AssignedAt}}</a> {{else if .QueuedAt}}<span class="badge queued" title="Queued {{.QueuedAt}}">queued</span> {{end}}{{with .ReturnedFromTaskName}}<a class="badge back" href="/t/{{$.ReturnedFromTaskID}}" title="Its task closed with it still open">back from {{.}}</a> {{end}}{{end}}{{end}}
+
+{{define "gatecls"}}{{if .Waiting}} gated{{else if .Ready}} ready{{end}}{{end}}
+
+{{/* A todo's kind, and on an open one the picker that sorts it: the chip opens the kinds inline, one click sets one. */}}
+{{/* The tick that puts a row in the selection app.js acts on in bulk, and the one in a list's header that ticks the list. */}}
+{{define "todosel"}}<input type="checkbox" class="sel" data-t="todo" value="{{.ID}}" aria-label="Select {{.Handle}}">{{end}}
+{{define "entrysel"}}{{if and (eq .Kind "decision") (eq .Status "active")}}<input type="checkbox" class="sel" data-t="entry" value="{{.ID}}" aria-label="Select {{.Ref}}">{{end}}{{end}}
+{{define "selall"}}<input type="checkbox" class="selall" data-t="{{.}}" aria-label="Select all" title="Select all">{{end}}
+
+{{define "todokind"}}{{if eq .Status "open"}}<details class="kp" id="kp-{{.ID}}"><summary class="tk tk-{{or .Kind "none"}}" title="{{if .Kind}}Change its kind{{else}}Sort it: fix, improve, check or decide{{end}}">{{or .Kind "unsorted"}}</summary><form method="post" action="/todos/{{.ID}}/kind" hx-post="/todos/{{.ID}}/kind" hx-target="closest [data-row]" hx-swap="outerHTML">{{$k := .Kind}}{{range kinds}}{{if ne . $k}}<button name="kind" value="{{.}}" class="tk tk-{{.}}">{{.}}</button>{{end}}{{end}}{{if .Kind}}<button name="kind" value="unsorted" class="tk tk-none">unsorted</button>{{end}}</form></details>{{else}}{{with .Kind}}<span class="tk tk-{{.}}">{{.}}</span>{{end}}{{end}}{{end}}
+
+{{define "todogate"}}{{with .Gate}}{{if $.Waiting}}<span class="gate wait" title="Waiting: it cannot be queued until {{.Until}}">{{gateLabel .}}</span>{{if eq .Kind "manual"}}<form class="inl" method="post" action="/todos/{{$.ID}}/open-gate" hx-post="/todos/{{$.ID}}/open-gate" hx-target="closest [data-row]" hx-swap="outerHTML"><button class="mini quiet" title="What it waited for has happened: open its gate">it happened</button></form>{{end}} {{else if $.Ready}}<span class="gate ready" title="Ready: {{.Opened}}">{{gateDone .}}</span> {{end}}{{end}}{{template "gateedit" .}}{{end}}
+
+{{/* Set, change or clear an open todo's gate: the chip opens an input that takes what 'iwork todo --after' does. */}}
+{{define "gateedit"}}{{if eq .Status "open"}}<details class="kp" id="gp-{{.ID}}"><summary class="tk tk-none" title="{{if .Gate}}Change what it waits for{{else}}Hold it back until something happens{{end}}">after…</summary><form method="post" action="/todos/{{.ID}}/gate" hx-post="/todos/{{.ID}}/gate" hx-target="closest [data-row]" hx-swap="outerHTML"><input name="after" required value="{{with .Gate}}{{.Text}}{{end}}" placeholder="api#12 merges, 2026-01-31, or words" size="26"> <button class="mini">set</button></form></details>{{if .Gate}}<form class="inl" method="post" action="/todos/{{.ID}}/gate" hx-post="/todos/{{.ID}}/gate" hx-target="closest [data-row]" hx-swap="outerHTML"><input type="hidden" name="after" value=""><button class="mini quiet" title="Remove its gate">clear</button></form>{{end}} {{end}}{{end}}
+
+{{define "todoacts"}}<span class="acts">
+  {{if eq .Status "open"}}<form method="post" action="/todos/{{.ID}}/done" hx-post="/todos/{{.ID}}/done" hx-target="closest [data-row]" hx-swap="outerHTML" data-opt="done"><button class="mini" title="Mark done">done</button></form><form method="post" action="/todos/{{.ID}}/drop" hx-post="/todos/{{.ID}}/drop" hx-target="closest [data-row]" hx-swap="outerHTML" data-opt="drop"><button class="mini quiet" title="Drop it">drop</button></form>{{template "queuebtn" .}}
+  {{else}}<span class="badge">{{.Status}}</span><form method="post" action="/todos/{{.ID}}/reopen" hx-post="/todos/{{.ID}}/reopen" hx-target="closest [data-row]" hx-swap="outerHTML" data-opt="reopen"><button class="mini quiet">reopen</button></form>{{end}}
+</span>{{end}}
+
+{{define "queuebtn"}}{{if .AssignedTaskID}}<form method="post" action="/todos/{{.ID}}/queue" hx-post="/todos/{{.ID}}/queue" hx-target="closest [data-row]" hx-swap="outerHTML" data-opt="release"><button class="mini quiet" title="Take it back from {{.AssignedTaskName}} into the queue">requeue</button></form>{{else if .QueuedAt}}<form method="post" action="/todos/{{.ID}}/unqueue" hx-post="/todos/{{.ID}}/unqueue" hx-target="closest [data-row]" hx-swap="outerHTML" data-opt="unqueue"><button class="mini quiet" title="Take it out of the work queue">unqueue</button></form>{{else}}<form method="post" action="/todos/{{.ID}}/queue" hx-post="/todos/{{.ID}}/queue" hx-target="closest [data-row]" hx-swap="outerHTML" data-opt="queue"><button class="mini quiet" title="Put it in the work queue">queue</button></form>{{end}}{{end}}
+
+{{/* The work queue: one GET form to /new, so ticked todos become a new task's brief; a row's own buttons post elsewhere with formaction. */}}
+{{define "todorow"}}<tr data-row="todorow" class="s-{{.Status}}{{template "gatecls" .}}">
+    <td class="muted" title="{{.CreatedAt}}">{{ago .CreatedAt}}</td>
+    <td class="muted"><code>{{.Handle}}</code></td>
+    <td>{{if .ProjectID}}<a href="/p/{{.ProjectID}}" title="{{.ProjectName}}">{{.ProjectName}}</a>{{end}}</td>
+    <td>{{if .TaskID}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}">{{.TaskName}}</a>{{else}}<span class="muted">project</span>{{end}}</td>
+    <td class="wrap"><div class="clamp" data-key="d{{.ID}}">{{template "todosel" .}}{{template "todokind" .}}{{template "todogate" .}}{{.Text}}</div>{{if or .Supersedes .ClosedAt (and multi .ServerName)}}<div class="muted small">{{if .Supersedes}}supersedes <code>{{.Supersedes}}</code> {{end}}{{if .ClosedAt}}closed {{ago .ClosedAt}}{{with .ClosedBy}} by {{.}}{{end}} {{end}}{{if multi}}{{.ServerName}}{{end}}</div>{{end}}</td>
+    <td>{{template "todoacts" .}}</td>
+  </tr>{{end}}
+
+{{define "queuerow"}}<li data-row="queuerow" class="row q">
+  <input type="checkbox" class="sel" data-t="todo" name="todo" value="{{.ID}}" aria-label="Select {{.Handle}}" title="{{.Handle}}">
+  <div class="clamp" data-key="q{{.ID}}">{{template "todokind" .}}{{template "todogate" .}}{{template "where" .}}{{if not .QueuedAt}}<span class="badge unqueued" title="Open, not in the queue">not queued</span> {{end}}{{with .ReturnedFromTaskName}}<a class="badge back" href="/t/{{$.ReturnedFromTaskID}}" title="Its task closed with it still open">back from {{.}}</a> {{end}}{{.Text}}</div>
+  <span class="acts">{{if .QueuedAt}}<button class="mini quiet" formmethod="post" formaction="/todos/{{.ID}}/unqueue" hx-post="/todos/{{.ID}}/unqueue" hx-params="none" hx-target="closest [data-row]" hx-swap="outerHTML" data-opt="unqueue" title="Take it out of the work queue">unqueue</button>{{else}}<button class="mini quiet" formmethod="post" formaction="/todos/{{.ID}}/queue" hx-post="/todos/{{.ID}}/queue" hx-params="none" hx-target="closest [data-row]" hx-swap="outerHTML" data-opt="queue" title="Put it in the work queue">queue</button>{{end}}</span>
+</li>{{end}}
+
+{{define "queueadd"}}<form method="post" action="/queue" hx-post="/queue" hx-swap="none" data-reset class="inline queue-add">
+  {{if .Project}}<input type="hidden" name="project" value="{{.Project}}">{{else}}<select name="project" required aria-label="Project"><option value="">project…</option>{{range .QueueProjects}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>{{end}}
+  <input name="text" required placeholder="Add a todo to the queue" aria-label="New todo">
+  {{template "kindselect" "kind"}}
+  <input name="after" class="after" placeholder="after (optional)" aria-label="After" title="Hold it back until: api#12 merges, api#12 deploys, a date (2026-12-24), or anything you will confirm by hand">
+  <button class="mini">Add</button>
+</form>{{end}}
+
+{{define "kindselect"}}<select name="{{.}}" aria-label="Kind" title="What kind of todo: fix, improve, check or decide"><option value="">unsorted</option>{{range kinds}}<option>{{.}}</option>{{end}}</select>{{end}}
+
+{{define "prstate"}}{{if not .SyncedAt}}<span class="badge" title="No sync has seen it yet">not synced</span>{{else}}{{if and .Draft (eq .State "open")}}<span class="badge pr-draft">draft</span>{{else}}<span class="badge pr-{{.State}}">{{.State}}</span>{{end}}{{if eq .State "open"}}{{with prChecks .Checks}}<span class="ck ck-{{$.Checks}}" title="{{failTip $}}">{{.}}</span>{{with firstFail $}}{{if .URL}}<a class="ckf" href="{{.URL}}" target="_blank" rel="noopener noreferrer" title="{{.Name}}">{{.Name}}</a>{{else}}<span class="ckf">{{.Name}}</span>{{end}}{{end}}{{end}}{{if eq .Mergeable "conflicting"}}<span class="mg mg-bad" title="It cannot merge until its conflicts with {{.BaseRef}} are resolved">conflicts</span>{{else if eq .MergeState "behind"}}<span class="mg" title="Its branch is behind {{.BaseRef}}">behind base</span>{{end}}{{if .InQueue}}<span class="mg mg-queue" title="In the merge queue, {{.QueueState}}{{with .QueueAt}} since {{ago .}}{{end}}">in merge queue{{if .QueuePosition}} · #{{.QueuePosition}}{{end}}</span>{{else if .AutoMerge}}<span class="mg mg-auto" title="Auto-merge turned on{{with .AutoMergeBy}} by {{.}}{{end}}{{with .AutoMergeAt}} {{ago .}}{{end}}: it merges when its requirements are met">auto-merge on ({{.AutoMerge}})</span>{{end}}{{with prReview .Review}}<span class="rv rv-{{$.Review}}" title="{{.}}">{{.}}</span>{{end}}{{if .WaitingForYou}}<span class="badge yr" title="It asks for your review">your review</span>{{else}}{{with .Yours}}{{with prVerdict .State}}<span class="rv rv-{{$.Yours.State}}" title="Your latest review, {{ago $.Yours.ReviewedAt}}">you: {{.}}</span>{{end}}{{end}}{{end}}{{end}}{{end}}{{end}}
+
+{{define "prref"}}<a class="prref" href="{{prURL .}}" target="_blank" rel="noopener noreferrer" title="{{.Repo}}#{{.Number}}{{with .Title}}: {{.}}{{end}}">{{repoShort .Repo}}#{{.Number}}</a>{{end}}
+
+{{define "limitchips"}}{{range .}}<a class="limit l-{{.Level}}{{if .Stale}} stale{{end}}" href="/tools#limits" title="{{.Tip}}"><b>{{.Name}}</b>{{with .FiveHour}}<span class="l-{{.Level}}">5h {{.Label}}</span>{{end}}{{with .Week}}<span class="l-{{.Level}}">wk {{.Label}}</span>{{end}}</a>{{end}}{{end}}
+
+{{define "toolchips"}}{{range .}}<a class="tool t-{{.State}}{{if .Needs}} t-needs{{end}}" href="/tools" title="{{.Tip}}">{{.Tool}}{{if not .Self}}<span class="on">{{.ServerName}}</span>{{end}}<span class="age">{{toolAge .}}</span></a>{{end}}{{end}}
+
+{{define "docs"}}<ul class="list">{{range .}}<li><a href="{{docURL .}}" title="{{.Path}}">{{.Path}}</a> <span class="muted">{{bytes .Size}} · {{ago .UpdatedAt}}{{if multi}}{{with .ServerName}} · {{.}}{{end}}{{end}}</span></li>{{else}}<li class="muted">None.</li>{{end}}</ul>{{end}}
+
+{{define "tile"}}<article class="tile s-{{.State}}{{if eq .Role "master"}} master{{end}}">
+  <header>
+    {{if eq .Role "master"}}<strong>master</strong>{{else if .TaskID}}<a href="/t/{{.TaskID}}" title="{{.TaskName}}"><strong>{{.TaskName}}</strong></a>{{else if .PlanID}}<a href="/plans/{{.PlanID}}"><strong>plan lead p{{.PlanID}}</strong></a>{{else}}<strong>project session</strong>{{end}}
+    {{template "sstate" .}}<span class="muted" title="{{.State}} since {{.StateAt}}">{{dur .StateAt}}</span>{{with .Background}}<span class="bg-note">{{.}}</span>{{end}}
+    {{with .Branch}}<code class="muted" title="{{.}}">{{.}}</code>{{end}}
+    {{if multi}}<span class="muted">{{.ServerName}}</span>{{end}}
+    {{if .Unknown}}<span class="warn" title="Its machine stopped reporting">?</span>{{end}}
+    {{if .Behind}}<span class="bg-note" title="No turn since the login changed on its machine: the next message moves it to the new account, and Claude may first ask in its terminal which one to use">last on {{.AccountName}}</span>{{end}}
+    <a class="open" href="/s/{{.ID}}" title="The whole conversation, with earlier turns">full</a>
+    {{if .TaskID}}<a href="/t/{{.TaskID}}">task</a>{{end}}
+  </header>
+  <div class="tile-info" id="info-{{.ID}}">{{template "infoinner" .Info}}</div>
+  <div class="tile-body" id="tile-{{.ID}}"{{if ne .State "ended"}} hx-get="/s/{{.ID}}/tail" hx-trigger="iwork:lines-{{.ID}} from:body throttle:400ms, every 20s" hx-swap="morph:innerHTML"{{end}}><div class="tb">{{template "tilebody" .Items}}</div></div>
+  {{template "msgbox" .}}
+</article>{{end}}
+
+{{/* Writing to a session: typed into its agent's window, at once even mid-turn (the agent reads it at its next step), or after the turn. */}}
+{{define "msgbox"}}{{if ne .State "ended"}}<form class="msgbox" method="post" action="/s/{{.ID}}/message" hx-post="/s/{{.ID}}/message" hx-swap="none">
+  <textarea name="text" rows="2" maxlength="20000" placeholder="Message {{if eq .Role "master"}}the master{{with .ProjectName}} of {{.}}{{end}}{{else if .TaskName}}{{.TaskName}}{{else}}this session{{end}}: Enter sends, Shift+Enter is a new line" aria-label="Message to {{if eq .Role "master"}}the master{{else if .TaskName}}{{.TaskName}}{{else}}the session{{end}}"></textarea>
+  <div class="msg-files" aria-live="polite"></div>
+  <div class="msg-side">
+    <label class="mini quiet msg-attach" title="Attach a screenshot or a file; you can also paste or drop one here"><input type="file" class="msg-pick" multiple hidden>Attach</label>
+    <span class="msg-to small muted">to {{if eq .Role "master"}}the master{{with .ProjectName}} of {{.}}{{end}}{{else if .TaskName}}{{.TaskName}}{{else}}this session{{end}}</span>
+    <button>Send</button>
+    <label class="small muted" title="Wait until the agent's current turn ends instead of steering it now"><input type="checkbox" name="after" value="1"> after this turn</label>
+  </div>
+</form>{{end}}{{end}}
+
+{{define "infoinner"}}{{if or .Line .Subagents}}<div class="tm"><span class="muted" title="{{.Product}}{{with .Version}} {{.}}{{end}}{{with .Permission}}, {{.}} mode{{end}}">{{.Line}}</span>{{with .Running}}<span class="sub-run">{{.}} subagent{{if ne . 1}}s{{end}} running</span>{{end}}</div>{{template "subagents" .Subagents}}{{end}}{{end}}
+
+{{define "consult"}}<details class="consult" id="{{.Ref}}">
+  <summary><span class="muted">{{.Ref}}</span> <b>{{.TypeName}}</b>{{if eq .Role "sign-off"}} <span class="badge">sign-off</span>{{end}} for {{if .PlanID}}<a href="/plans/{{.PlanID}}">plan {{.PlanRef}}</a>{{with .PlanTitle}} {{.}}{{end}}{{else if .TaskName}}<a href="/t/{{.TaskID}}">{{.TaskName}}</a>{{else}}<span class="muted">a removed task</span>{{end}}
+    · {{if eq .State "failed"}}<span class="err">failed</span>{{else if eq .State "running"}}<span class="badge working">running</span>{{else}}{{.Duration}}{{end}}
+    · <span class="muted">{{ago .StartedAt}}</span>
+    <div class="consult-q">{{.Question}}</div></summary>
+  <div class="consult-body">
+    <p class="muted small">{{.Agent}}{{with .Model}} {{.}}{{end}}{{with .Effort}}, {{.}}{{end}}{{if .Attach.Diff}} · with the task's diff{{end}}{{range .Attach.Docs}} · {{.}}{{end}}{{if .CostUSD}} · ${{printf "%.2f" .CostUSD}}{{end}}</p>
+    {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+    {{if .Answer}}<div class="md">{{md .Answer}}</div>{{end}}
+  </div>
+</details>{{end}}
+
+{{define "subagents"}}{{if .}}<div class="sas">{{range .}}<div class="sa {{.State}}" title="{{.Tip}}"><span class="d">{{.Description}}</span><span class="m">{{.Label}}</span><span class="e">{{.StateLabel}}</span></div>{{end}}</div>{{end}}{{end}}
+
+{{define "tilepoll"}}<div class="tb">{{template "tilebody" .Items}}</div><div id="info-{{.ID}}" hx-swap-oob="innerHTML">{{template "infoinner" .Info}}</div>{{end}}
+
+{{/* One pull request's rounds (comments triaged, or checks failing, a conflict, a queue drop told as is) under its name, newest first; the PR with the newest round leads. */}}
+{{define "reviewtable"}}{{if .}}<table class="grid reviews">
+  <colgroup><col class="w-rv-round"><col class="w-rv-cm"><col class="w-rv-pipe"><col></colgroup>
+  <thead><tr><th>Round</th><th>What came</th><th>Pipeline</th><th>Triage</th></tr></thead>
+  {{range .}}<tbody class="rv-group">
+  <tr class="rv-head"><td colspan="4">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer" class="prref">{{repoShort .Repo}}#{{.Number}}</a>{{else}}<span class="prref">{{repoShort .Repo}}#{{.Number}}</span>{{end}}{{with .PR}} {{template "prstate" .}}{{end}}{{with .Title}} <span class="rv-title" title="{{.}}">{{.}}</span>{{end}}
+    <span class="muted small">· <a href="/t/{{.TaskID}}">{{.TaskName}}</a> · {{plural (len .Rounds) "round"}}{{if .Cost}} · ${{printf "%.2f" .Cost}}{{end}}</span></td></tr>
+  {{range .Rounds}}<tr class="rv-{{.State}}">
+    <td class="wrap"><b>#{{.Round}}</b>{{with .HeadOID}} <code class="muted">{{short7 .}}</code>{{end}}<div class="muted small" title="{{.CreatedAt}}">{{ago .CreatedAt}}</div></td>
+    <td class="wrap">{{with .KindLabel}}<span class="rv-kind">{{.}}</span>{{else}}<details class="rv-comments"><summary>{{.Count}} from {{join .Authors ", "}}</summary>
+      <ul>{{range .Comments}}<li><div class="muted small">{{if .URL}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Head}}</a>{{else}}{{.Head}}{{end}}</div><div class="rv-body">{{.Body}}</div></li>{{end}}</ul></details>{{end}}</td>
+    <td class="wrap"><ol class="pipe">{{range .Steps}}<li class="ps-{{.Class}}"{{with .Tip}} title="{{.}}"{{end}}>{{.Name}}</li>{{end}}</ol>
+      <div class="muted small" title="{{.Since}}">{{if eq .State "collecting"}}last comment {{ago .Since}}{{else if eq .State "triaging"}}for {{dur .Since}}{{else}}{{ago .Since}}{{end}}{{if .Note}} · <span class="{{if eq .State "failed"}}err{{end}}">{{.Note}}</span>{{end}}</div></td>
+    <td class="wrap">{{if .KindLabel}}<div class="small">{{.Summary}}</div>{{end}}{{if .DocPath}}<a href="/doc?task={{.TaskID}}&amp;path={{query .DocPath}}">{{.Fix}} fix · {{.Decline}} decline · {{.Escalate}} for you{{with .Quiet}} · {{.}} nothing to do{{end}}</a>{{with .Summary}}<div class="small">{{.}}</div>{{end}}{{end}}
+      {{if .Model}}<div class="muted small">{{modelLabel .Model .Model}}{{with .Effort}} · {{.}}{{end}}{{with .Seconds}} · {{.}}{{end}}{{if .CostUSD}} · ${{printf "%.2f" .CostUSD}}{{end}}</div>{{end}}
+      <div class="rv-acts">{{if and (not .KindLabel) (or (eq .State "collecting") (eq .State "failed") (eq .State "dropped"))}}<form method="post" action="/reviews/{{.ID}}/triage" hx-post="/reviews/{{.ID}}/triage" hx-swap="none"><button class="mini">{{if eq .State "collecting"}}Triage now{{else}}Triage again{{end}}</button></form>{{end}}
+      {{if eq .State "held"}}<form method="post" action="/reviews/{{.ID}}/deliver" hx-post="/reviews/{{.ID}}/deliver" hx-swap="none"><button class="mini">Hand on</button></form>{{end}}
+      {{if or (eq .State "collecting") (eq .State "held") (eq .State "failed") (eq .State "ready")}}<form method="post" action="/reviews/{{.ID}}/drop" hx-post="/reviews/{{.ID}}/drop" hx-swap="none"><button class="mini quiet">Drop</button></form>{{end}}</div></td>
+  </tr>{{end}}</tbody>{{end}}
+</table>{{else}}<p class="quiet-line">No reviews yet. One starts when a new comment lands on an open pull request of an active task.</p>{{end}}{{end}}
+
+{{/* Making a project session the master: (list projectID sessionID currentMaster). */}}
+{{define "makemaster"}}<form method="post" action="/p/{{index . 0}}/master/make" hx-post="/p/{{index . 0}}/master/make" hx-swap="none" class="inline"{{if index . 2}} hx-confirm="Make this session the master? The current master keeps running as a plain project session."{{end}}><input type="hidden" name="session" value="{{index . 1}}"><button class="mini" data-doing="Making it the master…" title="Give it the master's role and brief">Make master</button></form>{{end}}
+
+{{/* What archiving would do, from 'iwork archive -n', with the button that does it. */}}
+{{define "archivepreview"}}{{if .Why}}<p class="small warn-text">Cannot archive from here: {{.Why}}.</p>{{else}}<pre class="arch-plan">{{.Plan}}</pre>
+<form method="post" action="{{.Action}}" hx-post="{{.Action}}" hx-swap="none" class="inline"><button class="mini" data-doing="Archiving…">Archive {{.What}}</button></form>{{end}}{{end}}
+
+{{/* What the server is doing to the page's task or project right now. */}}
+{{define "doing"}}{{with .}}<div class="panel doing-band" id="doing" role="status"><span class="spin" aria-hidden="true"></span>{{.}}…</div>{{end}}{{end}}
+
+{{define "earlier"}}{{if .Before}}<div class="earlier"><button class="mini" hx-get="/s/{{.ID}}?before={{.Before}}" hx-target="closest .earlier" hx-swap="outerHTML">Load earlier</button></div>{{end}}{{end}}
+
+{{define "pagefrag"}}{{template "earlier" .}}{{if .Items}}{{template "tileparts" (openCalls .Items)}}{{end}}{{end}}
+
+{{define "tilebody"}}{{template "tileparts" (foldCalls .)}}{{end}}
+
+{{/* Messages show in full; each run of tool calls between them is one line that opens to the calls. */}}
+{{define "tileparts"}}{{range .}}{{with .Item}}{{if eq .Kind "assistant"}}<div class="ti assistant prose">{{md .Text}}</div>
+{{else if eq .Kind "user"}}<div class="ti user"><div class="clamp6">{{.Text}}</div></div>
+{{else if eq .Kind "image"}}<div class="ti user ti-img">{{if .Text}}<a href="{{.Text}}" target="_blank" rel="noopener"><img src="{{.Text}}" alt="An image you sent" loading="lazy"></a>{{else}}<span class="muted">an image</span>{{end}}</div>
+{{else if eq .Kind "peer"}}<div class="ti user peer"><div class="peer-from">from {{.From}}</div><div class="clamp6">{{.Text}}</div></div>
+{{else}}<details class="ti compact"><summary>context compacted (earlier conversation summarised)</summary><div class="summary">{{.Text}}</div></details>
+{{end}}{{else}}<details class="ti calls" data-key="{{.Key}}"{{if .Open}} open{{end}}><summary title="{{.Tally}}">{{.Tally}}{{with .Failed}} <span class="cf">· {{.}} failed</span>{{end}}{{with .Exited}} <span class="ce">· {{.}} non-zero exit</span>{{end}}</summary>
+{{range .Calls}}<div class="ti {{.Kind}}{{if .Failure}} err{{end}}" title="{{.Text}}">{{.Text}}</div>{{end}}</details>
+{{end}}{{else}}<p class="quiet-line">No transcript to show.</p>{{end}}{{end}}

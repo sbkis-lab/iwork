@@ -1,0 +1,15 @@
+{{define "content"}}
+<div class="head page">
+  <h1>PR feedback <span class="count">{{len .Reviews}}</span></h1>
+  <form method="post" action="/reviews/watch" hx-post="/reviews/watch" hx-swap="none" class="rv-switch" title="Off: nothing is collected, triaged or handed on; a triage already running finishes">
+    <input type="hidden" name="on" value="{{if .Set.On}}off{{else}}on{{end}}">
+    <span class="small {{if .Set.On}}on{{else}}err{{end}}">Triage is {{if .Set.On}}on{{else}}off{{end}}</span>
+    <button class="mini{{if .Set.On}} quiet{{end}}">{{if .Set.On}}Turn off{{else}}Turn on{{end}}</button>
+  </form>
+</div>
+<p class="muted small">{{if not .Set.On}}<b>Turned off:</b> new comments are not collected, triaged or handed on.{{else if not .Sync.On}}<b>Not watching: {{or .Sync.Reason "the PR sync is off"}}.</b>{{else}}Watching {{plural .Watched "open pull request"}} of active tasks: every minute while one has news, every five otherwise.{{end}}
+  Failing checks, conflicts and drops from the merge queue are told to the task's agent as they happen. New comments are collected until they stop for 90 seconds, triaged by <a href="/agents/types/{{.Type.Slug}}">{{or .Type.Name .Type.Slug}}</a> ({{with .Type.Agent}}{{if eq . "codex"}}Codex, {{end}}{{end}}{{modelLabel .Type.Model "its default model"}}, {{.Type.Effort}} effort) in the task's worktree, then handed to the task's agent after its current turn, or typed in mid-turn once it has waited five minutes. A failing check, conflict or queue drop that is resolved before the agent reads it is withdrawn.</p>
+<section class="panel">
+{{template "reviewtable" .Groups}}
+</section>
+{{end}}

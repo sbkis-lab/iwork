@@ -1,0 +1,13 @@
+{{define "content"}}
+<div class="head page"><h1>Clean up <span class="count">{{len .Rows}}</span></h1><a class="small" href="/archived">Archived</a></div>
+<p class="muted small">Active tasks that look finished: every PR merged or closed and quiet for {{.Set.PRDays}} days, or no PR and quiet for {{.Set.NoPRDays}} days (<a href="/settings">Settings</a>); no agent working or waiting on you, and no open question. Archiving stops their agents, keeps them out of resurrect and removes their worktrees where git keeps everything; anything uncommitted is kept on disk and named. Restore brings any back.</p>
+{{if .Off}}<p class="warn-text small">Archiving from the panel is off on this server (iworkd serve --allow-spawn --iwork &lt;path&gt;); 'iwork archive &lt;task&gt;...' does it from a terminal.</p>{{end}}
+{{with .Sweep}}{{if .Running}}<div class="panel doing-band" id="doing" role="status"><span class="spin" aria-hidden="true"></span><span>Archiving {{.At}} of {{.Total}}: <strong>{{.Now}}</strong></span><progress max="{{.Total}}" value="{{.Done}}" aria-label="Tasks archived"></progress><span class="muted small">It goes on if you leave this page.</span></div>
+{{else if .EndedAt}}<div class="panel"><p>Archived {{.Archived}} of {{plural .Total "task"}} {{ago .EndedAt}}.{{if .Kept}} {{plural .Kept "task"}} kept worktrees with uncommitted work; the <a href="/archived">Archived</a> page says which.{{end}}</p>{{with .Failed}}<p class="warn-text">Not archived:</p><ul>{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}</div>{{end}}{{end}}
+{{if .Sweep.Running}}{{else if .Rows}}<form method="post" action="/cleanup" hx-post="/cleanup" hx-swap="none" class="panel">
+  <ul class="rows">{{range .Rows}}<li class="crow"><label><input type="checkbox" name="task" value="{{.ID}}"{{if or .Here $.Off}} disabled{{else}} checked{{end}}>
+    <a href="/t/{{.ID}}"><strong>{{.Name}}</strong></a></label>
+    <span class="muted small">{{with .ProjectName}}{{.}} · {{end}}{{.PRs}} · <span title="{{.LastAt}}">{{.Why}}</span>{{with .Here}} · <span class="warn-text">{{.}}</span>{{end}}</span></li>{{end}}</ul>
+  <div class="queue-go"><button class="mini" data-doing="Starting…" hx-confirm="Archive the ticked tasks? Their agents stop and their worktrees go where git keeps everything.">Archive ticked</button></div>
+</form>{{else}}<p class="quiet-line">Nothing looks finished. Tasks show here once their PRs are done and they have been quiet a while.</p>{{end}}
+{{end}}

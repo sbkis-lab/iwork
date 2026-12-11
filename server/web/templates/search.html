@@ -1,0 +1,22 @@
+{{define "content"}}
+<div class="head page">
+  <h1>Search <a class="small" href="/search/log">search log</a></h1>
+  <form method="get" class="filters wide">
+    <input name="q" value="{{.Q}}" placeholder="words to find in every log entry, todo and document" autofocus aria-label="Search">
+    <button class="mini">Search</button>
+  </form>
+</div>
+{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+{{if .Q}}<p class="muted small">{{len .Hits}} match{{if ne (len .Hits) 1}}es{{end}}{{if eq (len .Hits) 200}} (the first 200){{end}}. Every word must appear; the last may be the start of one. Accents are ignored.</p>{{end}}
+{{if .Hits}}
+<section class="panel">
+<ul class="rows hits">
+{{range .Hits}}<li class="row">
+  <span class="badge">{{.Source}}</span>
+  <div><a href="{{hitURL .}}" title="{{.Title}}">{{.Title}}</a> <span class="muted">{{.ProjectName}}{{with .TaskName}} / {{.}}{{end}}</span>
+  <div class="clamp snippet" data-key="s{{.Source}}{{.Ref}}">{{hl .Snippet}}</div></div>
+</li>{{end}}
+</ul>
+</section>
+{{end}}
+{{end}}

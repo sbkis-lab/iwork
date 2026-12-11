@@ -1,0 +1,113 @@
+{{define "content"}}{{$v := .V}}{{$g := .G}}
+<p class="crumbs"><a href="/p/{{$v.ProjectID}}">{{$v.ProjectName}}</a> › plan {{$v.Ref}}</p>
+
+<div class="plan-grid plan">
+<aside class="plan-lead" id="lead">
+  {{with $.LeadTile}}{{template "tile" .}}
+  {{else}}<section class="panel"><div class="head"><h2>Lead</h2></div>
+  {{if $.Doing}}<p class="quiet-line">{{$.Doing}}…</p>
+  {{else if $v.Open}}<p class="quiet-line">The lead is not running. It writes the plan with you, in the project's workspace; the master is not involved.</p>
+  {{if $.Spawn}}<form method="post" action="/plans/{{$v.ID}}/lead" hx-post="/plans/{{$v.ID}}/lead" hx-push-url="true" hx-headers='{"X-Iwork-Nav":"1"}' class="stack">
+    <textarea name="message" rows="3" placeholder="First message to the lead (optional)"></textarea>
+    <button data-doing="Starting…">Start the lead</button>
+  </form>{{else}}<p class="small muted">Start it with <code>iwork plan lead {{$v.Ref}}</code> in a terminal.</p>{{end}}
+  {{else}}<p class="quiet-line">This plan is {{$v.State}}.</p>{{end}}</section>{{end}}
+</aside>
+<div class="plan-main">
+
+<header class="plan-top">
+  <div class="plan-title"><h1>{{$v.Title}}</h1><span class="cr-state s-{{$v.State}}">{{$v.State}}</span>
+    <span class="muted small"><a href="/agents/plans/{{$v.Template.Slug}}" title="The plan template it is worked out with">{{$v.Template.Name}}</a> · made {{ago $v.CreatedAt}}{{if ne $v.UpdatedAt $v.CreatedAt}}, changed {{ago $v.UpdatedAt}}{{end}}{{with $v.TaskName}} · for task <a href="/t/{{$v.TaskID}}">{{.}}</a>{{end}}</span></div>
+  {{with $g.Outcome}}<p class="plan-outcome">{{.}}</p>{{end}}
+  <ul class="plan-counts">
+    <li><a href="#stories"><b>{{len $v.Stories}}</b> {{if eq (len $v.Stories) 1}}story{{else}}stories{{end}}</a></li>
+    <li><b>{{$g.Criteria}}</b> {{if eq $g.Criteria 1}}criterion{{else}}criteria{{end}}{{if $g.Met}}, {{$g.Met}} met{{end}}</li>
+    <li><a href="#steps"><b>{{len $v.Steps}}</b> {{if eq (len $v.Steps) 1}}step{{else}}steps{{end}}</a></li>
+    {{if $g.Asks}}<li class="warn"><a href="#decide"><b>{{len $g.Asks}}</b> open {{if eq (len $g.Asks) 1}}question{{else}}questions{{end}}</a></li>{{else}}<li><b>0</b> open questions</li>{{end}}
+  </ul>
+  <div class="plan-ready" id="ready">{{if $v.IsReady}}<span class="cr-chip t-good">ready</span> <span class="muted">Ready to execute: all {{len $v.Ready}} checks pass. Approving it is yours.</span>
+  {{else}}<span class="cr-chip t-warn">not ready</span> <span class="muted">{{len $g.Failing}} of {{len $v.Ready}} checks fail</span>{{range $i, $c := $g.Failing}}<details class="plan-check" id="ready-{{$i}}"><summary>{{$c.Check}}{{with $c.Missing}} <span class="count">{{len .}}</span>{{end}}</summary>{{with $c.Missing}}<ul>{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}{{with $c.Countable}}<form method="post" action="/plans/{{$v.ID}}/count-review" hx-post="/plans/{{$v.ID}}/count-review" hx-swap="none"><input type="hidden" name="consult" value="{{.}}"><input type="hidden" name="changed_at" value="{{$v.ChangedAt}}"><button class="mini" title="Takes that answer as covering the plan as it is now, and records it as a decision">Count the last review (c{{.}}, {{ago $c.CountableAt}})</button></form>{{end}}</details>{{end}}{{end}}</div>
+</header>
+
+<div class="tabs plan-tabs" role="tablist" id="plan-tabs" aria-label="Parts of the plan">
+{{range $g.Tabs}}<button type="button" role="tab" id="tab-{{.Key}}" data-tab="{{.Key}}" aria-controls="pane-{{.Key}}" aria-selected="{{if eq .Key "overview"}}true{{else}}false{{end}}">{{.Label}}{{with .N}} <span class="count">{{.}}</span>{{end}}</button>{{end}}
+</div>
+
+<div class="tabpane" id="pane-overview" role="tabpanel" aria-labelledby="tab-overview">
+  {{if $g.Asks}}<section class="plan-decide" id="decide" aria-labelledby="decide-h"><h2 id="decide-h">Needs your decision <span class="count">{{len $g.Asks}}</span></h2>
+  {{range $g.Asks}}{{$q := .}}<article class="plan-ask" id="q-{{.ID}}">
+    <p class="plan-q"><code class="muted" title="Its todo">{{.Handle}}</code> {{.Ask}}</p>
+    {{with .Rec}}<p class="plan-rec"><span class="muted">The lead recommends</span> {{.}}</p>{{end}}
+    <div class="cr-tags">{{range .Blocks}}<a class="cr-chip t-bad" href="#step-{{.ID}}" title="{{.Label}}">blocks step {{.ID}}</a>{{else}}<span class="cr-chip t-plain">blocks no step</span>{{end}}</div>
+    <div class="plan-acts">{{with $.LeadID}}<form class="plan-answer" method="post" action="/s/{{.}}/message" hx-post="/s/{{.}}/message" hx-swap="none" data-reset><input type="hidden" name="re" value="the open question ({{$q.Handle}}) {{$q.Ask}}"><textarea name="text" id="ans-{{$q.ID}}" data-keep rows="1" required aria-label="Your answer to {{$q.Handle}}" placeholder="Your answer, sent to the lead"></textarea><button class="mini">Send</button></form>
+      {{with $q.Rec}}<form method="post" action="/s/{{$.LeadID}}/message" hx-post="/s/{{$.LeadID}}/message" hx-swap="none"><input type="hidden" name="re" value="the open question ({{$q.Handle}}) {{$q.Ask}}"><input type="hidden" name="text" value="Agreed: {{.}}"><button class="mini quiet" title="Sends: Agreed: {{.}}">Use the recommendation</button></form>{{end}}{{end}}
+      <form method="post" action="/todos/{{.ID}}/done" hx-post="/todos/{{.ID}}/done" hx-swap="none"><button class="mini quiet" title="It is settled: close the question">decided</button></form><form method="post" action="/todos/{{.ID}}/drop" hx-post="/todos/{{.ID}}/drop" hx-swap="none"><button class="mini quiet" title="It needs no answer">drop</button></form></div>
+  </article>{{end}}
+  {{if not $.LeadID}}<p class="small muted">Start the lead to answer from here; it records the decision and closes the question.</p>{{end}}</section>{{end}}
+
+  <section class="plan-block"><h2>Steps <span class="count">{{len $v.Steps}}</span></h2>
+  {{if $g.Steps}}<ol class="plan-steplist">{{range $g.Steps}}<li><a href="#step-{{.ID}}"><span class="sn">{{.ID}}</span> {{.Name}}</a>{{template "planstate" .}}{{range .After}}{{template "planchip" .}}{{end}}</li>{{end}}</ol>
+  {{else}}<p class="quiet-line">No steps yet.</p>{{end}}</section>
+</div>
+
+<div class="tabpane plan-design" id="pane-design" role="tabpanel" aria-labelledby="tab-design" hidden>
+  {{with $g.Designs}}<section class="cr-sec" id="designs"><h2>Designs</h2><div class="plan-designs">
+  {{range .}}<article id="design-{{.ID}}"><h3><a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Title}}</a></h3>{{with .Note}}<p class="muted">{{rt .}}</p>{{end}}
+    {{if or .Stories .Flows}}<div class="cr-tags">{{range .Stories}}{{template "planchip" .}}{{end}}{{range .Flows}}{{template "planchip" .}}{{end}}</div>{{end}}</article>{{end}}
+  </div></section>{{end}}
+  {{with $g.Design}}{{if or .Diagram .Flows .Behaviour .Others .Claims}}
+  {{if .Diagram}}<section class="cr-sec"><h2>Data model</h2>{{template "crmodel" .}}</section>{{end}}
+  {{if .Flows}}<section class="cr-sec"><h2>How it works</h2>{{template "crflows" .}}</section>{{end}}
+  {{if .Behaviour}}<section class="cr-sec"><h2>Behaviour</h2>{{template "crbehaviour" .}}</section>{{end}}
+  {{if .Others}}<section class="cr-sec"><h2>Other repositories</h2>{{template "crothers" .}}</section>{{end}}
+  {{if .Claims}}<section class="cr-sec"><h2>Checked against the code</h2><div class="cr-panel">{{template "crclaims" .}}</div></section>{{end}}
+  {{else if not $g.Designs}}<p class="quiet-line">No design yet. The lead writes the data model, flows, behaviour, other repositories and the checked claims with <code>iwork plan model|flow|behaviour|repo|claim</code>, and records a design made as a Claude artifact with <code>iwork plan artifact add</code>.</p>{{end}}{{end}}
+  {{with $g.Notes}}<p class="small muted">Also written as prose: {{range $i, $s := .}}{{if $i}}, {{end}}<a href="#sec-{{.Kind}}">{{.Title}}</a>{{end}}.</p>{{end}}
+</div>
+
+<div class="tabpane" id="pane-stories" role="tabpanel" aria-labelledby="tab-stories" hidden>
+  {{range $.Actors}}<div class="cr-actor"><h3>{{(index . 0).Actor}}</h3>{{range .}}{{template "planstory" .}}{{end}}</div>
+  {{else}}<p class="quiet-line">No stories yet.</p>{{end}}
+  {{with $v.DoD}}<div class="cr-actor"><h3 title="The feature's, beyond each story's">Definition of done</h3><div class="cr-panel">{{template "plancriteria" .}}</div></div>{{end}}
+</div>
+
+<div class="tabpane plan-rows" id="pane-steps" role="tabpanel" aria-labelledby="tab-steps" hidden>
+  {{with $g.Shape}}{{if .Waves}}<p class="plan-shape-sum">{{.Summary}}</p>
+  <div class="plan-shape" role="group" aria-label="Steps by wave; steps in one wave can run in parallel">{{range $i, $w := .Waves}}<div class="plan-wave"><h3>Wave {{inc $i}}</h3>{{range $w}}<a class="plan-node{{if .Critical}} crit{{end}}" href="#step-{{.ID}}"><span class="sn">{{.ID}}</span><b>{{.Title}}</b>{{with .After}}<span class="muted small">after {{range $j, $d := .}}{{if $j}}, {{end}}{{$d}}{{end}}</span>{{end}}<span class="plan-node-m">{{range .Repos}}<code class="k-repo">{{.}}</code>{{end}}{{with .Model}}<span class="muted small">{{.}}</span>{{end}}</span></a>{{end}}</div>{{end}}</div>
+  {{if gt (len .Chain) 1}}<p class="small muted"><span class="plan-key"></span>longest chain: every step on it waits for the one before.</p>{{end}}{{end}}{{end}}
+  {{range $g.Steps}}{{$s := .}}<details class="cr-story plan-step" id="step-{{.ID}}"><summary><span class="sn">{{.ID}}</span><b>{{.Name}}</b>{{range .Repos}}<code class="k-repo">{{.}}</code>{{end}}{{with .Size}}<span class="cr-chip t-plain">{{.}}</span>{{end}}{{with .ModelName}}<span class="muted small" title="{{$s.Model}}">{{.}}</span>{{end}}{{if .ShowType}}<span class="cr-chip t-area" title="Runs as {{.AgentType}}">{{.AgentType}}</span>{{end}}{{range .Stories}}{{template "planchip" .}}{{end}}{{template "planstate" .}}{{range .After}}{{template "planchip" .}}{{end}}</summary>
+  <div class="cr-story-b">
+    {{with .Brief}}<div class="prose">{{md .}}</div>{{else}}<p class="small warn">No brief yet.</p>{{end}}
+    {{with .DoD}}<p class="plan-dod"><span class="muted">Done when</span> {{.}}</p>{{else}}<p class="small warn">No definition of done yet.</p>{{end}}
+    {{if or .Builds .Model}}<p class="cr-tags">{{with .Builds}}<span class="muted small">Builds on</span>{{range .}}{{template "planchip" .}}{{end}}{{end}}{{with .Model}}<span class="muted small">Model</span> <code>{{.}}</code>{{end}}</p>{{end}}
+  </div></details>
+  {{else}}<p class="quiet-line">No steps yet.</p>{{end}}
+</div>
+
+<div class="tabpane" id="pane-decisions" role="tabpanel" aria-labelledby="tab-decisions" hidden>
+  <ul class="plan-decisions">{{range $g.Decisions}}<li>{{if .More}}<details id="dec-{{.ID}}"><summary><span class="muted">{{.Ref}}</span> {{.Head}} <time class="muted small" title="{{.At}}">{{ago .At}}</time></summary><p>{{.Text}}</p></details>{{else}}<span class="muted">{{.Ref}}</span> {{.Text}} <time class="muted small" title="{{.At}}">{{ago .At}}</time>{{end}}</li>{{else}}<li class="quiet-line">None yet.</li>{{end}}</ul>
+</div>
+
+<div class="tabpane plan-rows" id="pane-sections" role="tabpanel" aria-labelledby="tab-sections" hidden>
+  {{range $g.Sections}}<details class="plan-sec" name="plan-sections" id="sec-{{.Kind}}"><summary><b>{{.Title}}</b><span class="plan-outline">{{join .Headings " · "}}</span><span class="muted small">{{ago .UpdatedAt}} · <a href="/doc?project={{$v.ProjectID}}&amp;path={{.Path}}">document</a></span></summary>
+    <div class="prose">{{md .Shown}}</div></details>
+  {{else}}<p class="quiet-line">No section is written yet.</p>{{end}}
+  {{with $g.Unwritten}}<p class="small muted">Not written: {{range $i, $s := .}}{{if $i}}, {{end}}<span title="{{.About}}">{{.Kind}}</span>{{end}}.</p>{{end}}
+</div>
+
+<div class="tabpane" id="pane-consults" role="tabpanel" aria-labelledby="tab-consults" hidden>
+  <p class="muted small"><a href="/agents/plans/{{$v.Template.Slug}}">{{$v.Template.Name}}</a> · {{range $i, $c := $v.Companions}}{{if $i}}, {{end}}{{$c.Type.Name}} {{$c.Used}} of {{$c.Max}}{{else}}no companions{{end}}</p>
+  {{range $v.Consults}}{{template "consult" .}}{{else}}<p class="quiet-line">{{if $v.Companions}}The lead has not consulted a companion yet.{{else}}Its template names no companion to consult.{{end}}</p>{{end}}
+</div>
+</div></div>
+{{end}}
+
+{{define "planstory"}}<details class="cr-story" id="story-{{.ID}}"><summary><span class="cr-chip t-{{template "crtone" .Change}}">{{.Change}}</span><b>{{.Title}}</b><span class="cr-chip t-{{if .Criteria}}plain{{else}}warn{{end}}">{{if .Criteria}}{{len .Criteria}} {{if eq (len .Criteria) 1}}criterion{{else}}criteria{{end}}{{else}}no criteria{{end}}</span><span class="muted small">story {{.ID}}</span>{{range .Designs}}{{template "plandesign" .}}{{end}}</summary><div class="cr-story-b">
+{{if or .Today .Planned}}<dl class="cr-ba">{{with .Today}}<dt>Today</dt><dd class="muted prose">{{md .}}</dd>{{end}}{{with .Planned}}<dt>Planned</dt><dd class="prose">{{md .}}</dd>{{end}}</dl>{{end}}
+{{template "plancriteria" .Criteria}}</div></details>{{end}}
+
+{{define "plancriteria"}}{{if .}}<ol class="plan-crit">{{range .}}<li>{{.Text}}{{if ne .State "open"}} <span class="cr-chip t-{{if eq .State "met"}}good{{else}}bad{{end}}">{{.State}}{{with .MetBy}} by {{.}}{{end}}</span>{{end}}</li>{{end}}</ol>{{else}}<p class="small warn">No acceptance criteria.</p>{{end}}{{end}}
+
+{{define "planchip"}}{{if .Href}}<a class="cr-chip t-{{.Tone}}" href="{{.Href}}" title="{{.Tip}}">{{.Label}}</a>{{else}}<span class="cr-chip t-{{.Tone}}" title="{{.Tip}}">{{.Label}}</span>{{end}}{{end}}
+
+{{define "planstate"}}{{if .TaskID}}<a class="cr-chip t-good" href="/t/{{.TaskID}}" title="The task it became">{{.TaskName}}</a>{{else if ne .State "planned"}}<span class="cr-chip t-{{if eq .State "done"}}good{{else}}warn{{end}}">{{.State}}</span>{{end}}{{end}}

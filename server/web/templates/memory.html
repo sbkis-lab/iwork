@@ -1,0 +1,7 @@
+{{define "content"}}
+<p class="crumbs"><a href="/memories">Memories</a></p>
+<div class="columns">
+<article class="card prose col-main">{{md .Body}}</article>
+<aside class="col-side card"><h2>In this directory</h2><ul class="docs">{{$slug := .Slug}}{{range .Files}}<li><a href="/memories/{{$slug}}/{{.Name}}">{{.Name}}</a></li>{{end}}</ul></aside>
+</div>
+{{end}}

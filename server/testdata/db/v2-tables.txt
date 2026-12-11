@@ -1,0 +1,90 @@
+## document_revisions: body,document_id,id,replaced_at,server_id,session_id,sha256,size
+blob:d3125a7a6e4259cb | 1c739f54-79b7-498a-89a5-4fe28fd8b6e1 | 1 | 2026-12-02T10:00:00Z | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | d3125a7a6e4259cb7b39bd0b633a439a816459511c11cf12dcc243a5ebec3e22 | 15
+## documents: body,created_at,created_by_session,deleted_at,id,kind,mime,path,project_id,server_id,sha256,size,task_id,updated_at,updated_by_session
+blob:810b9808e9efd2b8 | 2026-12-02T15:12:26Z | NULL | NULL | 877e9ef4-99f3-470c-ba71-90c20ae19d43 | archive | text/markdown; charset=utf-8 | archive/LOG.md | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 810b9808e9efd2b8b860331ad1c12d486a4c98a4c49bf74eb370f530dfaf4724 | 433 | NULL | 2026-12-02T15:12:26Z | NULL
+blob:a1490fd6a2f24bbe | 2026-12-02T15:12:26Z | NULL | NULL | cd86267f-5917-4997-a270-754852e80e73 | archive | text/markdown; charset=utf-8 | archive/TODO.md | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | a1490fd6a2f24bbe97dbc25572342a20717056f2114f7470d588cb3a14e55d4d | 426 | NULL | 2026-12-02T15:12:26Z | NULL
+blob:19160d19a593c5b0 | 2026-12-02T15:12:26Z | NULL | NULL | 96856522-4575-4006-a451-ddebc1f573fc | archive | text/plain; charset=utf-8 | archive/history.tsv | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 19160d19a593c5b05c44088d85bad06157e1fc09cc0b187a9fbdccd40be52ac3 | 270 | NULL | 2026-12-02T15:12:26Z | NULL
+blob:349ef3433cba3c60 | 2026-12-02T15:12:26Z | NULL | NULL | 623b60fd-fb5c-4651-a8e4-450840cd0d60 | archive | text/plain; charset=utf-8 | archive/agents.tsv | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 349ef3433cba3c60f6f98013614b5c2019967ed3a001b1f8bed926b948dd152c | 331 | NULL | 2026-12-02T15:12:26Z | NULL
+blob:faf2319112364d32 | 2026-12-02T15:12:26Z | NULL | NULL | 603c0f17-a3ed-4c6c-976a-5a7d4fb292aa | note | text/markdown; charset=utf-8 | AGENTS.md | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | faf2319112364d32f49744b3a7fcf9776deb48df7d2ae1527c7eff05d74be1f7 | 47 | NULL | 2026-12-02T15:12:26Z | NULL
+blob:7ffa310ad39d24f6 | 2026-12-02T15:12:26Z | NULL | NULL | 291d232f-c0b7-4239-bccc-6765a7c89351 | project | text/markdown; charset=utf-8 | PROJECT.md | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 7ffa310ad39d24f696e528d3bc8dd36943af9e4f5ab92f90f02bbf677eb75105 | 57 | NULL | 2026-12-02T15:12:26Z | NULL
+blob:62d6be8db278ae4e | 2026-12-02T15:12:26Z | NULL | NULL | c60bb178-9510-42d9-ab97-2af5e3644b8c | note | text/plain; charset=utf-8 | inbox.tsv | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 62d6be8db278ae4e5d38e2f9ef11043a72cbb4029e1800d63e50a88f81627f98 | 54 | NULL | 2026-12-02T15:12:26Z | NULL
+blob:3b92cc255009c1a8 | 2026-12-02T15:12:26Z | NULL | NULL | cf6fdc15-3bae-4425-8eb1-eccced5685b3 | note | text/markdown; charset=utf-8 | notes/billing_rules/spec.md | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 3b92cc255009c1a8541990fd00bcde181bc803a80b234f086647210c078bb7e4 | 5 | NULL | 2026-12-02T15:12:26Z | NULL
+blob:9be7ecb810d14d2a | 2026-12-02T15:12:26Z | NULL | NULL | a8c348c3-2271-4adb-94f9-87eba590957b | note | image/png | notes/diagram.png | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 9be7ecb810d14d2ae996ad2141133a8966db5382ad0d88e6d17b1a1867a633b2 | 16 | NULL | 2026-12-02T15:12:26Z | NULL
+blob:39b3a45729f87d52 | 2026-12-02T15:12:26Z | NULL | NULL | a213f1cf-e758-4788-b603-934f929bc1fa | handoff | text/markdown; charset=utf-8 | notes/master-handoff-2026-10-01-1200.md | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 39b3a45729f87d5275b99ae3df9bb93fb275342d090ea8c53d4d642bb5ed596f | 31 | NULL | 2026-12-02T15:12:26Z | NULL
+blob:ae17352bdd4306d8 | 2026-12-02T15:12:26Z | NULL | NULL | 1c739f54-79b7-498a-89a5-4fe28fd8b6e1 | note | text/markdown; charset=utf-8 | notes/plan.md | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | ae17352bdd4306d8b0ded49f0753920c180d8c63f8b77150351faa5ef8ec98d3 | 17 | NULL | 2026-12-02T10:00:00Z | NULL
+blob:c0aa830add5c46c5 | 2026-12-02T15:12:26Z | NULL | NULL | 5463fcb7-27c2-4f39-b977-d1635a5d744a | brief | text/markdown; charset=utf-8 | BRIEF.md | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | c0aa830add5c46c53ba01d4e421bb821e18347407d18f8e938dfa3fe7d24bbfe | 23 | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | 2026-12-02T15:12:26Z | NULL
+blob:4a45092ccf992ea9 | 2026-12-02T15:12:26Z | NULL | NULL | d63186f5-7248-4996-b02f-8ba3810554c6 | note | text/plain; charset=utf-8 | notes/q.sql | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 4a45092ccf992ea92250053a80b931b787924ba61648f420555511b84f10ab6c | 10 | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | 2026-12-02T15:12:26Z | NULL
+blob:96511e089f41453c | 2026-12-02T15:12:26Z | NULL | NULL | d76e273d-bfe8-4ab6-84c8-01f567b608e7 | report | text/markdown; charset=utf-8 | report.md | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 96511e089f41453cbe49325e069cc52eb1b6735c5ea81a84c3005686d7044b68 | 9 | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | 2026-12-02T15:12:26Z | NULL
+blob:3bfa141088ac80bd | 2026-12-02T15:12:26Z | NULL | NULL | f8314867-27bb-42b3-b7ee-475c65196fdc | note | text/markdown; charset=utf-8 | plan.md | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 3bfa141088ac80bdf0da3e786acb36704241f4bfbdcebef8032a76853e8220f5 | 11 | 30f2724f-4b46-4660-af5f-3427c9b32515 | 2026-12-02T15:12:26Z | NULL
+## import_progress: imported_at,lines,prefix_sha256,project_id,source
+2026-12-02T15:12:26Z | 4 | 75b6891c06e9437dc5f1b7240ea6a383918f3a187bf4cba7816430cd4e465fd4 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | history.tsv
+2026-12-02T15:12:26Z | 3 | 18473aff288fd3176f3129d3b29febcefaef89175dc3f85dcbc97aea17202162 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | agents.tsv
+2026-12-02T15:12:26Z | 6 | 3c3136580befc194e25f4ce77510c8c415cbb304ec465bceecc20a5220b61f07 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | LOG.md
+2026-12-02T15:12:26Z | 6 | ee339cec9722f1a0d2d28fc230ef21821bccedd3dd7c16f0336661708482c44c | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | TODO.md
+## log_entries: at,id,kind,project_id,replaced_by,server_id,session_id,status,status_at,status_by,status_reason,task_id,text
+2026-08-25T00:00:00Z | 1 | decision | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | active | NULL | NULL | NULL | ead1e6dc-7e31-4cbd-a6e3-27e493ca3f3a | date-only entries predate minute stamps
+2026-09-22T14:59:00Z | 2 | decision | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | active | NULL | NULL | NULL | NULL | spec converted to markdown
+2026-09-22T15:11:00Z | 3 | shipped | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | active | NULL | NULL | NULL | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | https://github.com/example/repo/pull/1
+2026-09-22T15:12:00Z | 4 | note | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | active | NULL | NULL | NULL | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | Hvítibjörn trial lapsed before approval
+2026-09-23T09:00:00Z | 5 | checkpoint | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | active | NULL | NULL | NULL | 0791035d-a873-41d1-afd2-49d35c9aebe5 | condensed
+2026-12-02T10:00:00Z | 6 | decision | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | sess-9 | active | NULL | NULL | NULL | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | written through the API
+2026-12-02T10:00:00Z | 7 | decision | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 8 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | sess-9 | superseded | 2026-12-02T10:00:00Z | sess-9 | NULL | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | offset pagination
+2026-12-02T10:00:00Z | 8 | decision | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | sess-9 | active | NULL | NULL | NULL | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | cursor pagination
+2026-12-02T10:00:00Z | 9 | decision | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | sess-9 | revoked | 2026-12-02T10:00:00Z | operator | the gateway 502s on cold start | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | no retries
+## meta: key,value
+min_reader_schema | 1
+## project_workspaces: created_at,path,project_id,server_id
+## projects: archived_at,created_at,created_by,created_on,id,name
+NULL | 2026-09-22T14:52:29Z | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | billing
+NULL | 2026-12-02T15:12:26Z | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 20416423-2e39-45dd-b32a-8f9fcb079623 | empty
+## repo_groups: name,repos,updated_at
+stack | api web | 2026-12-02T10:00:00Z
+## servers: created_at,fingerprint,hostname,id,last_seen_at,name,os_user,panel_url,platform,schema_version,version
+2026-12-02T15:12:26Z | NULL | fixture-host | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 2026-12-02T15:12:26Z | fixture-machine | fixture | NULL | test/test | 2 | dev
+## session_events: at,event,id,pane,pid,reason,server_id,session_id
+2026-09-22T14:52:31Z | started | 1 | %1 | 1 | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | sess-1
+2026-09-22T14:54:42Z | started | 2 | %2 | NULL | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | sess-m
+2026-09-22T15:54:42Z | ended | 3 | NULL | NULL | other | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | sess-1
+2026-12-02T10:00:00Z | started | 4 | %9 | NULL | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | sess-9
+## sessions: agent,end_reason,ended_at,id,pane,pid,project_id,role,server_id,started_at,state,state_at,task_id,transcript
+claude | other | 2026-09-22T15:54:42Z | sess-1 | %1 | 1 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | task | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 2026-09-22T14:52:31Z | idle | 2026-09-22T14:52:31Z | 0791035d-a873-41d1-afd2-49d35c9aebe5 | /tmp/t1.jsonl
+claude | NULL | NULL | sess-m | %2 | NULL | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | master | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 2026-09-22T14:54:42Z | idle | 2026-09-22T14:54:42Z | NULL | /tmp/m.jsonl
+claude | NULL | NULL | sess-9 | %9 | NULL | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | task | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 2026-12-02T10:00:00Z | waiting | 2026-12-02T10:00:00Z | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | NULL
+## task_events: at,detail,event,id,project_id,server_id,session_id,task_id
+2026-09-22T14:52:29Z | {"base":"","branch":"feat/one","repos":["api","web"]} | created | 1 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | 0791035d-a873-41d1-afd2-49d35c9aebe5
+2026-09-23T10:00:00Z | {"base":"feat/one","branch":"feat-two","repos":["api"]} | created | 2 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | d3b1198a-da22-4b86-a9d9-5a925f5ac842
+2026-09-24T10:00:00Z | {"reason":"removed"} | closed | 3 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | 0791035d-a873-41d1-afd2-49d35c9aebe5
+2026-09-25T10:00:00Z | {"base":"","branch":"feat/one-again","repos":["api"]} | created | 4 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | f6fce62f-20f7-48fa-8fc2-446b4fc9510d
+2026-12-02T15:12:26Z | {"branch":"fix/alone","path":"/var/folders/cx/ncspp8rj08v2drk_p4vk0q3m0000gn/T/TestWriteSchemaFixture3795227357/001/tasks/fix-alone","repos":["web"]} | created | 5 | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | 30f2724f-4b46-4660-af5f-3427c9b32515
+2026-12-02T10:00:00Z | {"base":"","branch":"feat/gone","path":"","repos":null} | created | 6 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | c99d3468-0822-4736-93bc-52da631bdb24
+2026-12-02T10:00:00Z | {"reason":"removed"} | closed | 7 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | c99d3468-0822-4736-93bc-52da631bdb24
+## task_locations: created_at,id,path,removed_at,server_id,task_id
+2026-12-02T15:12:26Z | 1 | /var/folders/cx/ncspp8rj08v2drk_p4vk0q3m0000gn/T/TestWriteSchemaFixture3795227357/001/tasks/feat-one | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | f6fce62f-20f7-48fa-8fc2-446b4fc9510d
+2026-12-02T15:12:26Z | 2 | /var/folders/cx/ncspp8rj08v2drk_p4vk0q3m0000gn/T/TestWriteSchemaFixture3795227357/001/tasks/feat-two | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | d3b1198a-da22-4b86-a9d9-5a925f5ac842
+2026-12-02T15:12:26Z | 3 | /var/folders/cx/ncspp8rj08v2drk_p4vk0q3m0000gn/T/TestWriteSchemaFixture3795227357/001/tasks/fix-alone | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 30f2724f-4b46-4660-af5f-3427c9b32515
+## task_repos: added_at,base,branch,removed_at,repo,task_id
+2026-09-22T14:52:29Z |  | feat/one | NULL | api | 0791035d-a873-41d1-afd2-49d35c9aebe5
+2026-09-22T14:52:29Z |  | feat/one | NULL | web | 0791035d-a873-41d1-afd2-49d35c9aebe5
+2026-09-23T10:00:00Z | feat/one | feat-two | NULL | api | d3b1198a-da22-4b86-a9d9-5a925f5ac842
+2026-09-25T10:00:00Z |  | feat/one-again | NULL | api | f6fce62f-20f7-48fa-8fc2-446b4fc9510d
+2026-12-02T15:12:26Z |  | fix/alone | NULL | web | 30f2724f-4b46-4660-af5f-3427c9b32515
+## tasks: base_ref,base_task_id,branch,close_reason,closed_at,created_at,created_by,created_on,id,name,project_id,status
+ | NULL | feat/one | removed | 2026-09-24T10:00:00Z | 2026-09-22T14:52:29Z | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 0791035d-a873-41d1-afd2-49d35c9aebe5 | feat-one | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | closed
+feat/one | NULL | feat-two | NULL | NULL | 2026-09-23T10:00:00Z | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | feat-two | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | active
+ | NULL | feat/one-again | NULL | NULL | 2026-09-25T10:00:00Z | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | f6fce62f-20f7-48fa-8fc2-446b4fc9510d | feat-one | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | active
+ | NULL | feat-old | gone | 2026-08-25T00:00:00Z | 2026-08-25T00:00:00Z | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | ead1e6dc-7e31-4cbd-a6e3-27e493ca3f3a | feat-old | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | closed
+ | NULL | fix/alone | NULL | NULL | 2026-12-02T15:12:26Z | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | 30f2724f-4b46-4660-af5f-3427c9b32515 | fix-alone | NULL | active
+ | NULL | feat/gone | removed | 2026-12-02T10:00:00Z | 2026-12-02T10:00:00Z | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | c99d3468-0822-4736-93bc-52da631bdb24 | feat-gone | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | closed
+## templates: body,name,project_id,updated_at,updated_by
+custom {{.Task.Name}}\n | task-session | NULL | 2026-12-02T10:00:00Z | NULL
+## todos: assigned_at,assigned_task_id,closed_at,closed_by_session,closed_by_task,created_at,handle,id,project_id,queued_at,returned_from_task_id,server_id,session_id,status,supersedes,task_id,text
+NULL | NULL | NULL | NULL | NULL | 2026-09-22T16:06:00Z | t0000aaaa | 1 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | open | NULL | 0791035d-a873-41d1-afd2-49d35c9aebe5 | open one
+NULL | NULL | 2026-09-22T16:07:00Z | NULL | NULL | 2026-09-22T16:07:00Z | t0000bbbb | 2 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | done | NULL | NULL | closed one
+NULL | NULL | 2026-09-23T10:00:00Z | NULL | NULL | 2026-09-23T10:00:00Z | t0000cccc | 3 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | dropped | 1 | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | Supersedes t0000aaaa: dropped one
+NULL | NULL | NULL | NULL | NULL | 2026-12-02T15:12:26Z | t0000dddd | 4 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | open | NULL | NULL | written by hand without a source
+NULL | NULL | NULL | NULL | NULL | 2026-09-24T10:00:00Z | t1234abcd | 5 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | open | NULL | 0791035d-a873-41d1-afd2-49d35c9aebe5 | prefix twin one
+NULL | NULL | NULL | NULL | NULL | 2026-09-24T10:01:00Z | t1234abce | 6 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | NULL | open | NULL | 0791035d-a873-41d1-afd2-49d35c9aebe5 | prefix twin two
+NULL | NULL | NULL | NULL | NULL | 2026-12-02T10:00:00Z | t37d77193 | 7 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | sess-9 | open | NULL | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | a todo from the API
+NULL | NULL | NULL | NULL | NULL | 2026-12-02T10:00:00Z | t4307d129 | 8 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 2026-12-02T10:00:00Z | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | sess-9 | open | NULL | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | queued
+2026-12-02T10:00:00Z | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | NULL | NULL | NULL | 2026-12-02T10:00:00Z | t93a2a84e | 9 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | NULL | NULL | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | sess-9 | open | NULL | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | assigned to a live task
+NULL | NULL | NULL | NULL | NULL | 2026-12-02T10:00:00Z | tc1134053 | 10 | 2de7ed23-5f77-4f59-8b58-38a9cac3d323 | 2026-12-02T10:00:00Z | c99d3468-0822-4736-93bc-52da631bdb24 | 238c0f3c-f5e7-42c6-8d49-28e98e7d1703 | sess-9 | open | NULL | d3b1198a-da22-4b86-a9d9-5a925f5ac842 | back from a closed task

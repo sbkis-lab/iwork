@@ -1,0 +1,99 @@
+{{define "nav"}}<div class="grp">
+  <a class="si{{if eq .Path "/"}} on{{end}}" href="/" title="Now">{{template "ico" "now"}}<span class="nm">Now</span>{{with .NowCount}}<span class="nb" title="{{.}} waiting on you">{{.}}</span>{{end}}</a>
+  <a class="si" href="/#queue" title="Work queue">{{template "ico" "queue"}}<span class="nm">Work queue</span><span class="ct">{{.Queue}}</span></a>
+  <a class="si{{if eq .Path "/prs"}} on{{end}}" href="/prs" title="Pull requests">{{template "ico" "pr"}}<span class="nm">Pull requests</span>{{with .PRs}}<span class="nb" title="{{$.PRTip}}">{{.}}</span>{{end}}</a>
+  <a class="si{{if hasPrefix .Path "/review/"}} on{{else if eq .Path "/review"}} on{{end}}" href="/review" title="Code reviews: pull requests you read with iwork">{{template "ico" "search"}}<span class="nm">Code reviews</span>{{with .ReviewsReady}}<span class="nb" title="{{.}} ready for you">{{.}}</span>{{end}}</a>
+  <a class="si{{if eq .Path "/reviews"}} on{{end}}" href="/reviews" title="PR feedback: new comments on your PRs, triaged and handed to the task's agent">{{template "ico" "pr"}}<span class="nm">PR feedback</span>{{with .Triages}}<span class="ct" title="{{.}} on their way to an agent">{{.}}</span>{{end}}</a>
+  <a class="si{{if eq .Path "/todos"}} on{{end}}" href="/todos" title="Todos">{{template "ico" "todo"}}<span class="nm">Todos</span><span class="ct">{{.Todos}}</span></a>
+  <a class="si{{if eq .Path "/search"}} on{{end}}" href="/search" title="Search">{{template "ico" "search"}}<span class="nm">Search</span></a>
+  {{if .Spawn}}<a class="si{{if eq .Path "/new"}} on{{end}}" href="/new" title="New task, project or plan">{{template "ico" "new"}}<span class="nm">New</span></a>{{end}}
+</div>
+<div class="grp">
+  <div class="lbl"><span class="nm">Projects</span><details class="np" id="nav-newproject"><summary title="New project" aria-label="New project">+</summary><form method="post" action="/projects" hx-post="/projects" hx-push-url="true" hx-headers='{"X-Iwork-Nav":"1"}'><input name="name" placeholder="new-project" pattern="[A-Za-z0-9][A-Za-z0-9._-]*" required aria-label="New project"><button class="mini">Create</button></form></details></div>
+  {{range .Projects}}{{template "navproject" .}}{{else}}<p class="si more">No projects yet.</p>{{end}}
+  {{with .Quiet}}<details class="fold" id="nav-quiet"{{if $.QuietOpen}} open{{end}}><summary class="si more" title="No live task and nothing done in two weeks"><span class="nm">{{len .}} quiet project{{if ne (len .) 1}}s{{end}}</span></summary>{{range .}}{{template "navproject" .}}{{end}}</details>{{end}}
+</div>
+{{if or .Loose .Older}}<div class="grp">
+  <div class="lbl"><span class="nm">Tasks</span><span class="nm">outside projects</span></div>
+  {{range .Loose}}{{template "navtask" .}}{{end}}
+  {{with .Older}}<details class="fold" id="nav-older"><summary class="si more" title="Shown above: what waits on you, then the tasks active most recently, 8 in all or more if more wait. These are the rest."><span class="nm">{{len .}} older task{{if ne (len .) 1}}s{{end}}</span></summary>{{range .}}{{template "navtask" .}}{{end}}</details>{{end}}
+</div>{{end}}
+<div class="grp minor">
+  {{if .Memories}}<a class="si{{if eq .Path "/memories"}} on{{end}}" href="/memories" title="Memories">{{template "ico" "memory"}}<span class="nm">Memories</span></a>{{end}}
+  <a class="si{{if eq .Path "/docs"}} on{{end}}" href="/docs" title="Documents">{{template "ico" "template"}}<span class="nm">Documents</span>{{with .AgentDocs}}<span class="ct" title="{{.}} last written by an agent">{{.}}</span>{{end}}</a>
+  <a class="si{{if eq .Path "/templates"}} on{{end}}" href="/templates" title="Templates">{{template "ico" "template"}}<span class="nm">Templates</span></a>
+  <a class="si{{if eq .Path "/repos"}} on{{end}}" href="/repos" title="Repositories: what each is and who uses it">{{template "ico" "pr"}}<span class="nm">Repositories</span></a>
+  <a class="si{{if eq .Path "/cleanup"}} on{{end}}" href="/cleanup" title="Clean up: archive what looks finished">{{template "ico" "todo"}}<span class="nm">Clean up</span></a>
+  <a class="si{{if eq .Path "/archived"}} on{{end}}" href="/archived" title="Archived tasks and projects, to look at or restore">{{template "ico" "memory"}}<span class="nm">Archived</span></a>
+  <a class="si{{if eq .Path "/tools"}} on{{end}}" href="/tools" title="Tools">{{template "ico" "tools"}}<span class="nm">Tools</span></a>
+  <a class="si{{if hasPrefix .Path "/agents"}} on{{end}}" href="/agents" title="Agents">{{template "ico" "agents"}}<span class="nm">Agents</span></a>
+  <a class="si{{if eq .Path "/settings"}} on{{end}}" href="/settings" title="Settings">{{template "ico" "settings"}}<span class="nm">Settings</span></a>
+</div>{{end}}
+
+{{define "navproject"}}<div class="np-item{{if .Open}} open{{end}}" data-p="{{.ID}}"{{if .Current}} data-cur{{end}}>
+  <div class="si{{if .Here}} on{{else if .Current}} cur{{end}}">{{if .Tasks}}<button type="button" class="caret" aria-expanded="{{if .Open}}true{{else}}false{{end}}" aria-label="Show the tasks of {{.Name}}" title="Show its tasks"></button>{{else}}<span class="caret none"></span>{{end}}<a href="{{.URL}}" title="{{.Name}}{{with .Needs}}: {{.}} waiting on you{{end}}">{{template "dot" .State}}<span class="ini">{{initials .Name}}</span><span class="nm">{{.Name}}</span></a>{{with .Needs}}<span class="nb">{{.}}</span>{{else}}{{with .Live}}<span class="ct" title="{{.}} live tasks">{{.}}</span>{{end}}{{end}}</div>
+  {{if .Tasks}}<div class="kids">{{range .Shown}}<a class="si sub{{if eq .Kind "master"}} master{{end}}{{if .Current}} on{{end}}" href="{{.URL}}" title="{{.Name}}{{with .State}}: {{.}}{{end}}">{{template "dot" .State}}<span class="nm">{{.Name}}</span>{{with .Needs}}<span class="nb">{{.}}</span>{{end}}</a>{{end}}{{with .More}}<a class="si sub more" href="{{$.URL}}"><span class="nm">+ {{.}} more</span></a>{{end}}</div>{{end}}
+</div>{{end}}
+
+{{define "navtask"}}<a class="si{{if .Current}} on{{end}}" href="{{.URL}}" title="{{.Name}}{{with .State}}: {{.}}{{end}}">{{template "dot" .State}}<span class="ini">{{initials .Name}}</span><span class="nm">{{.Name}}</span>{{with .Needs}}<span class="nb">{{.}}</span>{{end}}</a>{{end}}
+
+{{define "dot"}}<span class="dot d-{{or . "none"}}" title="{{or . "no agent running"}}"></span>{{end}}
+
+{{define "nextbtn"}}{{with .}}<a class="nextw" id="next-waiting" href="{{.URL}}" title="Next waiting on you: {{.Label}} ({{.What}}). Key N">Next waiting: <b>{{.Label}}</b> <kbd>N</kbd></a>{{else}}<span class="nextw none" title="Nothing else is waiting on you">Nothing else waiting</span>{{end}}{{end}}
+
+{{define "prchip"}}<a class="prc pc-{{prTone .}}" href="{{prURL .}}" target="_blank" rel="noopener noreferrer" title="{{.Repo}}#{{.Number}}: {{.Summary}}{{with .Title}} · {{.}}{{end}}">{{repoShort .Repo}}#{{.Number}}{{if eq .State "merged"}} merged{{else if eq .State "closed"}} closed{{else if .Draft}} draft{{end}}{{if .WaitingForYou}} <span class="yr">your review</span>{{end}}</a>{{end}}
+
+{{/* One PR as a row: its title, then the rest on one muted line; the time and actions columns line up with the inbox's. */}}
+{{define "prrow"}}<div class="prrow{{if .Under}} under{{end}}" data-row="prrow" id="prr-{{.DomID}}">
+  <div class="pr-main">
+    <div class="l1">{{if .Under}}<span class="stk" aria-hidden="true">&#8627;</span>{{end}}<a class="prtitle" href="{{.URL}}" target="_blank" rel="noopener noreferrer" title="{{.Title}}">{{.Title}}</a></div>
+    <div class="l2"><div class="meta clamp" data-key="pm-{{.View}}-{{.DomID}}">{{template "prref" .PullRequest}}{{with .Why}}<span class="why w-{{$.Level}}"{{with $.Note}} title="{{.}}"{{end}}>{{.}}</span>{{end}}{{template "prstate" .PullRequest}}
+      {{- if eq .State "merged"}}<span class="prmerged">merged {{ago .MergedAt}}{{with .MergedBy}} by {{.}}{{end}}{{if .ReleaseKnown}}{{if .ReleasedIn}} · released in <b>{{.ReleasedIn}}</b>{{else}} · not released yet{{end}}{{end}}</span>{{end}}
+      {{- with .Author}}<span>by {{.}}</span>{{end}}{{template "prpeople" .}}{{template "prrel" .}}{{if eq .View "inbox"}}{{template "practive" .PullRequest}}{{end}}{{if and .HasTask (ne .View "open") (ne .View "opengrp")}}{{template "prtask" .}}{{end}}</div>{{if and .HasTask (or (eq .View "open") (eq .View "opengrp"))}}{{template "prtask" .}}{{end}}</div>
+  </div>
+  {{with .UpdatedAt}}<time class="pr-time" title="last activity on GitHub: {{.}}">{{dur .}}</time>{{end}}
+  {{template "practs" .}}
+</div>{{end}}
+
+{{/* The task that links a PR; on the open list it sits after the meta line, which cuts off before it does, with its project unless a heading names it. */}}
+{{define "prtask"}}<a class="chip" href="/t/{{.TaskID}}" title="{{with .ProjectName}}{{.}} › {{end}}{{.TaskName}}">{{if eq .View "open"}}{{with .ProjectName}}{{.}} › {{end}}{{end}}{{.TaskName}}</a>{{end}}
+
+{{define "prpeople"}}{{if or .Asked .Said .Bots .Assigned}}<span class="pr-in">
+  {{- with .Asked}}<span title="Asked to review, not answered yet">waiting on {{$.AskedList}}</span>{{end}}
+  {{- range .Said}}<span class="rv rv-{{.State}}" title="{{.Login}}'s latest review, {{ago .When}}">{{.Login}} {{prVerdict .State}} {{ago .When}}</span>{{end}}
+  {{- with .Assigned}}<span title="Assigned">assigned to {{join . ", "}}</span>{{end}}
+  {{- if .Bots}}<span title="{{.BotTip}}">{{len .Bots}} bot review{{if ne (len .Bots) 1}}s{{end}}</span>{{end -}}
+</span>{{end}}{{end}}
+
+{{define "prrel"}}{{if or .Stacked .Pairs}}<span class="pr-in pr-rel">
+  {{- with .Stacked}}<span>stacked on <a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Label}}</a></span>{{end}}
+  {{- with .Pairs}}<span>pairs with {{range $i, $p := .}}{{if $i}}, {{end}}<a href="{{$p.URL}}" target="_blank" rel="noopener noreferrer">{{$p.Label}}</a>{{end}}</span>{{end -}}
+</span>{{end}}{{end}}
+
+{{/* Each action asks first: its button only opens the question, and the confirming button is the one that posts. */}}
+{{define "practs"}}{{if or .Actions .CanReview}}<div class="pr-acts">{{range .Actions}}<details class="pc" id="pc-{{$.DomID}}-{{.Key}}"{{if eq $.Open .Key}} open{{end}}><summary class="mini{{if .Quiet}} quiet{{end}}">{{.Label}}</summary><form method="post" action="/prs/{{$.Repo}}/{{$.Number}}/{{.Key}}" hx-post="/prs/{{$.Repo}}/{{$.Number}}/{{.Key}}" hx-target="closest .prrow" hx-swap="outerHTML"><input type="hidden" name="confirm" value="1"><input type="hidden" name="method" value="{{.Method}}"><input type="hidden" name="view" value="{{$.View}}"><span class="pc-q">{{.Ask}}</span> <button class="mini" data-doing="Asking GitHub…">{{.Confirm}}</button> <button type="button" class="mini quiet pc-cancel">cancel</button></form></details>{{end}}{{if .CanReview}}<span class="pr-rev">{{if .ReviewID}}<a class="minibtn rv-{{.ReviewState}}" href="/review/{{.ReviewID}}" title="Open its review">review: {{.ReviewLabel}}</a>{{else}}<form method="post" action="/review" hx-post="/review" hx-swap="none"><input type="hidden" name="pr" value="{{.Repo}}#{{.Number}}"><button class="mini quiet" title="Have agents read it, then review it with them">Review</button></form><input type="checkbox" class="prsel" value="{{.Repo}}#{{.Number}}" aria-label="Select {{repoShort .Repo}}#{{.Number}} to review with others" title="Tick several to review them together">{{end}}</span>{{end}}</div>{{end}}{{end}}
+
+{{/* A PR in the narrow column beside the lists: its title, then only what says how close it is to merging. */}}
+{{define "prmini"}}<li class="pm" id="prr-{{.DomID}}">
+  <div class="pm-top"><a class="t" href="{{.URL}}" target="_blank" rel="noopener noreferrer" title="{{.Title}}">{{.Title}}</a>{{with .UpdatedAt}}<time class="pr-time" title="last activity on GitHub: {{.}}">{{dur .}}</time>{{end}}</div>
+  <div class="mm">{{template "prref" .PullRequest}}
+    {{- if .InQueue}}<span class="mg mg-queue" title="{{.QueueState}}{{with .QueueAt}} since {{ago .}}{{end}}">in merge queue{{if .QueuePosition}} · #{{.QueuePosition}}{{end}}</span>{{else if .AutoMerge}}<span class="mg mg-auto">auto-merge on</span>{{end}}
+    {{- with prChecks .Checks}}<span class="ck ck-{{$.Checks}}">{{.}}</span>{{end}}
+    {{- if eq .Mergeable "conflicting"}}<span class="mg mg-bad">conflicts</span>{{end}}
+    {{- with .Why}}<span class="why w-{{$.Level}}"{{with $.Note}} title="{{.}}"{{end}}>{{.}}</span>{{end}}</div>
+  {{template "practs" .}}
+</li>{{end}}
+
+{{define "prlist"}}<ul class="prs">{{if .Blocks}}{{range .Blocks}}{{if .Grouped}}{{template "prblock" .}}{{else}}<li class="r">{{template "prrow" (index .Rows 0)}}</li>{{end}}{{end}}{{else}}{{range .Rows}}<li class="r">{{template "prrow" .}}</li>{{end}}{{end}}</ul>{{template "prolder" .}}{{end}}
+
+{{/* The PRs of one review, or of one suggested review, under a heading that holds what they share. */}}
+{{define "prblock"}}<li class="r prgrp{{if .Offer}} offer{{end}}"><div class="prgrp-h">{{if .Review}}<span class="cr-chip t-area">reviewing together</span><a class="prgrp-n" href="/review/{{.Review.ID}}">{{.Name}}</a><span class="muted small">{{len .Review.PRs}} PRs{{with .Elsewhere}} · <span title="{{range $i, $e := .}}{{if $i}}, {{end}}{{$e}}{{end}}">{{len .}} not in this list</span>{{end}}</span><a class="minibtn rv-{{.Review.State}}" href="/review/{{.Review.ID}}" title="Open the review">review: {{.Review.StateLabel}}</a>{{else}}<span class="cr-chip t-area">looks like one feature</span><span class="prgrp-n">{{.Name}}</span><span class="muted small">{{.Offer.Why}}</span><form method="post" action="/review" hx-post="/review" hx-swap="none"><input type="hidden" name="pr" value="{{.Offer.Refs}}"><button class="mini">Review these {{len .Rows}} together</button></form>{{end}}</div><ul class="prs">{{range .Rows}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul></li>{{end}}
+
+{{/* The groups of the operator's open PRs: a muted heading per project when grouped, else one list. */}}
+{{define "prgroups"}}{{range .}}{{if .Name}}<h3 class="prgh">{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}} <span class="count">{{len .Rows}}</span></h3>{{end}}<ul class="prs">{{range .Rows}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul>{{end}}{{end}}
+
+{{define "prolder"}}{{with .Older}}<details class="older" id="older-{{$.Key}}"><summary class="quiet-line">{{len .}} older · show</summary><ul class="prs">{{range .}}<li class="r">{{template "prrow" .}}</li>{{end}}</ul></details>{{end}}{{end}}
+
+{{define "practive"}}{{with .UpdatedAt}}<span class="practive" title="last activity on GitHub: {{.}}">active {{ago .}}</span>{{end}}{{end}}
+
+{{define "ico"}}<svg class="ico" viewBox="0 0 16 16" aria-hidden="true">{{if eq . "now"}}<path d="M2 9.5h3.2l1 2h3.6l1-2H14M3.5 3h9l1.5 6.5V13h-11V9.5z"/>{{else if eq . "queue"}}<path d="M3 4h10M3 8h10M3 12h6"/>{{else if eq . "pr"}}<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="12.5" r="1.5"/><path d="M4.5 5v6M11.5 11V7.5A2.5 2.5 0 0 0 9 5H7"/>{{else if eq . "todo"}}<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.2 8.2l1.9 1.9 3.7-3.9"/>{{else if eq . "search"}}<circle cx="7" cy="7" r="4.3"/><path d="M10.2 10.2L14 14"/>{{else if eq . "new"}}<path d="M8 3v10M3 8h10"/>{{else if eq . "memory"}}<path d="M4 2.5h8v11l-4-2.8-4 2.8z"/>{{else if eq . "template"}}<path d="M4 2.5h5.5L12.5 5.5v8H4zM9.5 2.5v3h3"/>{{else if eq . "tools"}}<path d="M3 5h10M3 11h10"/><circle cx="6" cy="5" r="1.6"/><circle cx="10" cy="11" r="1.6"/>{{else if eq . "settings"}}<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M3.6 12.4L5 11M11 5l1.4-1.4"/>{{else if eq . "agents"}}<circle cx="5.5" cy="5.5" r="2"/><circle cx="10.5" cy="5.5" r="2"/><path d="M2 13c.5-2.3 1.9-3.5 3.5-3.5S8.5 10.7 9 13M7 13c.5-2.3 1.9-3.5 3.5-3.5S13.5 10.7 14 13"/>{{else if eq . "menu"}}<path d="M2.5 4h11M2.5 8h11M2.5 12h11"/>{{end}}</svg>{{end}}
