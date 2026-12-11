@@ -199,6 +199,8 @@ pre.mermaid-drawn svg { max-width: 100%; height: auto; }
 .prose table { border-collapse: collapse; margin: 10px 0; display: block; overflow-x: auto; }
 .prose th, .prose td { border: 1px solid var(--line); padding: 3px 8px; }
 .prose blockquote { border-left: 3px solid var(--line); margin: 0; padding-left: 12px; color: var(--muted); }
+/* Running text stays readable on wide windows; code, tables and diagrams keep the full width. */
+.prose p, .prose li, .prose blockquote, .ti.user { max-width: 100ch; }
 details.prose > summary + * { margin-top: 6px; }
 
 table.tasks { width: 100%; border-collapse: collapse; }
