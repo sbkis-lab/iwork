@@ -485,15 +485,25 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 	}
 	// Files a finding already showed come last.
 	slices.SortStableFunc(rest, func(a, b restFile) int { return cmp.Compare(b2i(a.Finding != ""), b2i(b.Finding != "")) })
-	var findings []findingView
+	// Each finding can read its code at the push it was made on, so they are
+	// drawn side by side.
+	findings := make([]findingView, len(c.Findings))
+	busy := make(chan struct{}, 8)
+	for i, f := range c.Findings {
+		wg.Go(func() {
+			busy <- struct{}{}
+			findings[i] = s.findingView(ctx, c, f)
+			<-busy
+		})
+	}
+	wg.Wait()
+	clock.mark(fmt.Sprintf("findings (%d trees held)", s.treesHeld()))
 	picked := 0
 	for _, f := range c.Findings {
-		findings = append(findings, s.findingView(ctx, c, f))
 		if f.Picked() && (f.PostedAt == "" || c.allSent()) {
 			picked++
 		}
 	}
-	clock.mark("findings")
 	o := c.Overview
 	var out outlineView
 	for _, x := range o.Claims {

@@ -212,7 +212,7 @@ type reviewTree struct {
 	byNew, byOld    map[string]*FileDiff
 
 	mu      sync.Mutex
-	read    map[string]*sourceFile
+	read    map[string]*fileSlot
 	raw     map[string][]byte
 	classAt map[string]map[string][]classAt
 
@@ -226,7 +226,7 @@ func loadTree(ctx context.Context, dir, base, head string) (*reviewTree, error) 
 	if err != nil {
 		return nil, err
 	}
-	t := &reviewTree{Dir: dir, Base: base, Head: head, Files: files, byNew: map[string]*FileDiff{}, byOld: map[string]*FileDiff{}, read: map[string]*sourceFile{}}
+	t := &reviewTree{Dir: dir, Base: base, Head: head, Files: files, byNew: map[string]*FileDiff{}, byOld: map[string]*FileDiff{}, read: map[string]*fileSlot{}}
 	for _, f := range files {
 		if f.New != "" {
 			t.byNew[f.New] = f
@@ -245,24 +245,40 @@ func (t *reviewTree) file(ctx context.Context, path string, old bool) (*sourceFi
 	}
 	key := commit + ":" + path
 	t.mu.Lock()
-	f := t.read[key]
-	body, fetched := t.raw[key]
-	delete(t.raw, key)
-	t.mu.Unlock()
-	if f != nil {
-		return f, nil
+	slot := t.read[key]
+	if slot == nil {
+		slot = &fileSlot{}
+		t.read[key] = slot
 	}
-	if !fetched {
-		var err error
-		if body, err = gitBlob(ctx, t.Dir, commit, path); err != nil {
-			return nil, err
+	t.mu.Unlock()
+	// Pages drawn at the same time open the same files; each is read and
+	// highlighted once.
+	slot.once.Do(func() {
+		t.mu.Lock()
+		body, fetched := t.raw[key]
+		delete(t.raw, key)
+		t.mu.Unlock()
+		if !fetched {
+			body, slot.err = gitBlob(context.WithoutCancel(ctx), t.Dir, commit, path)
 		}
+		if slot.err == nil {
+			slot.f = newSourceFile(path, body)
+		}
+	})
+	if slot.err != nil {
+		t.mu.Lock()
+		if t.read[key] == slot {
+			delete(t.read, key)
+		}
+		t.mu.Unlock()
 	}
-	f = newSourceFile(path, body)
-	t.mu.Lock()
-	t.read[key] = f
-	t.mu.Unlock()
-	return f, nil
+	return slot.f, slot.err
+}
+
+type fileSlot struct {
+	once sync.Once
+	f    *sourceFile
+	err  error
 }
 
 // prefetch reads the files sizing opens, in a few git processes rather than
