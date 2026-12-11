@@ -8,10 +8,12 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (s *Server) codeReviewRoutes(m *http.ServeMux) {
@@ -423,6 +425,8 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 			mark(e.Code, f.Ref())
 		}
 	}
+	clock := newPageClock()
+	defer clock.report(d["Here"].(string))
 	moved := false
 	for _, p := range c.PRs {
 		v := prView{ReviewPR: p, Picks: c.picks(p), Counts: outcomes(c, p)}
@@ -435,7 +439,9 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 			moved = moved || v.Moved
 		}
 		if tree, err := s.reviewTree(ctx, p); err == nil {
+			clock.mark("diff " + p.Short())
 			size, ok := s.sizeSoon(tree)
+			clock.mark("size " + p.Short())
 			if !ok {
 				d["Sizing"] = true
 			}
@@ -480,6 +486,7 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 			picked++
 		}
 	}
+	clock.mark("findings")
 	o := c.Overview
 	var out outlineView
 	for _, x := range o.Claims {
@@ -525,8 +532,10 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 	for _, x := range o.Others {
 		out.Others = append(out.Others, otherView{x, s.codeView(ctx, c, x.Code, "")})
 	}
+	clock.mark("excerpts")
 	// The diagram draws the columns typeColumns reads from the code.
 	s.typeColumns(ctx, c, o.Tables)
+	clock.mark("model columns")
 	out.Diagram = tableDiagram(o)
 	for _, t := range o.Tables {
 		if t.Status == "changed" || t.Status == "removed" {
@@ -535,6 +544,7 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 	}
 	ready, sending, again, open, sentN := 0, false, false, false, 0
 	due := len(s.toCheck(ctx, c))
+	clock.mark("checks")
 	for _, p := range prs {
 		again = again || len(p.Rounds) > 0
 		open = open || p.PostState != "posted"
@@ -548,10 +558,35 @@ func (s *Server) reviewPage(ctx context.Context, c CodeReview) pageData {
 		"Moved": moved, "Groups": groupFindings(findings), "Due": due, "Again": again, "AllSent": c.allSent(), "Settling": c.State == "ready" && open, "SentN": sentN, "OpenN": len(c.PRs) - sentN, "ReadyPRs": ready, "Sending": sending, "Chat": s.reviewChat(ctx, c)} {
 		d[k] = v
 	}
+	clock.mark("chat")
 	if c.Overview.Title != "" {
 		d["Title"] = c.Overview.Title
 	}
 	return d
+}
+
+// pageClock times the parts of a page that can read a lot of code, and names
+// them in the server's log when the whole is slow.
+type pageClock struct {
+	start, last time.Time
+	parts       []string
+}
+
+func newPageClock() *pageClock {
+	n := time.Now()
+	return &pageClock{start: n, last: n}
+}
+
+func (c *pageClock) mark(part string) {
+	n := time.Now()
+	c.parts = append(c.parts, fmt.Sprintf("%s %dms", part, n.Sub(c.last).Milliseconds()))
+	c.last = n
+}
+
+func (c *pageClock) report(page string) {
+	if d := time.Since(c.start); d > 2*time.Second {
+		fmt.Fprintf(os.Stderr, "iworkd: %s took %s: %s\n", page, d.Round(time.Millisecond), strings.Join(c.parts, ", "))
+	}
 }
 
 func b2i(b bool) int {
