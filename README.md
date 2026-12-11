@@ -12,7 +12,67 @@ What tasks and projects know — decisions, todos, notes, briefs, which agents a
 live — is not kept in files. A small local server, `iworkd`, keeps it in SQLite and
 serves a web panel over it; the `iwork` CLI is how you and your agents read and
 write it. Upgrading from an iwork that kept this in files? See
-[Updating](#from-an-iwork-that-kept-project-memory-in-files) first.
+[Start here](#start-here) first.
+
+## Start here
+
+### New to iwork
+
+You need `git`, Go 1.26 or newer (`brew install go`) to build the server, and
+Claude Code or Codex for the agents. For pull requests and code reviews, also
+`gh`, logged in (`gh auth login`). tmux is optional.
+
+```bash
+git clone https://github.com/sbkis-lab/iwork.git ~/dev/iwork
+ln -s ~/dev/iwork/iwork ~/.local/bin/iwork   # any directory on your PATH
+iwork setup                                  # config, server, hooks; asks before each change
+open "$(iwork server url)"                   # the panel
+```
+
+`iwork setup` asks for the folder your repositories are cloned in
+(`IWORK_REPO_DIR`). Then add the [shell integration](#4-enable-shell-integration-recommended)
+for `iwork cd` and tab completion, and start a first task from one of those
+repositories: `iwork feat/first-try -r <repo>`. [Setup](#setup) has each step
+in detail.
+
+### Already using iwork from before the server
+
+If your project memory is in files under your projects folder (`LOG.md`,
+`TODO.md`, `history.tsv`), this version moves it into the iwork server, and
+memory commands (creating a task, `todo`, `context` and so on) stop until it
+is moved. Do it in one go, at a moment when no agent is in the middle of a turn:
+
+```bash
+go version                     # 1.26 or newer; otherwise: brew install go
+git -C /path/to/iwork pull
+iwork setup                    # builds and starts the server, replaces the hooks,
+                               # and offers the migration: a dry run first, then it asks
+```
+
+If you only ever used tasks, never projects, `setup` finds nothing to move in:
+run `iwork migrate` once yourself, which registers your task folders.
+
+Running agents keep running; their next `iwork` command uses the server.
+Nothing is deleted: the old files are moved to `.before-server-<time>-<pid>/`
+in your projects folder. The same steps by hand, and what works until you have
+migrated: [From an iwork that kept project memory in files](#from-an-iwork-that-kept-project-memory-in-files).
+What is imported, and how to go back: [docs/migrate.md](docs/migrate.md).
+
+### After setup, either way
+
+- **The panel** (`open "$(iwork server url)"`) shows projects, tasks, agents,
+  pull requests, plans and code reviews. **Settings**, the last item of its
+  sidebar, are shared by every machine on the database.
+- **One thing runs by itself from the start:** when an agent's turn ends, Haiku
+  reads its last message to tell a question for you from a report, one call per
+  turn through your Claude Code. Settings > Agents turns it off.
+- **Code reviews** start when you press Review on a pull request. Starting them
+  by themselves, and sending their findings, stay off until you turn them on
+  under Settings > Code reviews. A review reads the PR's repository from your
+  repositories under `IWORK_REPO_DIR`, in worktrees of its own, and usually
+  costs a few dollars of model use. See [docs/server.md](docs/server.md#code-reviews).
+- **Agents** are told how to use iwork in each task's `CLAUDE.md`/`AGENTS.md`;
+  `iwork guide` prints their manual ([docs/agents.md](docs/agents.md)).
 
 ## Layout it manages
 
@@ -72,6 +132,9 @@ The tool itself can live anywhere — it does **not** need to be under `IWORK_RE
   for the hooks that log PRs and point out stray files. Everything else works
   without it.
 - `claude` / `codex` on your `PATH` — only for those subcommands.
+- `gh`, logged in (`gh auth login`) — for the pull request sync, the Pull
+  requests page and code reviews. Without it those are off and say so;
+  everything else works.
 
 ## Setup
 
@@ -512,7 +575,10 @@ agent's. **Settings** (the last item of the sidebar) holds what every machine on
 the database shares: the PR window (PRs opened longer ago than this are left
 out of the PRs page, the sidebar badge, Now's counter and inbox, each behind an
 "older - show" line), how long an unreviewed PR waits before it needs attention,
-and which logins to treat as bots, and whether Claude (Haiku) classifies finished turns.
+and which logins to treat as bots, whether Claude (Haiku) classifies finished turns, and
+the code reviews: whether they start by themselves for your own PRs and for
+colleagues', whether their findings are sent, and how long they wait first (see
+[docs/server.md](docs/server.md#code-reviews)).
 
 **What "waiting for you" means.** A turn that ended is not by itself a reason to
 interrupt you. Now's "agents waiting" counter, its inbox, the sidebar badges and
