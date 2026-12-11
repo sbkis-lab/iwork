@@ -96,6 +96,35 @@ func TestSettingsPageSavesInTheBackground(t *testing.T) {
 	}
 }
 
+func TestModelAndAgentTypeSettingsArePicked(t *testing.T) {
+	ctx := context.Background()
+	s, c := newTestServer(t, ServeConfig{})
+	_, page := c.do("GET", "/settings", nil, nil)
+	if !strings.Contains(page, `name="`+settingClassifyModel+`" class="model-pick"`) || !strings.Contains(page, `name="`+settingClassifyModel+`_other"`) ||
+		!strings.Contains(page, `<select id="set-`+settingReviewType+`"`) {
+		t.Fatalf("a model and an agent type are picked from a list:\n%s", page)
+	}
+	value := func(key string) string {
+		for _, st := range s.Settings(ctx) {
+			if st.Key == key {
+				return st.Value
+			}
+		}
+		return ""
+	}
+	hxDo(t, c, "POST", "/settings", url.Values{settingClassifyModel: {otherModel}, settingClassifyModel + "_other": {"claude-typed-1"}}, hx)
+	if got := value(settingClassifyModel); got != "claude-typed-1" {
+		t.Fatalf("Other saves what was typed: %q", got)
+	}
+	if _, page = c.do("GET", "/settings", nil, nil); !strings.Contains(page, `<option value="claude-typed-1" selected>`) {
+		t.Fatal("a typed id shows as chosen")
+	}
+	hxDo(t, c, "POST", "/settings", url.Values{settingClassifyModel: {""}}, hx)
+	if got := value(settingClassifyModel); got != defaultClassifierModel {
+		t.Fatalf("the blank choice is the default: %q", got)
+	}
+}
+
 // The window leaves older PRs out of the page, the badge, Now's counter and
 // its inbox, each with a line that shows them; the setting moves it.
 func TestThePRWindowIsAppliedEverywhere(t *testing.T) {

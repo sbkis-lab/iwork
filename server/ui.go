@@ -685,7 +685,26 @@ func (s *Server) uiRoutes() {
 }
 
 func (s *Server) uiSettings(w http.ResponseWriter, r *http.Request) {
-	s.render(w, r, "settings", pageData{"Title": "Settings", "Groups": settingSections(s.store.Settings(r.Context())), "Live": false})
+	all := s.store.Settings(r.Context())
+	types, _ := s.store.AgentTypes(r.Context())
+	for i := range all {
+		switch st := &all[i]; st.Kind {
+		case "model":
+			st.Opts = s.modelOpts("claude", st.Value, "default: "+modelLabel(st.Default, st.Default))
+		case "agenttype":
+			for _, t := range types {
+				label := t.Slug
+				if t.Name != "" && t.Name != t.Slug {
+					label = t.Name + " (" + t.Slug + ")"
+				}
+				st.Opts = append(st.Opts, opt{t.Slug, label, t.Slug == st.Value})
+			}
+			if !slices.ContainsFunc(st.Opts, func(o opt) bool { return o.On }) {
+				st.Opts = append(st.Opts, opt{st.Value, st.Value + " (no such agent type)", true})
+			}
+		}
+	}
+	s.render(w, r, "settings", pageData{"Title": "Settings", "Groups": settingSections(all), "Live": false})
 }
 
 // uiSaveSettings checks every value before saving any; they are shared by
@@ -700,6 +719,12 @@ func (s *Server) uiSaveSettings(w http.ResponseWriter, r *http.Request) {
 	for _, d := range settingDefs {
 		if _, ok := r.PostForm[d.Key]; ok {
 			values[d.Key] = r.PostFormValue(d.Key)
+			if d.Kind == "model" && values[d.Key] == otherModel {
+				if values[d.Key] = strings.TrimSpace(r.PostFormValue(d.Key + "_other")); values[d.Key] == "" {
+					refuse(w, r, http.StatusBadRequest, d.Label+": type the model id Other stands for.", "/settings")
+					return
+				}
+			}
 		}
 	}
 	if err := s.store.SetSettings(r.Context(), values); err != nil {

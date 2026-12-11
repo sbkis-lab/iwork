@@ -21,7 +21,8 @@ type SettingDef struct {
 	Key   string
 	Label string
 	// Kind is number (the default), list (comma-separated logins), bool (on or
-	// off), choice (one of Options) or text.
+	// off), choice (one of Options), model (a Claude model id, picked from the
+	// known ones) or agenttype (an agent type's slug).
 	Kind    string
 	Options []string
 	Help    string
@@ -83,8 +84,8 @@ var settingDefs = []SettingDef{
 		Help: "tmux: each agent gets a window to work in. iwork: no terminal; you follow and answer it here. On one machine, IWORK_RUN_AGENTS in its iwork config wins."},
 	{Group: "Agents", Key: settingClassifyTurns, Label: "Tell questions from reports", Kind: "bool", Default: "on",
 		Help: "When a turn ends, Haiku reads its last message, and only a question counts as waiting for you. Off: every finished turn waits for you."},
-	{Group: "Agents", Key: settingClassifyModel, Label: "Model that tells them apart", Kind: "text", Default: defaultClassifierModel,
-		Help: "A Claude model id."},
+	{Group: "Agents", Key: settingClassifyModel, Label: "Model that tells them apart", Kind: "model", Default: defaultClassifierModel,
+		Help: "A small, fast model is enough: it only reads one message. Other takes any Claude model id."},
 	{Group: "Pull requests", Key: settingPRWindow, Label: "Show PRs opened in the last", Unit: "days", Default: "7", Min: 0, Max: 365, ZeroMeans: "no limit",
 		Help: "Older ones are folded away on the PR page, the badges and Now. Merged ones are listed this long, at most 30 days."},
 	{Group: "Pull requests", Key: settingPRStaleReview, Label: "Needs attention when unreviewed for", Unit: "days", Default: "2", Min: 1, Max: 365,
@@ -93,8 +94,8 @@ var settingDefs = []SettingDef{
 		Help: "GitHub logins to count as bots, beside those GitHub marks as bots and those ending in [bot]."},
 	{Group: "PR comment triage", Key: settingReviewWatch, Label: "Triage new comments on your tasks' PRs", Kind: "bool", Default: "on",
 		Help: "Once comments stop coming for 90 seconds, an agent sorts them into fix, decline or a question for you, and hands that to the task's agent after its turn."},
-	{Group: "PR comment triage", Key: settingReviewType, Label: "Agent type that triages", Kind: "text", Default: "pr-comment-analyzer",
-		Help: "A slug from the Agents page. It runs read-only on Claude Code."},
+	{Group: "PR comment triage", Key: settingReviewType, Label: "Agent type that triages", Kind: "agenttype", Default: "pr-comment-analyzer",
+		Help: "One of the types on the Agents page, where its instructions, model and effort are set. It runs read-only on Claude Code."},
 	{Group: "PR comment triage", Key: settingReviewIgnore, Label: "Ignore comments from", Kind: "list", Default: "codecov[bot], dependabot[bot], renovate[bot], vercel[bot], netlify[bot], changeset-bot[bot]",
 		Help: "Logins whose comments are status reports, not review. github-actions is left out on purpose: its schema-diff comment flags breaking changes."},
 	{Group: "Code reviews", Key: settingCodeReviewAuto, Label: "Review a colleague's PR when you are asked for one", Kind: "bool", Default: "off",
@@ -143,7 +144,18 @@ func (d SettingDef) normalize(v string) (string, error) {
 			}
 		}
 		return "", invalidf("%s is one of %s", d.Label, strings.Join(d.Options, ", "))
-	case "text":
+	case "agenttype":
+		if v == "" {
+			return d.Default, nil
+		}
+		if !slugRe.MatchString(v) {
+			return "", invalidf("%s: '%s' is not an agent type", d.Label, v)
+		}
+		return v, nil
+	case "model":
+		if v == "" {
+			return d.Default, nil
+		}
 		if !modelIDRe.MatchString(v) {
 			return "", invalidf("%s: '%s' is not a model id", d.Label, v)
 		}
@@ -225,6 +237,8 @@ type Setting struct {
 	SettingDef
 	Value     string
 	IsDefault bool
+	// Opts are a picker's choices, for a model or an agent type.
+	Opts []opt
 }
 
 func (s *Store) settingValues(ctx context.Context) map[string]string {

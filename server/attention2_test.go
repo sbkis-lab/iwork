@@ -490,7 +490,6 @@ func TestTheSettingsForClassification(t *testing.T) {
 	for _, c := range []struct{ key, value, says string }{
 		{settingClassifyTurns, "maybe", "on or off"},
 		{settingClassifyModel, "not a model!", "not a model id"},
-		{settingClassifyModel, "", "not a model id"},
 	} {
 		if err := s.SetSettings(ctx, map[string]string{c.key: c.value}); err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s=%q: %v", c.key, c.value, err)

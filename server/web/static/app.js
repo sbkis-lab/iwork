@@ -948,7 +948,7 @@
   document.addEventListener("change", function (e) {
     var a = e.target;
     if (!a.matches) return;
-    if (a.matches("select[name=model]")) return modelOther(a);
+    if (a.matches("select[name=model], select.model-pick")) return modelOther(a);
     if (!a.matches("select[name=agent]") || !a.form) return;
     var m = a.form.querySelector("select[data-models]");
     if (!m) return;
