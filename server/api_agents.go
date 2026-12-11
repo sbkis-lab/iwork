@@ -241,6 +241,9 @@ func (s *Server) getProjectMaster(w http.ResponseWriter, r *http.Request) {
 		}
 		text += strings.Join([]string{"live", m.ID, m.ServerName, m.Pane, self}, "\t") + "\n"
 	}
+	if task := s.store.MasterTask(r.Context(), p.ID); task != "" {
+		text += "task\t" + task + "\n"
+	}
 	writeText(w, http.StatusOK, text)
 }
 

@@ -4422,6 +4422,32 @@ test_resurrect_brings_masters_back_after_the_server_died() {
     "$(tmux_t list-windows -t '=projects-alpha' -F '#{window_name}' 2>/dev/null | grep -cx alpha | tr -d ' ')"
 }
 
+# A master promoted from a task comes back with the task, in its window; a
+# second one in the workspace would race it for the role.
+test_resurrect_leaves_a_promoted_master_to_its_task() {
+  command -v tmux >/dev/null 2>&1 || { printf '    skip (no tmux)\n'; return 0; }
+  mk_repo backend
+  WANT_TMUX=1 iw --detach feat/one -r backend >/dev/null 2>&1
+  WANT_SESSION_ID=sess-one WANT_PANE=%21 hook_fire "$SB_TASKS/feat-one" '{"hook_event_name":"SessionStart"}' >/dev/null
+  WANT_TMUX=1 iw project from-task feat-one --name bigproj >/dev/null 2>&1
+
+  tmux_t kill-server >/dev/null 2>&1
+  tmux_t start-server </dev/null >/dev/null 2>&1
+
+  local out
+  out="$(WANT_TMUX=1 iw resurrect -n 2>&1)"
+  assert_contains "a dry run says where the master runs" "master of 'bigproj' runs in task 'feat-one'" "$out"
+  assert_no_grep_str "and would open no other" "master of 'bigproj': would open" "$out"
+  out="$(WANT_TMUX=1 iw resurrect 2>&1)"
+  assert_contains "resurrect says so too" "master of 'bigproj' runs in task 'feat-one'" "$out"
+  assert_no_grep_str "and opens no master window" "master of 'bigproj': opened" "$out"
+  case "$(windows_of_session projects-bigproj)" in
+    *bigproj*) bad "a second master was started in the workspace" ;;
+    *) ok ;;
+  esac
+  assert_contains "the task's window is back" "feat-one" "$(tmux_t list-windows -a -F '#{window_name}' 2>/dev/null)"
+}
+
 test_session_end_records_why_it_ended() {
   mk_repo backend
   iw feat/one -r backend -p myproj >/dev/null 2>&1

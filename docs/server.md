@@ -227,8 +227,9 @@ from the sidebar).
   task: the CLI acts for the project when the session asking is it (unless the
   command asks for the task), and `rm`, `archive` and `cull` leave the task
   alone while it runs there, as the panel's Archive and `POST
-  /api/tasks/{ref}/detach` (409) do, naming it. Retiring clears
-  `promoted_from`; a new session after a `/clear` inherits it.
+  /api/tasks/{ref}/detach` (409) do, naming it. A retired master
+  keeps `promoted_from` (nothing reads it without the role), so promoting it
+  again keeps its task; a new session after a `/clear` inherits it.
 
 ## Revisions and the work queue
 
@@ -1159,5 +1160,5 @@ project's plans (a lead's decisions and questions, and the lead itself).
 | `GET /api/agent-types`, `GET`, `PUT`, `DELETE /api/agent-types/{slug}`, `POST /api/agent-types/{slug}/reset` | agent types: a line each (`slug name agent model effort access answer_format`), JSON with `format=json`; `PUT` takes the type as JSON and creates it (201) or replaces it; delete only the operator's own. Writes from an agent's session (`X-Iwork-Session`) are refused (403) |
 | `GET /api/task-templates`, `GET`, `PUT`, `DELETE /api/task-templates/{slug}`, `POST /api/task-templates/{slug}/reset` | the same for templates (`members`: `agent_type` and `role`, in order); JSON adds the `defaults` |
 | `GET /api/task-templates/resolve` `template project` | what a new task starts with: one line, `template name executor agent model effort`; 400 for an unknown template. Advertised as `task-templates` in `X-Iwork-Features` |
-| `GET /api/projects/{ref}/master`, `POST /api/projects/{ref}/master/retire` | the master type (`type slug agent model effort`) and the live master (`live session machine pane self`); retire takes the role from it (the ids retired). `POST /api/sessions` answers `id role note`, the role being `project` when a master was refused. Advertised as `sticky-master` |
+| `GET /api/projects/{ref}/master`, `POST /api/projects/{ref}/master/retire` | the master type (`type slug agent model effort`) the live master (`live session machine pane self`), and the task the newest master was promoted from (`task name`; resurrect leaves its master to the task's window); retire takes the role from it (the ids retired). `POST /api/sessions` answers `id role note`, the role being `project` when a master was refused. Advertised as `sticky-master` |
 | `POST /api/assistant/actions` `thread kind` | `iwork propose`: a `task` (`branch repos project from message brief template agent model effort why`, checked as New task checks them) or a `project` (`name goal`) proposed in a conversation of the assistant on Now; 201 |

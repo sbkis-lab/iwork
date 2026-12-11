@@ -356,7 +356,7 @@ func (s *Store) promoteMaster(ctx context.Context, projectID, sessionID, fromTas
 		if retired, err = s.retireMaster(ctx, tx, projectID); err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE sessions SET role = 'master', agent_type = ?, task_id = NULL, promoted_from = ?
+		res, err := tx.ExecContext(ctx, `UPDATE sessions SET role = 'master', agent_type = ?, task_id = NULL, promoted_from = coalesce(?, promoted_from)
 			WHERE id = ? AND ended_at IS NULL AND role <> 'master' AND coalesce(task_id, '') = ?`, masterType, nullable(fromTask), sessionID, fromTask)
 		if err != nil {
 			return err
@@ -447,7 +447,7 @@ func (s *Store) RetireMaster(ctx context.Context, projectID string) ([]string, e
 
 func (s *Store) retireMaster(ctx context.Context, tx *sql.Tx, projectID string) ([]string, error) {
 	var ids []string
-	rows, err := tx.QueryContext(ctx, `UPDATE sessions SET role = 'project', promoted_from = NULL WHERE project_id = ? AND role = 'master' AND ended_at IS NULL RETURNING id`, projectID)
+	rows, err := tx.QueryContext(ctx, `UPDATE sessions SET role = 'project' WHERE project_id = ? AND role = 'master' AND ended_at IS NULL RETURNING id`, projectID)
 	if err != nil {
 		return nil, err
 	}

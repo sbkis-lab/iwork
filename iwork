@@ -6482,6 +6482,7 @@ resurrect_reopen_master() {
 
 resurrect_projects() {
   local project=""
+  local task=""
   local window_id=""
   local pane=""
 
@@ -6493,6 +6494,10 @@ resurrect_projects() {
     if window_id="$(resurrect_find_master "$project")"; then
       pane="$(window_agent_pane "$window_id")"
       [[ -z "$pane" ]] || resurrect_start_agent "$pane" "master of '$project'" "$project"
+    # Restarted with its task, a master promoted from it registers as the
+    # master again; a second one here would race it for the role.
+    elif task="$(project_master_task "$project")"; then
+      echo "  master of '$project' runs in task '$task'"
     elif project_master_wanted "$project" && [[ -n "$(project_tasks_live "$project")" ]]; then
       resurrect_reopen_master "$project" || true
     else
@@ -8592,6 +8597,14 @@ delete_project() {
   echo "Deleted project '$project'"
 
   run_deferred_kill
+}
+
+# The task the project's master was promoted from ('iwork project from-task'),
+# whose window it runs in.
+project_master_task() {
+  project_lookup "$1" || return 1
+  server_request GET "/api/projects/$PROJECT_ID/master" || return 1
+  printf '%s\n' "$SERVER_BODY" | awk -F'\t' '$1 == "task" && $2 != "" { print $2; f = 1; exit } END { exit !f }'
 }
 
 # Whether a project's master should come back after its window died: it has

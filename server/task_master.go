@@ -94,6 +94,17 @@ func (s *Store) PromotedMaster(ctx context.Context, t Task) (Session, bool) {
 	return m, ok && m.PromotedFrom == t.ID
 }
 
+// MasterTask is the task the project's newest master was promoted from, if it
+// was: that master belongs in the task's window, crashed or not.
+func (s *Store) MasterTask(ctx context.Context, projectID string) string {
+	var name string
+	// The newest master decides: a master started in the workspace after a
+	// promoted one is the one resurrect has to bring back.
+	_ = s.db.QueryRowContext(ctx, `SELECT coalesce(t.name, '') FROM sessions x LEFT JOIN tasks t ON t.id = x.promoted_from
+		WHERE x.project_id = ? AND x.role = 'master' AND x.task_id IS NULL ORDER BY x.started_at DESC LIMIT 1`, projectID).Scan(&name)
+	return name
+}
+
 // apiTaskToMaster is the server's part of 'iwork project from-task', which
 // attaches the task first. check=1 only says which session it would take,
 // so the CLI is refused before it changes anything. It answers the session,

@@ -278,3 +278,41 @@ func TestAPromotionThatFailsLeavesTheOldMaster(t *testing.T) {
 		t.Fatalf("and the task keeps its todo: %+v", ds)
 	}
 }
+
+func TestARetiredMasterPromotedAgainKeepsItsTask(t *testing.T) {
+	r := newAnswerRig(t)
+	ctx := context.Background()
+	p, err := r.store.CreateProject(ctx, "billing", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk, _ := r.store.CreateTask(ctx, NewTask{Name: "feat-a", Branch: "feat-a", ProjectID: p.ID})
+	if err := r.store.StartSession(ctx, NewSession{ID: "m", Agent: "claude", Role: "task", TaskID: tk.ID, PID: os.Getpid(), Pane: "%1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.TaskToMaster(ctx, tk.ID, "m"); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.store.MasterTask(ctx, p.ID); got != "feat-a" {
+		t.Fatalf("the project's master runs in feat-a: %q", got)
+	}
+	if _, err := r.store.RetireMaster(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.store.MasterTask(ctx, p.ID); got != "" {
+		t.Fatalf("retired, it is no master to resurrect: %q", got)
+	}
+	if _, err := r.store.PromoteMaster(ctx, p.ID, "m"); err != nil {
+		t.Fatal(err)
+	}
+	if m, ok := r.store.PromotedMaster(ctx, tk); !ok || m.ID != "m" {
+		t.Fatalf("made the master again, it is still the one from feat-a: %+v", m)
+	}
+	role, _, err := r.store.RegisterSession(ctx, NewSession{ID: "m", Agent: "claude", Role: "task", TaskID: tk.ID, ProjectID: p.ID, PID: os.Getpid(), Pane: "%1"})
+	if err != nil || role != "master" {
+		t.Fatalf("compacting in the task folder keeps it the master: %q %v", role, err)
+	}
+	if code, body := r.c.do("GET", "/api/projects/billing/master", nil, nil); code != 200 || !strings.Contains(body, "task\tfeat-a\n") {
+		t.Fatalf("the project's master names its task: %d %q", code, body)
+	}
+}
