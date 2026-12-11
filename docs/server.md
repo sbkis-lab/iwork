@@ -464,8 +464,21 @@ Agents page: change their instructions, model or CLI there, or name other types
 in Settings. Either can run on Codex. On Claude Code they run with
 `--restricted` and can read the checked-out code and nothing else; Codex's
 read-only sandbox cannot write or use the network, but can read other files on
-the machine. Settings also has the limit per agent turn and **Review PRs I am
-asked to review by itself**, which is off by default and never sends anything.
+the machine. Settings also has the limit per agent turn and two settings that
+start a review by itself, both off by default and neither ever sending anything:
+**Review a colleague's PR when you are asked for one** and **Review your own PRs
+when they open** (a draft once it is ready). Each counts only PRs from after it
+was turned on. A review waits the time set under **Wait before starting one**
+(10 minutes by default), counted from the newest PR of the change, so the
+change's other PRs are in it too, even ones you were not asked on. PRs are one
+change when one author opened them in different repositories with a shared
+branch or ticket; when a description links a PR (a URL, owner/repo#12, repo#12
+or #12, outside code) that is by the same author or asked of you; or, with
+**Tell questions from reports** on and a description to read, when Haiku reads
+the author's other PRs of the last week as part of it. Only PRs of repositories
+cloned here join. A PR whose sibling is in an open review joins that review; if
+that review stopped, or already has 12 PRs, they get a review of their own,
+whose log says why.
 
 Worktrees of a review nobody has touched for two days are removed and come back
 when the master needs them. A month after a review ended its refs go too; its

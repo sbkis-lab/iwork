@@ -75,6 +75,7 @@ type Server struct {
 	creviewTrees map[string]*treeSlot
 	creviewRepos map[string]string
 	creviewWG    sync.WaitGroup
+	auto         autoState
 	// lookMu guards what was looked at lately and the map's draft; looks keeps
 	// one job at a time on each copy of a repository.
 	lookMu sync.Mutex

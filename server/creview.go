@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // CodeReview is a review the operator does with iwork (migration 0022).
@@ -1211,10 +1212,14 @@ func verdictsFor(own bool) []string {
 	return []string{"approve", "comment", "changes", "skip"}
 }
 
+// CodeReviewSettings: Auto starts reviews of colleagues' PRs asked of the
+// operator, Own of the operator's own; each counts only what came after it was
+// turned on.
 type CodeReviewSettings struct {
-	Auto      bool
-	AutoSince string
-	Cap       int
+	Auto, Own           bool
+	AutoSince, OwnSince string
+	Settle              time.Duration
+	Cap                 int
 }
 
 func (s *Store) CodeReviewSettings(ctx context.Context) CodeReviewSettings {
@@ -1226,10 +1231,20 @@ func (s *Store) CodeReviewSettings(ctx context.Context) CodeReviewSettings {
 		d, _ := settingDef(key)
 		return d.Default
 	}
-	set := CodeReviewSettings{Auto: get(settingCodeReviewAuto) == "on"}
+	since := func(key string) string {
+		var at string
+		_ = s.db.QueryRowContext(ctx, `SELECT updated_at FROM settings WHERE key = ?`, key).Scan(&at)
+		return at
+	}
+	set := CodeReviewSettings{Auto: get(settingCodeReviewAuto) == "on", Own: get(settingCodeReviewOwn) == "on"}
 	set.Cap, _ = strconv.Atoi(get(settingCodeReviewCap))
+	minutes, _ := strconv.Atoi(get(settingCodeReviewSettle))
+	set.Settle = time.Duration(max(minutes, 1)) * time.Minute
 	if set.Auto {
-		_ = s.db.QueryRowContext(ctx, `SELECT updated_at FROM settings WHERE key = ?`, settingCodeReviewAuto).Scan(&set.AutoSince)
+		set.AutoSince = since(settingCodeReviewAuto)
+	}
+	if set.Own {
+		set.OwnSince = since(settingCodeReviewOwn)
 	}
 	return set
 }

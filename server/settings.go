@@ -35,16 +35,18 @@ type SettingDef struct {
 }
 
 const (
-	settingPRWindow       = "pr_window_days"
-	settingPRStaleReview  = "pr_stale_review_days"
-	settingBotLogins      = "bot_logins"
-	settingClassifyTurns  = "classify_turns"
-	settingClassifyModel  = "classify_model"
-	settingReviewWatch    = "pr_review_watch"
-	settingReviewType     = "pr_review_type"
-	settingReviewIgnore   = "pr_review_ignore"
-	settingCleanupPRDays  = "cleanup_pr_days"
-	settingCodeReviewAuto = "code_review_auto"
+	settingPRWindow         = "pr_window_days"
+	settingPRStaleReview    = "pr_stale_review_days"
+	settingBotLogins        = "bot_logins"
+	settingClassifyTurns    = "classify_turns"
+	settingClassifyModel    = "classify_model"
+	settingReviewWatch      = "pr_review_watch"
+	settingReviewType       = "pr_review_type"
+	settingReviewIgnore     = "pr_review_ignore"
+	settingCleanupPRDays    = "cleanup_pr_days"
+	settingCodeReviewAuto   = "code_review_auto"
+	settingCodeReviewOwn    = "code_review_auto_own"
+	settingCodeReviewSettle = "code_review_settle"
 	// Left from before review templates: the built-in one starts from them.
 	settingCodeReviewMaster = "code_review_master"
 	settingCodeReviewFinder = "code_review_finder"
@@ -95,8 +97,12 @@ var settingDefs = []SettingDef{
 		Help: "A slug from the Agents page. It runs read-only on Claude Code."},
 	{Group: "PR comment triage", Key: settingReviewIgnore, Label: "Ignore comments from", Kind: "list", Default: "codecov[bot], dependabot[bot], renovate[bot], vercel[bot], netlify[bot], changeset-bot[bot]",
 		Help: "Logins whose comments are status reports, not review. github-actions is left out on purpose: its schema-diff comment flags breaking changes."},
-	{Group: "Code reviews", Key: settingCodeReviewAuto, Label: "Start a review when you are asked for one", Kind: "bool", Default: "off",
-		Help: "It is ready when you open it, with the other PRs of the same feature. Nothing is ever posted by itself."},
+	{Group: "Code reviews", Key: settingCodeReviewAuto, Label: "Review a colleague's PR when you are asked for one", Kind: "bool", Default: "off",
+		Help: "Asked of you by name, after you turn this on. It is ready when you open it, with the other PRs of the same change. Nothing is ever posted by itself."},
+	{Group: "Code reviews", Key: settingCodeReviewOwn, Label: "Review your own PRs when they open", Kind: "bool", Default: "off",
+		Help: "Those opened after you turn this on; a draft once it is ready. You hand what it finds to the PR's agent. Nothing is ever posted by itself."},
+	{Group: "Code reviews", Key: settingCodeReviewSettle, Label: "Wait before starting one", Unit: "minutes", Default: "10", Min: 1, Max: 240,
+		Help: "Counted from the newest PR of the change, so its other PRs join the same review. PRs are one change when one author opened them in different repositories with a shared branch or ticket, or when a description links a PR by its author or one you are asked to review. With Tell questions from reports on, Haiku reads a PR's description, when it has one, beside that author's other recent PRs."},
 	{Group: "Code reviews", Key: settingCodeReviewCap, Label: "Stop an agent's turn after", Unit: "dollars", Default: "10", Min: 0, Max: 500, ZeroMeans: "no limit",
 		Help: "At API list prices: a brake for a run gone wrong. A review usually costs a few dollars."},
 	{Group: "Clean up", Key: settingCleanupPRDays, Label: "Offer a task whose PRs are all closed after", Unit: "days", Default: "3", Min: 1, Max: 365,

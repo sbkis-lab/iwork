@@ -39,7 +39,6 @@ const (
 	maxPromptTests    = 60 << 10
 	reviewTidyAfter   = 48 * time.Hour
 	reviewForgetAfter = 30 * 24 * time.Hour
-	autoReviewSettles = 3 * time.Minute
 )
 
 // liveReview is a review with an agent at work.
@@ -214,6 +213,8 @@ func (s *Server) fetchReview(ctx context.Context, c CodeReview) ([]ReviewPR, err
 // prInfo is what GitHub says about a pull request.
 type prInfo struct {
 	Title, Body, BaseRefName, BaseRefOid, HeadRefOid, State string
+	HeadRefName, CreatedAt                                  string
+	IsDraft                                                 bool
 	Author                                                  struct{ Login string }
 }
 
@@ -222,7 +223,7 @@ func (s *Server) viewPR(ctx context.Context, p ReviewPR) (prInfo, error) {
 	if s.store.prSync == nil {
 		return v, errors.New("gh is not set up on this server")
 	}
-	out, err := s.store.prSync.gh(ctx, "pr", "view", strconv.Itoa(p.Number), "--repo", p.Repo, "--json", "title,body,author,baseRefName,baseRefOid,headRefOid,state")
+	out, err := s.store.prSync.gh(ctx, "pr", "view", strconv.Itoa(p.Number), "--repo", p.Repo, "--json", "title,body,author,baseRefName,baseRefOid,headRefOid,state,headRefName,createdAt,isDraft")
 	if err != nil {
 		return v, fmt.Errorf("GitHub did not return %s: %s", p.Short(), ghMessage(err))
 	}
@@ -1854,8 +1855,8 @@ func sameLine(a, b []string, n int) int {
 	return best
 }
 
-// codeReviewLoop picks up reviews a stopped server left, starts the ones asked
-// for by themselves, and frees the disk of those that are over.
+// codeReviewLoop picks up reviews a stopped server left, starts the ones the
+// settings start by themselves, and frees the disk of those that are over.
 func (s *Server) codeReviewLoop(ctx context.Context) {
 	if s.store.prSync == nil || s.config.ReviewDir == "" {
 		return
@@ -1880,52 +1881,6 @@ func (s *Server) codeReviewLoop(ctx context.Context) {
 			tick.Stop()
 			return
 		case <-tick.C:
-		}
-	}
-}
-
-func (s *Server) autoReview(ctx context.Context) {
-	set := s.store.CodeReviewSettings(ctx)
-	account := s.store.GHAccount(ctx)
-	if !set.Auto || set.AutoSince == "" || account == "" {
-		return
-	}
-	open, err := s.store.PRs(ctx, PRFilter{State: "open"})
-	if err != nil {
-		return
-	}
-	taken, err := s.store.reviewedPRs(ctx)
-	if err != nil {
-		return
-	}
-	settled := s.store.now().Add(-autoReviewSettles).UTC().Format(time.RFC3339)
-	var due []PullRequest
-	for _, p := range open {
-		at := p.RequestedAt(account)
-		if p.Draft || !p.WaitingFor(account) || at < set.AutoSince || at > settled || taken[strings.ToLower(p.Ref().String())] {
-			continue
-		}
-		due = append(due, p)
-	}
-	groups := reviewTogether(due)
-	grouped := map[string]bool{}
-	for _, g := range groups {
-		for _, p := range g {
-			grouped[p.Ref().String()] = true
-		}
-	}
-	for _, p := range due {
-		if !grouped[p.Ref().String()] {
-			groups = append(groups, []PullRequest{p})
-		}
-	}
-	for _, g := range groups {
-		var refs []PRRef
-		for _, p := range g {
-			refs = append(refs, p.Ref())
-		}
-		if id, existed, err := s.store.CreateCodeReview(ctx, refs, reviewTitle(g), "iwork"); err == nil && !existed {
-			s.startCodeReview(id)
 		}
 	}
 }
